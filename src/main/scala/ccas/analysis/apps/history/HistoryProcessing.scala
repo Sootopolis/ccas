@@ -218,6 +218,7 @@ private[history] object HistoryProcessing {
 
       // Check if board scores are unchanged — if so, skip board API calls and row rebuild
       expectedScores = HistoryBoardBuilder.computeExpectedScores(dailyMatch)
+      _              <- warnAbortedGames(matchId, dailyMatch)
       existingBoards <- ClubMatchBoard.selectMatch(matchId)
       boardSkip = HistoryBoardBuilder.scoresMatch(expectedScores, existingBoards)
 
@@ -427,6 +428,7 @@ private[history] object HistoryProcessing {
         else { None }
 
       expectedScores = HistoryBoardBuilder.computeExpectedScores(dailyMatch)
+      _              <- warnAbortedGames(matchId, dailyMatch)
       existingBoards <- ClubMatchBoard.selectMatch(matchId)
       boardSkip = HistoryBoardBuilder.scoresMatch(expectedScores, existingBoards)
 
@@ -449,6 +451,27 @@ private[history] object HistoryProcessing {
           } yield ()
         }
     } yield ()
+
+  /** Warns of the boards where a game reads aborted, whether or not their rows are rebuilt. Seen only in live
+    * tournaments so far, so a first one in a match is worth checking against Chess.com (docs/chess-com-api.md).
+    */
+  private def warnAbortedGames(matchId: ClubMatchId, dailyMatch: ApiDailyMatch): UIO[Unit] = {
+    val boards = dailyMatch match {
+      case _: ApiDailyMatchRegistered => Nil
+      case _ =>
+        (dailyMatch.teams.team1.players ++ dailyMatch.teams.team2.players).collect {
+          case p: MatchPlayerStarted if List(p.playedAsWhite, p.playedAsBlack).exists(_.exists(!_.scored)) =>
+            p.board.path.segments.last.toInt
+        }.distinct.sorted.toList
+    }
+    val where = if (boards.size == 1) s"board ${boards.mkString}" else s"boards ${boards.mkString(", ")}"
+    ZIO.whenDiscard(boards.nonEmpty) {
+      ZIO.logWarning(
+        s"Match $matchId: a game on $where reads aborted, so it scores 0-0 as a double forfeit; check the result and " +
+          "the match score on Chess.com"
+      )
+    }
+  }
 
   // === Board Row Construction ===
 

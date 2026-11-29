@@ -390,7 +390,7 @@ private[recruitment] object RecruitmentExplore {
           // none falls back to the input. The N+1 lookup is bounded by `selectTmActive(20)`.
           effectiveUname <- PlayerName.selectCurrentName(playerId).map(_.getOrElse(username))
         } yield archives.flatMap(
-          _.games.filter(g => g.timeClass == "daily" && g.`match`.isDefined && g.endTime >= cutoff.getEpochSecond)
+          _.playedGames.filter(g => g.timeClass == "daily" && g.`match`.isDefined && g.endTime >= cutoff.getEpochSecond)
         ).flatMap(nonTimeoutOpponent(_, effectiveUname)).toSet
         // Per-player gather failures degrade to "no opponents from this player"; a systemic outage re-raises so the
         // run aborts rather than silently yielding an empty opponent pool.

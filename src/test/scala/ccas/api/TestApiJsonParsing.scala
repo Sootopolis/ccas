@@ -3,7 +3,7 @@ package ccas.api
 import java.net.URI
 import java.nio.file.{Files, Path}
 
-import zio.ZIO
+import zio.{Chunk, ZIO}
 import zio.http.URL
 import zio.json.{readJsonLinesAs, DecoderOps, JsonDecoder}
 import zio.test.{assertCompletes, assertTrue, Spec, ZIOSpecDefault}
@@ -11,7 +11,7 @@ import zio.test.{assertCompletes, assertTrue, Spec, ZIOSpecDefault}
 import ccas.api.club.{ApiClub, ApiClubMatches, ApiClubMembers}
 import ccas.api.clubmatch.{ApiDailyMatch, ApiLiveMatch, ApiMatchBoard}
 import ccas.api.clubmatch.ApiDailyMatch.{ApiDailyMatchCancelled, ApiDailyMatchFinished}
-import ccas.api.misc.enums.PlayerStatus
+import ccas.api.misc.enums.{GameResultDetail, PlayerStatus}
 import ccas.api.misc.subtypes.{ClubSlug, Elo, PlayerId, Username}
 import ccas.api.player.*
 import ccas.api.tournament.{ApiTournament, ApiTournamentRound}
@@ -38,6 +38,16 @@ object TestApiJsonParsing extends ZIOSpecDefault {
     generateTest[ApiPlayerTournaments]("playerTournaments"),
     generateTest[ApiTournament]("tournament"),
     generateTest[ApiTournamentRound]("tournamentRound"),
+    test("a player archive with an aborted game decodes, and playedGames leaves the game out") {
+      readFixture("playerArchiveAborted").map { body =>
+        val archive = body.fromJson[ApiPlayerArchive]
+        assertTrue(
+          archive.map(_.games.map(g => (g.white.result, g.black.result)))
+            .exists(_.contains((GameResultDetail.Aborted, GameResultDetail.Aborted))),
+          archive.map(_.playedGames.map(_.white.result)).contains(Chunk(GameResultDetail.Checkmated))
+        )
+      }
+    },
     test("an unknown status fails the whole profile, and the error names the field") {
       readFixture("player").map { body =>
         val decoded = body.replace("\"staff\"", "\"mythic\"").fromJson[ApiPlayer]

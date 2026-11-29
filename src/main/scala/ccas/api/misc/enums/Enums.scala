@@ -19,24 +19,28 @@ enum GameResult(val score: Double) {
 
 // Chess.com runs multi-word values together, so a multi-word case needs a hint.
 @jsonHintNames(SnakeCase)
-enum GameResultDetail(val category: GameResult) derives JsonDecoder {
-  val score: Double = category.score
+enum GameResultDetail(val category: Option[GameResult]) derives JsonDecoder {
 
-  case Win                                                  extends GameResultDetail(GameResult.Win)
-  case Stalemate                                            extends GameResultDetail(GameResult.Draw)
-  case Agreed                                               extends GameResultDetail(GameResult.Draw)
-  case Repetition                                           extends GameResultDetail(GameResult.Draw)
-  @jsonHint("50move") case FiftyMove                        extends GameResultDetail(GameResult.Draw)
-  case Insufficient                                         extends GameResultDetail(GameResult.Draw)
-  @jsonHint("timevsinsufficient") case TimeVsInsufficient   extends GameResultDetail(GameResult.Draw)
-  case Checkmated                                           extends GameResultDetail(GameResult.Loss)
-  case Resigned                                             extends GameResultDetail(GameResult.Loss)
-  case Timeout                                              extends GameResultDetail(GameResult.Loss)
-  case Lose                                                 extends GameResultDetail(GameResult.Loss)
-  case Abandoned                                            extends GameResultDetail(GameResult.Loss)
-  @jsonHint("kingofthehill") case KingOfTheHill             extends GameResultDetail(GameResult.Loss)
-  @jsonHint("threecheck") case ThreeCheck                   extends GameResultDetail(GameResult.Loss)
-  @jsonHint("bughousepartnerlose") case BughousePartnerLose extends GameResultDetail(GameResult.Loss)
+  /** Whether the side scored at all: false for a game nobody finished, which counts as neither played nor finished. */
+  def scored: Boolean = category.isDefined
+
+  case Win                                                  extends GameResultDetail(Some(GameResult.Win))
+  case Stalemate                                            extends GameResultDetail(Some(GameResult.Draw))
+  case Agreed                                               extends GameResultDetail(Some(GameResult.Draw))
+  case Repetition                                           extends GameResultDetail(Some(GameResult.Draw))
+  @jsonHint("50move") case FiftyMove                        extends GameResultDetail(Some(GameResult.Draw))
+  case Insufficient                                         extends GameResultDetail(Some(GameResult.Draw))
+  @jsonHint("timevsinsufficient") case TimeVsInsufficient   extends GameResultDetail(Some(GameResult.Draw))
+  case Checkmated                                           extends GameResultDetail(Some(GameResult.Loss))
+  case Resigned                                             extends GameResultDetail(Some(GameResult.Loss))
+  case Timeout                                              extends GameResultDetail(Some(GameResult.Loss))
+  case Lose                                                 extends GameResultDetail(Some(GameResult.Loss))
+  case Abandoned                                            extends GameResultDetail(Some(GameResult.Loss))
+  @jsonHint("kingofthehill") case KingOfTheHill             extends GameResultDetail(Some(GameResult.Loss))
+  @jsonHint("threecheck") case ThreeCheck                   extends GameResultDetail(Some(GameResult.Loss))
+  @jsonHint("bughousepartnerlose") case BughousePartnerLose extends GameResultDetail(Some(GameResult.Loss))
+  // Both sides of a double forfeit, which archives began listing in November 2026 (docs/chess-com-api.md).
+  case Aborted extends GameResultDetail(None)
 }
 
 object GameResultDetail extends EnumSql[GameResultDetail]

@@ -66,6 +66,10 @@ object TestHistoryBoardBuilder extends ZIOSpecDefault {
       val player = boardPlayer("alice", 1500, None)
       assertTrue(HistoryBoardBuilder.finishedRating(Right(player)).isEmpty)
     },
+    test("returns None for a side of an aborted game, which nobody finished") {
+      val player = boardPlayer("alice", 1500, Some(GameResultDetail.Aborted))
+      assertTrue(HistoryBoardBuilder.finishedRating(Right(player)).isEmpty)
+    },
     test("returns None for a closed account (URL-only side)") {
       val left: Either[URL, ApiBoardPlayer] = Left(url("https://api.chess.com/pub/player/closed"))
       assertTrue(HistoryBoardBuilder.finishedRating(left).isEmpty)
@@ -79,7 +83,18 @@ object TestHistoryBoardBuilder extends ZIOSpecDefault {
   private val matchId = ClubMatchId(1234567L)
 
   private def suiteBuildGameRow = suite("buildGameRow")(
-    test("returns None when winner and boardGame are both absent") {
+    test("returns a row for an aborted game, though it has no winner and its board was not fetched") {
+      val row = HistoryBoardBuilder.buildGameRow(
+        matchId = matchId,
+        board = 1,
+        team1IsWhite = true,
+        winner = None,
+        detail = Some(GameResultDetail.Aborted),
+        boardGame = None
+      )
+      assertTrue(row.flatMap(_.detail).contains(GameResultDetail.Aborted), row.exists(_.winner.isEmpty))
+    },
+    test("returns None when winner, detail and boardGame are all absent") {
       val row = HistoryBoardBuilder.buildGameRow(
         matchId = matchId,
         board = 1,

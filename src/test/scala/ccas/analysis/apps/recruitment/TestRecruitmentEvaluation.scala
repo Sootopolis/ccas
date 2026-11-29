@@ -525,10 +525,10 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
   // Suite: Team-match timeouts
   // ==========================================================================
 
-  private def tmGame(white: String, whiteResult: String, blackResult: String): String =
+  private def tmGame(white: String, black: String, whiteResult: String, blackResult: String): String =
     archiveGameJson(
       white = white,
-      black = "opponent",
+      black = black,
       whiteResult = whiteResult,
       blackResult = blackResult,
       endTime = Instant.now().minus(Duration.ofHours(9)).getEpochSecond,
@@ -685,22 +685,24 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
       criteria = makeCriteria().copy(dailyMaxTmTimeoutPercent = Some(10.0)),
       responses = () =>
         aliceWith() ++
-          archivesInWindow("alice", Instant.now(), archiveJson(List(tmGame("alice", "timeout", "win"))))
+          archivesInWindow("alice", Instant.now(), archiveJson(List(tmGame("alice", "opponent", "timeout", "win"))))
     )
   )
 
   private def suiteTmTimeouts = suite("team-match timeouts")(
     testTmTimeoutRejectsWhenOverallRateReadsZero,
-    testCleanTmGamesPassAtZeroTolerance
+    testCleanTmGamesPassAtZeroTolerance,
+    testAbortedTmGamesLeftOutOfTimeoutRate,
+    testDiscoverySkipsAbortedTmOpponent
   )
 
   private def testTmTimeoutRejectsWhenOverallRateReadsZero =
     test("a recent team-match timeout rejects the candidate and is counted, though the overall timeout rate reads 0") {
       val games = List(
-        tmGame("alice", "timeout", "win"),
-        tmGame("alice", "win", "checkmated"),
-        tmGame("alice", "win", "checkmated"),
-        tmGame("alice", "win", "checkmated")
+        tmGame("alice", "opponent", "timeout", "win"),
+        tmGame("alice", "opponent", "win", "checkmated"),
+        tmGame("alice", "opponent", "win", "checkmated"),
+        tmGame("alice", "opponent", "win", "checkmated")
       )
       for {
         (recorded, cache) <- evalTmGames(pid0, "alice", games)
@@ -713,8 +715,8 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
   private def testCleanTmGamesPassAtZeroTolerance =
     test("team-match games with no timeout pass at zero tolerance") {
       val games = List(
-        tmGame("bob", "win", "checkmated"),
-        tmGame("bob", "checkmated", "win")
+        tmGame("bob", "opponent", "win", "checkmated"),
+        tmGame("bob", "opponent", "checkmated", "win")
       )
       for {
         (recorded, cache) <- evalTmGames(pid1, "bob", games)
@@ -722,5 +724,31 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
         recorded.contains(passed),
         cache.flatMap(_.tmTimeoutPct90d).contains(0.0)
       )
+    }
+
+  private def testAbortedTmGamesLeftOutOfTimeoutRate =
+    test("the team-match timeout rate leaves aborted games out of its denominator") {
+      val games = List(
+        tmGame("alice", "opponent", "timeout", "win"),
+        tmGame("alice", "opponent", "win", "checkmated"),
+        tmGame("alice", "opponent", "aborted", "aborted"),
+        tmGame("alice", "opponent", "aborted", "aborted")
+      )
+      // Counting the aborted games would make it 25%.
+      for {
+        (_, cache) <- evalTmGames(pid0, "alice", games)
+      } yield assertTrue(cache.flatMap(_.tmTimeoutPct90d).contains(50.0))
+    }
+
+  private def testDiscoverySkipsAbortedTmOpponent =
+    test("opponent discovery skips the opponent of an aborted team-match game") {
+      val now = Instant.now()
+      val games =
+        List(tmGame("player_200", "bob", "win", "checkmated"), tmGame("player_200", "carol", "aborted", "aborted"))
+      for {
+        _       <- seedCache(cacheWithTimeouts(dailyTimeoutAgeDaysOption = None, tmTimeoutAgeDaysOption = None))
+        client  <- fakeChessComClient(archivesInWindow("player_200", now, archiveJson(games)))
+        sources <- RecruitmentExplore.discoverCandidateOpponents(client, now)
+      } yield assertTrue(sources == List(UsernameSource("db-candidate-opponents", List(Username.wrap("bob")))))
     }
 }

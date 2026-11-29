@@ -56,6 +56,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testFirstFailingCriterionIsRecorded,
     testDailyMinGamesFinishedCountsTeamMatchGames,
     testDailyMinGamesFinishedExcludesNonDailyGames,
+    testDailyMinGamesFinishedExcludesAbortedGames,
     testDailyMinGamesFinishedCountsEveryDailyGame,
     testUnratedNoMoveTmTimeoutCounts,
     testNoArchivesStoreNoGameCount,
@@ -221,6 +222,33 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         archiveKey           -> archiveJson(games)
       )
       // Only 1 daily game in archives — require 2, should reject
+      val criteria = makeCriteria().copy(dailyMinGamesFinished = Some(2))
+      for { recorded <- evalSingle(responses, criteria) } yield assertTrue(
+        recorded.contains(rejectedFor(RejectionReason.DailyMinGamesFinished))
+      )
+    }
+
+  private def testDailyMinGamesFinishedExcludesAbortedGames =
+    test("dailyMinGamesFinished excludes aborted games from archives") {
+      val now        = Instant.now()
+      val recent     = now.minus(Duration.ofDays(10)).getEpochSecond
+      val archiveKey = currentMonthArchiveKey("alice", now)
+      val games = List(
+        archiveGameJson(white = "alice", black = "bob", endTime = recent),
+        archiveGameJson(
+          white = "alice",
+          black = "carol",
+          whiteResult = "aborted",
+          blackResult = "aborted",
+          endTime = recent
+        )
+      )
+      val responses = Map(
+        "player/alice"       -> apiPlayerJson(200, "alice"),
+        "player/alice/stats" -> apiPlayerStatsJson(wins = 100, losses = 50, draws = 10),
+        archiveKey           -> archiveJson(games)
+      )
+      // Only 1 played daily game — require 2, should reject
       val criteria = makeCriteria().copy(dailyMinGamesFinished = Some(2))
       for { recorded <- evalSingle(responses, criteria) } yield assertTrue(
         recorded.contains(rejectedFor(RejectionReason.DailyMinGamesFinished))

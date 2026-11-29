@@ -166,6 +166,7 @@ object TestHistoryApp extends ZIOSpecDefault {
     testBlackWinsWinnerIsBlacksTeam,
     testDrawWinnerIsDraw,
     testNotPlayedBothNone,
+    testAbortedNotPlayed,
     testFalseFlipsWinnerMapping,
     testFalseBlackWinsTeam1
   )
@@ -193,6 +194,19 @@ object TestHistoryApp extends ZIOSpecDefault {
       outcome.detail.contains(GameResultDetail.Resigned)
     )
   }
+
+  private def testAbortedNotPlayed =
+    test("a game aborted on either side reads as not played, with Aborted as its detail") {
+      val pairs = List(
+        GameResultDetail.Aborted -> GameResultDetail.Aborted,
+        GameResultDetail.Win     -> GameResultDetail.Aborted,
+        GameResultDetail.Aborted -> GameResultDetail.Agreed
+      )
+      val outcomes = pairs.map { (white, black) =>
+        HistoryBoardBuilder.normalizeGameOutcome(Some(white), Some(black), whiteTeamIsTeam1 = true)
+      }
+      assertTrue(outcomes.forall(_ == HistoryBoardBuilder.GameOutcome(None, Some(GameResultDetail.Aborted))))
+    }
 
   private def testDrawWinnerIsDraw = test("draw → winner is Draw, detail is draw reason") {
     val outcome = HistoryBoardBuilder.normalizeGameOutcome(
