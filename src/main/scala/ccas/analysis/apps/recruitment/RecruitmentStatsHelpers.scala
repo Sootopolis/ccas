@@ -61,7 +61,7 @@ private[recruitment] object RecruitmentStatsHelpers {
 
       fetchArchives.map { (effectiveUname, archives) =>
         val tmGames = archives.flatMap(
-          _.games.filter(g => g.timeClass == "daily" && g.`match`.isDefined && g.endTime >= cutoff.getEpochSecond)
+          _.playedGames.filter(g => g.timeClass == "daily" && g.`match`.isDefined && g.endTime >= cutoff.getEpochSecond)
         )
         val tmGamesFinished = tmGames.size
         val tmTimeouts      = tmGames.filter(g => g.sideOf(effectiveUname).result == GameResultDetail.Timeout)

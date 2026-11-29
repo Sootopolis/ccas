@@ -38,7 +38,8 @@ object TestEnumCodecs extends ZIOSpecDefault {
         "abandoned"           -> GameResultDetail.Abandoned,
         "kingofthehill"       -> GameResultDetail.KingOfTheHill,
         "threecheck"          -> GameResultDetail.ThreeCheck,
-        "bughousepartnerlose" -> GameResultDetail.BughousePartnerLose
+        "bughousepartnerlose" -> GameResultDetail.BughousePartnerLose,
+        "aborted"             -> GameResultDetail.Aborted
       )
       assertTrue(cases.forall { (jsonStr, expected) =>
         s"\"$jsonStr\"".fromJson[GameResultDetail] == Right(expected)
@@ -46,10 +47,11 @@ object TestEnumCodecs extends ZIOSpecDefault {
     },
     test("categories are correctly assigned") {
       assertTrue(
-        GameResultDetail.Win.category == GameResult.Win,
-        GameResultDetail.Stalemate.category == GameResult.Draw,
-        GameResultDetail.FiftyMove.category == GameResult.Draw,
-        GameResultDetail.Checkmated.category == GameResult.Loss
+        GameResultDetail.Win.category.contains(GameResult.Win),
+        GameResultDetail.Stalemate.category.contains(GameResult.Draw),
+        GameResultDetail.FiftyMove.category.contains(GameResult.Draw),
+        GameResultDetail.Checkmated.category.contains(GameResult.Loss),
+        GameResultDetail.Aborted.category.isEmpty
       )
     },
     test("invalid value produces error") {

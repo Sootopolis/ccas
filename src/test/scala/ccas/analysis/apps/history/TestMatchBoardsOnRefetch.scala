@@ -2,14 +2,14 @@ package ccas.analysis.apps.history
 
 import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
-import zio.ZEnvironment
+import zio.{LogLevel, ZEnvironment}
 import zio.http.*
-import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
+import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.history.HistoryUtils.ProcessingContext
 import ccas.analysis.tables.*
 import ccas.api.clubmatch.ApiDailyMatch
-import ccas.api.misc.enums.{ClubMatchStatus, TimeClass}
+import ccas.api.misc.enums.{ClubMatchStatus, GameResultDetail, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, TestChessComClientSupport}
@@ -92,19 +92,30 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
 
   private def stats(username: String) = s"https://api.chess.com/pub/player/$username/stats"
 
+  /** A player on board 1 who has finished both games, with these results. */
+  private def boardPlayer(matchId: ClubMatchId, username: String, asWhite: String, asBlack: String) =
+    s"""{
+      "username": "$username",
+      "stats": "${stats(username)}",
+      "played_as_white": "$asWhite",
+      "played_as_black": "$asBlack",
+      "board": "https://api.chess.com/pub/match/$matchId/1"
+    }"""
+
   private def bodyWithUnknownResult(matchId: ClubMatchId): String = {
-    def player(username: String, asWhite: String, asBlack: String) =
-      s"""{
-        "username": "$username",
-        "stats": "${stats(username)}",
-        "played_as_white": "$asWhite",
-        "played_as_black": "$asBlack",
-        "board": "https://api.chess.com/pub/match/$matchId/1"
-      }"""
     matchBody(
       matchId = matchId,
-      team1 = teamBody(clubSlug, 1, player("first-player", "no-such-result", "win")),
-      team2 = teamBody(opponentSlug, 1, player("second-player", "no-such-result", "win"))
+      team1 = teamBody(clubSlug, 1, boardPlayer(matchId, "first-player", "no-such-result", "win")),
+      team2 = teamBody(opponentSlug, 1, boardPlayer(matchId, "second-player", "no-such-result", "win"))
+    )
+  }
+
+  /** Board 1's first game aborted on both sides; its second won by team 1. */
+  private def bodyWithAbortedGame(matchId: ClubMatchId): String = {
+    matchBody(
+      matchId = matchId,
+      team1 = teamBody(clubSlug, 1, boardPlayer(matchId, "first-player", "aborted", "win")),
+      team2 = teamBody(opponentSlug, 0, boardPlayer(matchId, "second-player", "checkmated", "aborted"))
     )
   }
 
@@ -124,6 +135,10 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
     TestChessComClientSupport.fakeClient(routes)
       .flatMap(ProcessingContext.make(_, clubId, clubSlug, Map.empty, Set.empty))
   }
+
+  private def abortedWarnings(matchId: ClubMatchId) =
+    ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message()))
+      .map(_.filter(_.contains(s"Match $matchId: a game on board 1 reads aborted")))
 
   private def withoutProgress(env: ZEnvironment[PostgresClient]) =
     env.add[ProgressDisplay](ProgressDisplay.make(enabled = false))
@@ -197,6 +212,35 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
         boards.isEmpty,
         row.exists(_.team1ScoreX2 == 0),
         row.exists(_.processedBodyHash.isDefined)
+      )
+    },
+    test("a game aborted on both sides scores 0-0, keeps Aborted as its detail and logs a warning") {
+      val matchId = ClubMatchId(9106)
+      for {
+        _        <- seedMatch(matchId, None)
+        ctx      <- contextServing(bodyWithAbortedGame(matchId))
+        _        <- runRefresh(ctx, matchId)
+        boards   <- ClubMatchBoard.selectMatch(matchId)
+        games    <- ClubMatchGame.selectMatch(matchId)
+        warnings <- abortedWarnings(matchId)
+      } yield assertTrue(
+        boards.map(b => (b.team1ScoreX2, b.team2ScoreX2)) == List((2, 0)),
+        games.find(_.team1IsWhite).flatMap(_.detail).contains(GameResultDetail.Aborted),
+        warnings.nonEmpty
+      )
+    },
+    test("an aborted game logs a warning though its board is already stored with the same score") {
+      val matchId = ClubMatchId(9107)
+      for {
+        _        <- Club.upsert(club) *> Club.upsert(opponentClub) *> ClubMatch.upsert(matchRow(matchId, None))
+        _        <- ClubMatchBoard.insertBatch(List(boardRow(matchId).copy(team1ScoreX2 = 2, team2ScoreX2 = 0)))
+        ctx      <- contextServing(bodyWithAbortedGame(matchId))
+        _        <- runRefresh(ctx, matchId)
+        boards   <- ClubMatchBoard.selectMatch(matchId)
+        warnings <- abortedWarnings(matchId)
+      } yield assertTrue(
+        boards.map(b => (b.team1ScoreX2, b.team2ScoreX2)) == List((2, 0)),
+        warnings.nonEmpty
       )
     },
     test("a cancelled match's body on a re-queued match clears boards stored earlier") {

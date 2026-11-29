@@ -18,8 +18,8 @@ import ccas.api.misc.subtypes.*
   */
 private[history] object HistoryBoardBuilder {
 
-  /** Builds a ClubMatchGame row if there's a match-level outcome or board-level game data. Extracts game ID,
-    * start/end times, and post-game ratings from the board API data when available.
+  /** Builds a ClubMatchGame row if there's a match-level outcome, an aborted game's detail or board-level game data.
+    * Extracts game ID, start/end times, and post-game ratings from the board API data when available.
     */
   private[history] def buildGameRow(
     matchId: ClubMatchId,
@@ -29,7 +29,7 @@ private[history] object HistoryBoardBuilder {
     detail: Option[GameResultDetail],
     boardGame: Option[ApiBoardGame]
   ): Option[ClubMatchGame] =
-    Option.unless(winner.isEmpty && boardGame.isEmpty) {
+    Option.when(winner.isDefined || detail.isDefined || boardGame.isDefined) {
       val gameIdOption = boardGame.map(g => g.url.path.segments.last.toLong)
       val startTime    = boardGame.flatMap(_.startTime)
       val endTime      = boardGame.flatMap(_.endTime)
@@ -57,7 +57,7 @@ private[history] object HistoryBoardBuilder {
     }
 
   private[history] def finishedRating(p: Either[URL, ApiBoardPlayer]): Option[Elo] =
-    p.toOption.filter(_.result.isDefined).map(_.rating)
+    p.toOption.filter(_.result.exists(_.scored)).map(_.rating)
 
   private[history] case class GameOutcome(winner: Option[BoardGameWinner], detail: Option[GameResultDetail])
 
@@ -67,20 +67,29 @@ private[history] object HistoryBoardBuilder {
     whiteTeamIsTeam1: Boolean
   ): GameOutcome =
     (whiteResult, blackResult) match {
-      case (Some(GameResultDetail.Win), Some(loss)) =>
-        val winner = if (whiteTeamIsTeam1) { BoardGameWinner.Team1 }
-        else { BoardGameWinner.Team2 }
-        GameOutcome(Some(winner), Some(loss))
-      case (Some(loss), Some(GameResultDetail.Win)) =>
-        val winner = if (whiteTeamIsTeam1) { BoardGameWinner.Team2 }
-        else { BoardGameWinner.Team1 }
-        GameOutcome(Some(winner), Some(loss))
-      case (Some(draw), Some(_)) if draw.category == GameResult.Draw =>
-        GameOutcome(Some(BoardGameWinner.Draw), Some(draw))
-      case (None, None) =>
-        GameOutcome(None, None)
+      case (Some(white), Some(black)) =>
+        (white, black) match {
+          // Aborted: a double forfeit, so neither side scores, and the detail says why (docs/chess-com-api.md).
+          case (unscored, _) if !unscored.scored =>
+            GameOutcome(None, Some(unscored))
+          case (_, unscored) if !unscored.scored =>
+            GameOutcome(None, Some(unscored))
+          case (GameResultDetail.Win, loss) =>
+            val winner = if (whiteTeamIsTeam1) { BoardGameWinner.Team1 }
+            else { BoardGameWinner.Team2 }
+            GameOutcome(Some(winner), Some(loss))
+          case (loss, GameResultDetail.Win) =>
+            val winner = if (whiteTeamIsTeam1) { BoardGameWinner.Team2 }
+            else { BoardGameWinner.Team1 }
+            GameOutcome(Some(winner), Some(loss))
+          case (draw, _) if draw.category.contains(GameResult.Draw) =>
+            GameOutcome(Some(BoardGameWinner.Draw), Some(draw))
+          case _ =>
+            // Mismatched results — treat as not played
+            GameOutcome(None, None)
+        }
       case _ =>
-        // Mismatched state (e.g., one side played, other didn't) — treat as not played
+        // Unfinished, or one side played and the other didn't — treat as not played
         GameOutcome(None, None)
     }
 

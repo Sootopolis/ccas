@@ -1,0 +1,62 @@
+{
+  "games": [
+    {
+      "url": "https://www.chess.com/game/live/174001738288",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.09.04\"]\n[Round \"-\"]\n[White \"RodyDouglas\"]\n[Black \"OMAEGAE\"]\n[Result \"0-1\"]\n[Tournament \"https://www.chess.com/tournament/live/5-0-blitz-31074362\"]\n[CurrentPosition \"1r4k1/p1p3pp/8/n7/2P3q1/P7/P3rK2/RN3R2 w - - 1 28\"]\n[Timezone \"UTC\"]\n[ECO \"C24\"]\n[ECOUrl \"https://www.chess.com/openings/Bishops-Opening-Berlin-Defense\"]\n[UTCDate \"2026.09.04\"]\n[UTCTime \"19:22:57\"]\n[WhiteElo \"514\"]\n[BlackElo \"636\"]\n[TimeControl \"300\"]\n[Termination \"OMAEGAE won by checkmate\"]\n[StartTime \"19:22:57\"]\n[EndDate \"2026.09.04\"]\n[EndTime \"19:27:52\"]\n[Link \"https://www.chess.com/game/live/174001738288\"]\n\n1. e4 {[%clk 0:04:58.6]} 1... e5 {[%clk 0:04:59.3]} 2. Bc4 {[%clk 0:04:55.7]} 2... Nf6 {[%clk 0:04:55.8]} 3. Bb3 {[%clk 0:04:52.8]} 3... Nc6 {[%clk 0:04:52.7]} 4. Qe2 {[%clk 0:04:50.9]} 4... d6 {[%clk 0:04:48]} 5. Qc4 {[%clk 0:04:46.8]} 5... Be6 {[%clk 0:04:45.8]} 6. Qc3 {[%clk 0:04:33.5]} 6... Be7 {[%clk 0:04:42.9]} 7. Bxe6 {[%clk 0:04:31.3]} 7... fxe6 {[%clk 0:04:42.2]} 8. Nf3 {[%clk 0:04:27.3]} 8... O-O {[%clk 0:04:39.6]} 9. Ng5 {[%clk 0:04:23.8]} 9... Nxe4 {[%clk 0:04:36.4]} 10. Nxe4 {[%clk 0:04:21.5]} 10... d5 {[%clk 0:04:31.2]} 11. Nc5 {[%clk 0:04:17.8]} 11... d4 {[%clk 0:04:26.6]} 12. Qa3 {[%clk 0:04:09.4]} 12... Qd5 {[%clk 0:04:17.6]} 13. c4 {[%clk 0:03:45.8]} 13... Qxg2 {[%clk 0:04:05.4]} 14. Rf1 {[%clk 0:03:40.8]} 14... Qxh2 {[%clk 0:03:59.7]} 15. Nd7 {[%clk 0:03:33.6]} 15... Bxa3 {[%clk 0:03:56.9]} 16. bxa3 {[%clk 0:03:30.6]} 16... Rfd8 {[%clk 0:03:55]} 17. Nc5 {[%clk 0:03:22.3]} 17... Re8 {[%clk 0:03:42.4]} 18. Nxb7 {[%clk 0:03:15.4]} 18... Rab8 {[%clk 0:03:40.5]} 19. Nc5 {[%clk 0:03:05.2]} 19... Na5 {[%clk 0:03:38]} 20. Nxe6 {[%clk 0:02:55]} 20... Rxe6 {[%clk 0:03:36.1]} 21. d3 {[%clk 0:02:47.4]} 21... e4 {[%clk 0:03:30.7]} 22. dxe4 {[%clk 0:02:45.3]} 22... Rxe4+ {[%clk 0:03:29.8]} 23. Be3 {[%clk 0:02:38.5]} 23... dxe3 {[%clk 0:03:27.5]} 24. Ke2 {[%clk 0:02:22.8]} 24... exf2+ {[%clk 0:03:24.6]} 25. Kf3 {[%clk 0:02:14.9]} 25... Qf4+ {[%clk 0:03:21.1]} 26. Kg2 {[%clk 0:02:08.8]} 26... Qg4+ {[%clk 0:03:19.5]} 27. Kxf2 {[%clk 0:02:06.9]} 27... Re2# {[%clk 0:03:18.3]} 0-1\n",
+      "time_control": "300",
+      "end_time": 1788550072,
+      "rated": true,
+      "tcn": "mC0KfA!TAr5QdmZRmA6SAs90rS1Sgv8!vMTCMCRJCIJBsq7JkAJohfopIZ0qjq97ZI78IX45XIQGIS8SltKCtCSCcuBuemunmvpDvoDEonCm",
+      "uuid": "08efcd15-a896-11f1-9983-3c44d601000f",
+      "initial_setup": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "fen": "1r4k1/p1p3pp/8/n7/2P3q1/P7/P3rK2/RN3R2 w - - 1 28",
+      "time_class": "blitz",
+      "rules": "chess",
+      "white": {
+        "rating": 514,
+        "result": "checkmated",
+        "@id": "https://api.chess.com/pub/player/rodydouglas",
+        "username": "RodyDouglas",
+        "uuid": "06ad004e-0ed8-11ed-9edd-65cf5dea87ab"
+      },
+      "black": {
+        "rating": 636,
+        "result": "win",
+        "@id": "https://api.chess.com/pub/player/omaegae",
+        "username": "OMAEGAE",
+        "uuid": "ba3e001a-453b-11ed-8557-95f7ea04b0bc"
+      },
+      "eco": "https://www.chess.com/openings/Bishops-Opening-Berlin-Defense",
+      "tournament": "https://api.chess.com/pub/tournament/5-0-blitz-31074362"
+    },
+    {
+      "url": "https://www.chess.com/game/live/174001934880",
+      "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.09.04\"]\n[Round \"-\"]\n[White \"LordAlexArt\"]\n[Black \"RodyDouglas\"]\n[Result \"1/2-1/2\"]\n[Tournament \"https://www.chess.com/tournament/live/5-0-blitz-31074362\"]\n[CurrentPosition \"B2qk1nr/p2p1ppp/n1p5/1pb1p3/6P1/4P2N/PPPP1P1P/RNBQK2R w KQk - 2 7\"]\n[Timezone \"UTC\"]\n[ECO \"A00\"]\n[ECOUrl \"https://www.chess.com/openings/Van-t-Kruijs-Opening-1...e5\"]\n[UTCDate \"2026.09.04\"]\n[UTCTime \"19:28:08\"]\n[WhiteElo \"151\"]\n[BlackElo \"514\"]\n[TimeControl \"300\"]\n[Termination \"Double forfeit\"]\n[StartTime \"19:28:08\"]\n[EndDate \"2026.09.04\"]\n[EndTime \"19:30:00\"]\n[Link \"https://www.chess.com/game/live/174001934880\"]\n\n1. e3 {[%clk 0:04:50.8]} 1... e5 {[%clk 0:04:55.7]} 2. g4 {[%clk 0:04:37]} 2... b5 {[%clk 0:04:45.4]} 3. Bg2 {[%clk 0:04:34.9]} 3... Bb7 {[%clk 0:04:40.8]} 4. Bxb7 {[%clk 0:04:31.4]} 4... Bc5 {[%clk 0:04:18.4]} 5. Bxa8 {[%clk 0:04:28.6]} 5... c6 {[%clk 0:04:11.7]} 6. Nh3 {[%clk 0:04:07.1]} 6... Na6 {[%clk 0:04:09.2]} 1/2-1/2\n",
+      "time_control": "300",
+      "end_time": 1788550200,
+      "rated": true,
+      "tcn": "mu0KoEXHfo6XoX9IX4YQgx5O",
+      "uuid": "c228563e-a896-11f1-8acf-f45fe701000f",
+      "initial_setup": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "fen": "B2qk1nr/p2p1ppp/n1p5/1pb1p3/6P1/4P2N/PPPP1P1P/RNBQK2R w KQk - 2 7",
+      "time_class": "blitz",
+      "rules": "chess",
+      "white": {
+        "rating": 151,
+        "result": "aborted",
+        "@id": "https://api.chess.com/pub/player/lordalexart",
+        "username": "LordAlexArt",
+        "uuid": "276e2e4e-a5fa-11f1-9762-4946defbb40d"
+      },
+      "black": {
+        "rating": 514,
+        "result": "aborted",
+        "@id": "https://api.chess.com/pub/player/rodydouglas",
+        "username": "RodyDouglas",
+        "uuid": "06ad004e-0ed8-11ed-9edd-65cf5dea87ab"
+      },
+      "eco": "https://www.chess.com/openings/Van-t-Kruijs-Opening-1...e5",
+      "tournament": "https://api.chess.com/pub/tournament/5-0-blitz-31074362"
+    }
+  ]
+}

@@ -14,7 +14,11 @@ import ccas.api.player.ApiPlayerArchive.ApiPlayerArchiveGame
 import ccas.utils.json.JsonDecoding.given
 
 @jsonMemberNames(SnakeCase)
-final case class ApiPlayerArchive(games: Chunk[ApiPlayerArchiveGame]) derives JsonDecoder
+final case class ApiPlayerArchive(games: Chunk[ApiPlayerArchiveGame]) derives JsonDecoder {
+
+  /** [[games]] less those nobody finished, which no count of finished games should include. */
+  def playedGames: Chunk[ApiPlayerArchiveGame] = games.filter(_.played)
+}
 
 object ApiPlayerArchive {
 
@@ -39,6 +43,9 @@ object ApiPlayerArchive {
     `match`: Option[URL],
     timeClass: String
   ) derives JsonDecoder {
+
+    /** False for a game nobody finished, such as an aborted one. */
+    def played: Boolean = white.result.scored && black.result.scored
 
     /** The side `username` played: white if it is white's username, else black. */
     def sideOf(username: Username): ApiPlayerArchiveGamePlayer = if (white.username == username) white else black

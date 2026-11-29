@@ -354,7 +354,7 @@ private[recruitment] object RecruitmentFilterDefs {
       } yield {
         val cutoff90d = env.run.now.minus(StatsWindowDays, ChronoUnit.DAYS)
         val dailyGamesFinished90d = archives.map(
-          _.flatMap(_.games.filter(g => g.timeClass == "daily" && g.endTime >= cutoff90d.getEpochSecond)).size
+          _.flatMap(_.playedGames.filter(g => g.timeClass == "daily" && g.endTime >= cutoff90d.getEpochSecond)).size
         )
         val lastDailyTimeoutAt = archives.flatMap(extractLastDailyTimeout(_, env.candidate.username))
         val mergedDailyTimeout = mergeOptionalInstants(
