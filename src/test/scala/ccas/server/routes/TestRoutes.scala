@@ -1000,6 +1000,11 @@ object TestRoutes extends ZIOSpecDefault {
     testPostSchedulesUnrunnableStatsParamsReturns400,
     testPostSchedulesChecksParamsBeforeResolving,
     testPutScheduleUndecodableParamsReturns400,
+    testPutScheduleRefusesToLeaveUnrunnableEnabled,
+    testPutScheduleRefusesToEnableUnrunnable,
+    testPutScheduleDisablesUnrunnable,
+    testPutScheduleRepairsUnrunnableParams,
+    testPutScheduleRefusesUnrunnableParamsWhileDisabling,
     testPostSchedulesClubKindWithoutClubReturns400,
     testPostSchedulesClublessKindWithClubReturns400
   )
@@ -1087,6 +1092,76 @@ object TestRoutes extends ZIOSpecDefault {
         response.status == Status.BadRequest,
         all.map(_.params) == List(Some(params))
       )
+    }
+
+  // A negative minAgeHours, refused since #555, as a row written before it would hold. The API won't store it now.
+  private val unrunnableParams = """{"minAgeHours":-1}"""
+  private val repairedParams   = """{"minAgeHours":24}"""
+
+  private case class PutOutcome(status: Status, answer: String, row: JobSchedule)
+
+  // Seeds an unrunnable row, sends `body` to its PUT, and reads the row back as the PUT left it.
+  private def putOnUnrunnable(enabled: Boolean, body: String) =
+    for {
+      _ <- deleteAllSchedules
+      id <- JobSchedule.insert(
+        JobSchedule.interval(
+          id = 0L,
+          kind = JobKind.ClubData,
+          clubIdOption = None,
+          params = Some(unrunnableParams),
+          intervalHours = 24,
+          enabled = enabled,
+          lastRunAt = None
+        )
+      )
+      response <- ScheduleRoutes.routes.runZIO(jsonRequest(Method.PUT, s"/api/schedules/$id", body))
+      answer   <- response.body.asString
+      row      <- JobSchedule.selectId(id).someOrFail(new Exception(s"schedule $id vanished"))
+    } yield PutOutcome(response.status, answer, row)
+
+  private def testPutScheduleRefusesToLeaveUnrunnableEnabled =
+    test("PUT /api/schedules/:id refuses to leave a schedule enabled on stored params the scheduler can't run") {
+      putOnUnrunnable(enabled = true, """{"intervalHours":12}""").map { outcome =>
+        assertTrue(
+          outcome.status == Status.BadRequest,
+          outcome.answer.contains("the stored ClubData params can't run (send new params, or"),
+          outcome.row.intervalHours.contains(24.toShort),
+          outcome.row.enabled
+        )
+      }
+    }
+
+  private def testPutScheduleRefusesToEnableUnrunnable =
+    test("PUT /api/schedules/:id refuses to enable a schedule whose stored params the scheduler can't run") {
+      putOnUnrunnable(enabled = false, """{"enabled":true}""").map { outcome =>
+        assertTrue(
+          outcome.status == Status.BadRequest,
+          outcome.answer.contains("so it stays disabled"),
+          !outcome.row.enabled
+        )
+      }
+    }
+
+  private def testPutScheduleDisablesUnrunnable =
+    test("PUT /api/schedules/:id disables a schedule whose stored params the scheduler can't run") {
+      putOnUnrunnable(enabled = true, """{"enabled":false}""").map { outcome =>
+        assertTrue(outcome.status == Status.Ok, !outcome.row.enabled)
+      }
+    }
+
+  private def testPutScheduleRepairsUnrunnableParams =
+    test("PUT /api/schedules/:id repairs a schedule's unrunnable params by replacing them") {
+      putOnUnrunnable(enabled = true, s"""{"params":${repairedParams.toJson}}""").map { outcome =>
+        assertTrue(outcome.status == Status.Ok, outcome.row.params.contains(repairedParams))
+      }
+    }
+
+  private def testPutScheduleRefusesUnrunnableParamsWhileDisabling =
+    test("PUT /api/schedules/:id refuses unrunnable params even while disabling") {
+      putOnUnrunnable(enabled = true, s"""{"params":${unrunnableParams.toJson},"enabled":false}""").map { outcome =>
+        assertTrue(outcome.status == Status.BadRequest, outcome.row.enabled)
+      }
     }
 
   private def testScheduleWritesAskForRecheck =
