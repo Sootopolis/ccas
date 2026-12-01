@@ -197,8 +197,25 @@ object ScheduleRoutes {
         } yield UpdateArgs(None, normCron, tz, body.misfire, body.enabled, body.params.map(Some(_)))
     }
 
-  private def checkParams(kind: JobKind, params: Option[String]): IO[BadRequestException, ScheduledJob] =
-    ScheduleParams.job(kind, params).mapError(e => BadRequestException(s"invalid $kind params: ${e.safeMessage}"))
+  private def checkParams(
+    kind: JobKind,
+    params: Option[String],
+    refusal: String
+  ): IO[BadRequestException, ScheduledJob] =
+    ScheduleParams.job(kind, params).mapError(e => BadRequestException(s"$refusal: ${e.safeMessage}"))
+
+  // Checks the params the row will hold, stored ones included: a rule tightened since they were written would fail them
+  // at every fire. A row left disabled never fires, so disabling one without new params always succeeds (#556).
+  private def checkUpdateParams(existing: JobSchedule, body: UpdateScheduleRequest): IO[BadRequestException, Unit] = {
+    val stored = s"the stored ${existing.kind} params can't run"
+    val refusal =
+      if (body.params.isDefined) { s"invalid ${existing.kind} params" }
+      else if (existing.enabled) { s"$stored (send new params, or \"enabled\": false)" }
+      else { s"$stored, so it stays disabled (send new params to enable it)" }
+    ZIO.whenDiscard(body.params.isDefined || body.enabled.getOrElse(existing.enabled)) {
+      checkParams(existing.kind, body.params.orElse(existing.params), refusal)
+    }
+  }
 
   // A club-scoped schedule without a club would fail at every fire, and a clubless one would store a club its job
   // ignores (#551).
@@ -234,7 +251,7 @@ object ScheduleRoutes {
         kind             <- ZIO.fromEither(parseJobKind(body.kind)).mapError(BadRequestException(_))
         now              <- Clock.instant
         clubless         <- ZIO.fromEither(buildCreate(kind, body, now)).mapError(BadRequestException(_))
-        job              <- checkParams(kind, body.params)
+        job              <- checkParams(kind, body.params, s"invalid $kind params")
         _                <- checkClub(kind, job, body.clubOption)
         resolutionOption <- ZIO.foreach(body.clubOption)(ClubRequest.resolve)
         scheduleOption <- resolutionOption.map(_.runnable) match {
@@ -252,7 +269,7 @@ object ScheduleRoutes {
         body     <- parseJsonBody[UpdateScheduleRequest](req)
         existing <- JobSchedule.selectId(id).someOrFail(NotFoundException(s"Schedule $id not found"))
         args     <- ZIO.fromEither(buildUpdate(existing, body)).mapError(BadRequestException(_))
-        _        <- checkParams(existing.kind, body.params)
+        _        <- checkUpdateParams(existing, body)
         _ <- JobSchedule.update(
           id = id,
           intervalHours = args.intervalHours,
