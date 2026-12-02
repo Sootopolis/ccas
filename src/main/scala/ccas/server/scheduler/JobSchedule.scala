@@ -16,7 +16,7 @@ import ccas.server.jobs.JobKind.given
 import ccas.server.scheduler.MisfirePolicy.given
 import ccas.server.scheduler.TriggerType.given
 import ccas.utils.sql.PostgresClient
-import ccas.utils.sql.PostgresClient.connectZIO
+import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO}
 
 /** A scheduled job. The trigger is a tagged union over flat columns (see [[trigger]]):
   *   - `Interval`: `interval_hours` set, cron columns NULL — fire at the tick nearest `interval_hours` after
@@ -204,7 +204,7 @@ object JobSchedule {
     )
 
   def createTable: ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
+    transactZIO {
       sql"""CREATE TABLE IF NOT EXISTS job_schedule (
               id              BIGSERIAL PRIMARY KEY,
               kind            TEXT NOT NULL,
@@ -228,6 +228,9 @@ object JobSchedule {
                    AND interval_hours IS NULL)
               )
             )""".update.run()
+      // The table's UNIQUE takes NULL club_ids as distinct, so a clubless kind needs a rule of its own (#552).
+      sql"""CREATE UNIQUE INDEX IF NOT EXISTS idx_job_schedule_clubless_unique
+            ON job_schedule (kind) WHERE club_id IS NULL""".update.run()
     }
 
   def selectAll: ZIO[PostgresClient, SQLException, List[JobSchedule]] =
@@ -245,38 +248,40 @@ object JobSchedule {
       sql"SELECT $columns FROM job_schedule WHERE id = $id".query[JobSchedule].run().headOption
     }
 
-  /** Idempotently seeds a global (all-clubs, `club_id IS NULL`) maintenance schedule. Uses a NULL-safe
-    * `WHERE NOT EXISTS` guard rather than `ON CONFLICT (kind, club_id) DO NOTHING`: the table's
-    * `UNIQUE (kind, club_id)` treats NULL `club_id` as distinct, so ON CONFLICT would re-insert a duplicate
-    * global row on every boot. A row already present (incl. one hand-disabled by the operator) is left untouched.
-    * Boot seeds are always interval-triggered. Returns the rows inserted (1 on first seed, 0 thereafter).
-    */
+  /** The schedule that holds the one place a kind has: per club, or overall for a clubless kind. */
+  def selectKindAndClub(
+    kind: JobKind,
+    clubIdOption: Option[ClubId]
+  ): ZIO[PostgresClient, SQLException, Option[JobSchedule]] =
+    connectZIO {
+      sql"SELECT $columns FROM job_schedule WHERE kind = $kind AND club_id IS NOT DISTINCT FROM $clubIdOption"
+        .query[JobSchedule].run().headOption
+    }
+
+  /** Seeds a clubless maintenance schedule, unless its kind has one: see [[seedIfAbsent]]. */
   def seedGlobalIfAbsent(seed: ScheduleSeed): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""INSERT INTO job_schedule
-              (kind, club_id, params, trigger_type, interval_hours, cron_expr, timezone, misfire_policy, enabled, last_run_at)
-            SELECT ${seed.kind}, NULL, NULL, ${TriggerType.Interval}, ${seed.intervalHours}, NULL, NULL, NULL, ${seed.enabled}, NULL
-            WHERE NOT EXISTS (
-              SELECT 1 FROM job_schedule WHERE kind = ${seed.kind} AND club_id IS NULL
-            )""".update.run()
-    }
+    seedIfAbsent(None, seed)
 
-  /** Idempotently seeds a per-club (`club_id` non-NULL) schedule for one managed club (#102). Unlike
-    * [[seedGlobalIfAbsent]], this relies on `ON CONFLICT (kind, club_id) DO NOTHING`: a non-NULL `club_id` is
-    * deduped by the table's `UNIQUE (kind, club_id)`, so a re-seed conflicts on the existing row and inserts
-    * nothing. (The global seeder cannot use ON CONFLICT because SQL treats NULL `club_id` as distinct, so every
-    * boot would re-insert a duplicate global row.) A row already present — including one a user has edited or
-    * disabled — is left untouched. Boot seeds are always interval-triggered. Returns rows inserted (1 on first
-    * seed for this club+kind, 0 thereafter).
-    */
+  /** Seeds one managed club's schedule (#102), unless the club has one of that kind: see [[seedIfAbsent]]. */
   def seedPerClubIfAbsent(clubId: ClubId, seed: ScheduleSeed): ZIO[PostgresClient, SQLException, Int] =
+    seedIfAbsent(Some(clubId), seed)
+
+  /** A schedule already present, one the operator has edited or disabled included, is left untouched. Boot seeds are
+    * always interval-triggered. Returns the rows inserted: 1 on the first seed, 0 thereafter.
+    */
+  private def seedIfAbsent(
+    clubIdOption: Option[ClubId],
+    seed: ScheduleSeed
+  ): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
+      // No conflict target: which of the table's two uniqueness rules applies depends on whether there is a club.
       sql"""INSERT INTO job_schedule
               (kind, club_id, params, trigger_type, interval_hours, cron_expr, timezone, misfire_policy, enabled, last_run_at)
-            VALUES (${seed.kind}, $clubId, NULL, ${TriggerType.Interval}, ${seed.intervalHours}, NULL, NULL, NULL, ${seed.enabled}, NULL)
-            ON CONFLICT (kind, club_id) DO NOTHING""".update.run()
+            VALUES (${seed.kind}, $clubIdOption, NULL, ${TriggerType.Interval}, ${seed.intervalHours}, NULL, NULL, NULL, ${seed.enabled}, NULL)
+            ON CONFLICT DO NOTHING""".update.run()
     }
 
+  /** Fails with a unique violation ([[PostgresClient.isUniqueViolation]]) when [[selectKindAndClub]] would find one. */
   def insert(schedule: JobSchedule): ZIO[PostgresClient, SQLException, Long] =
     connectZIO {
       sql"""INSERT INTO job_schedule

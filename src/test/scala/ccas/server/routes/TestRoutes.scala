@@ -1006,7 +1006,11 @@ object TestRoutes extends ZIOSpecDefault {
     testPutScheduleRepairsUnrunnableParams,
     testPutScheduleRefusesUnrunnableParamsWhileDisabling,
     testPostSchedulesClubKindWithoutClubReturns400,
-    testPostSchedulesClublessKindWithClubReturns400
+    testPostSchedulesClublessKindWithClubReturns400,
+    testPostSchedulesDuplicateClublessReturns409,
+    testPostSchedulesDuplicateForClubReturns409,
+    testPostSchedulesDuplicateOfDisabledReturns409,
+    testPostSchedulesDuplicateAsksForRecheck
   )
 
   // `params` is JSON carried in a JSON string, so it is encoded as one.
@@ -1073,6 +1077,80 @@ object TestRoutes extends ZIOSpecDefault {
       postRefusedBeforeResolving(s"""{"kind":"ClubData","club":$formerName,"intervalHours":24}""")
     }
 
+  // Stores `existing`, posts `body`, and expects a 409 that leaves `existing` as the only schedule. `message` builds
+  // the whole refusal from the id `existing` got.
+  private def postDuplicate(existing: JobSchedule, body: String)(message: Long => String) =
+    for {
+      _        <- deleteAllSchedules
+      id       <- JobSchedule.insert(existing)
+      response <- ScheduleRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/schedules", body))
+      answer   <- response.body.asString
+      all      <- JobSchedule.selectAll
+    } yield assertTrue(
+      response.status == Status.Conflict,
+      answer.fromJson[ErrorResponse].map(_.error) == Right(message(id)),
+      all == List(existing.copy(id = id))
+    )
+
+  private def every24h(kind: JobKind, clubIdOption: Option[ClubId], enabled: Boolean): JobSchedule =
+    JobSchedule.interval(
+      id = 0L,
+      kind = kind,
+      clubIdOption = clubIdOption,
+      params = None,
+      intervalHours = 24,
+      enabled = enabled,
+      lastRunAt = None
+    )
+
+  // A clubless kind's second row was stored, and its sweep ran twice (#552). The existing schedule is an interval one
+  // and the new one a cron, which a PUT can't turn it into, so the refusal doesn't suggest one.
+  private def testPostSchedulesDuplicateClublessReturns409 =
+    test("POST /api/schedules answers 409 for a clubless kind that has a schedule, naming it, and stores nothing") {
+      postDuplicate(
+        every24h(JobKind.ClubData, None, enabled = true),
+        """{"kind":"ClubData","triggerType":"cron","cron":"0 9 * * MON"}"""
+      ) { id =>
+        s"a ClubData schedule already exists (id $id); remove it and add the new one"
+      }
+    }
+
+  // A new interval schedule is due at once, which for a sweep is worth knowing before removing the old one.
+  private def testPostSchedulesDuplicateForClubReturns409 =
+    test("POST /api/schedules answers 409 for a kind and club that have a schedule, naming both") {
+      postDuplicate(
+        every24h(JobKind.Membership, Some(ClubId(200)), enabled = true),
+        s"""{"kind":"Membership","club":$testClub,"intervalHours":12}"""
+      ) { id =>
+        s"a Membership schedule for test-club already exists (id $id); change it with PUT /api/schedules/$id, " +
+          "or remove it and add the new one, which runs at the scheduler's next check"
+      }
+    }
+
+  private def testPostSchedulesDuplicateOfDisabledReturns409 =
+    test("POST /api/schedules says when the schedule that exists is disabled") {
+      postDuplicate(
+        every24h(JobKind.Membership, Some(ClubId(200)), enabled = false),
+        s"""{"kind":"Membership","club":$testClub,"intervalHours":12}"""
+      ) { id =>
+        s"a Membership schedule for test-club already exists (id $id, disabled); change it with " +
+          s"PUT /api/schedules/$id, or remove it and add the new one, which runs at the scheduler's next check"
+      }
+    }
+
+  private def testPostSchedulesDuplicateAsksForRecheck =
+    test("POST /api/schedules asks for a recheck even when refused, as a retried insert may have stored the row") {
+      for {
+        _      <- deleteAllSchedules
+        _      <- JobSchedule.insert(every24h(JobKind.ClubData, None, enabled = true))
+        before <- rechecks
+        response <- ScheduleRoutes.routes.runZIO(
+          jsonRequest(Method.POST, "/api/schedules", """{"kind":"ClubData","intervalHours":24}""")
+        )
+        after <- rechecks
+      } yield assertTrue(response.status == Status.Conflict, after == before + 1)
+    }
+
   private def testPutScheduleUndecodableParamsReturns400 =
     test("PUT /api/schedules/:id refuses params its kind's options can't decode, and keeps the stored ones") {
       val params         = """{"trustUsernames":false}"""
@@ -1103,18 +1181,8 @@ object TestRoutes extends ZIOSpecDefault {
   // Seeds an unrunnable row, sends `body` to its PUT, and reads the row back as the PUT left it.
   private def putOnUnrunnable(enabled: Boolean, body: String) =
     for {
-      _ <- deleteAllSchedules
-      id <- JobSchedule.insert(
-        JobSchedule.interval(
-          id = 0L,
-          kind = JobKind.ClubData,
-          clubIdOption = None,
-          params = Some(unrunnableParams),
-          intervalHours = 24,
-          enabled = enabled,
-          lastRunAt = None
-        )
-      )
+      _        <- deleteAllSchedules
+      id       <- JobSchedule.insert(every24h(JobKind.ClubData, None, enabled).copy(params = Some(unrunnableParams)))
       response <- ScheduleRoutes.routes.runZIO(jsonRequest(Method.PUT, s"/api/schedules/$id", body))
       answer   <- response.body.asString
       row      <- JobSchedule.selectId(id).someOrFail(new Exception(s"schedule $id vanished"))

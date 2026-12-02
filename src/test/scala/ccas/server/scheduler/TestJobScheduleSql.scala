@@ -10,7 +10,7 @@ import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.ServerTables
 import ccas.server.jobs.JobKind
 import ccas.utils.config.Settings
-import ccas.utils.sql.FreshSchemaLayer
+import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestJobScheduleSql extends ZIOSpecDefault {
@@ -25,7 +25,9 @@ object TestJobScheduleSql extends ZIOSpecDefault {
     testUpdateNoFields,
     testUpdateSetParamsToNull,
     testDelete,
-    testUniqueConstraint,
+    testSecondForClubRefused,
+    testSecondClublessRefused,
+    testCreateTableAddsClublessRule,
     testCronRoundTrip,
     testCheckRejectsMismatchedShape,
     testSeedGlobalInsertsRow,
@@ -272,31 +274,44 @@ object TestJobScheduleSql extends ZIOSpecDefault {
     } yield assertTrue(result.isEmpty)
   }
 
-  private def testUniqueConstraint = test("unique constraint on (kind, club_id)") {
-    val s1 = JobSchedule.interval(
+  private def every24h(kind: JobKind, clubIdOption: Option[ClubId]): JobSchedule =
+    JobSchedule.interval(
       id = 0L,
-      kind = JobKind.Recruitment,
-      clubIdOption = Some(clubIdA),
+      kind = kind,
+      clubIdOption = clubIdOption,
       params = None,
-      intervalHours = 12,
+      intervalHours = 24,
       enabled = true,
       lastRunAt = None
     )
-    val s2 = JobSchedule.interval(
-      id = 0L,
-      kind = JobKind.Recruitment,
-      clubIdOption = Some(clubIdA),
-      params = None,
-      intervalHours = 24,
-      enabled = false,
-      lastRunAt = None
-    )
+
+  private def insertTwice(schedule: JobSchedule) =
     for {
-      _      <- deleteAll
-      _      <- JobSchedule.insert(s1)
-      result <- JobSchedule.insert(s2).exit
-    } yield assertTrue(!result.isSuccess)
-  }
+      _      <- JobSchedule.insert(schedule)
+      second <- JobSchedule.insert(schedule).either
+      rows   <- JobSchedule.selectAll
+    } yield assertTrue(second.left.exists(PostgresClient.isUniqueViolation), rows.size == 1)
+
+  private def testSecondForClubRefused =
+    test("a second schedule of one kind and club is refused as a unique violation") {
+      deleteAll *> insertTwice(every24h(JobKind.Recruitment, Some(clubIdA)))
+    }
+
+  private def testSecondClublessRefused =
+    test("a second clubless schedule of one kind is refused as a unique violation") {
+      deleteAll *> insertTwice(every24h(JobKind.ClubData, None))
+    }
+
+  // As a database made before #552 gets it, at its next boot.
+  private def testCreateTableAddsClublessRule =
+    test("createTable adds the clubless rule to a table made without it") {
+      for {
+        _      <- deleteAll
+        _      <- connectZIO(sql"DROP INDEX idx_job_schedule_clubless_unique".update.run())
+        _      <- JobSchedule.createTable
+        result <- insertTwice(every24h(JobKind.ClubData, None))
+      } yield result
+    }
 
   private def testCronRoundTrip = test("cron schedule round-trips through insert/selectId and decodes its trigger") {
     val sched = JobSchedule.cron(

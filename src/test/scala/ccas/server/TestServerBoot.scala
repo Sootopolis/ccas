@@ -27,7 +27,7 @@ import ccas.server.scheduler.{JobSchedule, JobScheduler}
 import ccas.utils.{JobLogSink, ProgressDisplay}
 import ccas.utils.client.{ApiResponseCache, BodyStore, FsBodyStore, TestChessComClientSupport}
 import ccas.utils.config.Settings
-import ccas.utils.sql.{DatabaseAddress, FreshSchemaLayer, PostgresClient, TestDatabases}
+import ccas.utils.sql.{DatabaseAddress, FreshSchemaLayer, PostgresClient, TestDatabases, TestDbCleanup}
 
 /** What `CcasServer` does at boot: the pid file a detached server owns, what it says and asks about its database
   * (#320), what it refuses to do on a port it can't listen on (#446), the order it shuts down in and what it logs as
@@ -723,7 +723,7 @@ object TestServerBoot extends ZIOSpecDefault {
       cache     <- ApiResponseCache.lookupMeta(staleUrl)
     } yield BootTargets(job, schedules, cache)
 
-  // The schedule is its own: the test config seeds every default one disabled, and so never due.
+  // The schedule replaces the seeded ones: the test config seeds every default one disabled, and so never due.
   private val seedBootTargets: RIO[PostgresClient & BodyStore, BootTargets] = {
     val job =
       JobRun(orphanJobId, JobKind.Stats, None, RunTrigger.Cli, JobRunStatus.Running, None, longAgo, None, None)
@@ -737,6 +737,7 @@ object TestServerBoot extends ZIOSpecDefault {
       lastRunAt = Some(longAgo)
     )
     JobRun.insert(job) *>
+      TestDbCleanup.clearJobSchedules *>
       JobSchedule.insert(dueSchedule) *>
       ApiResponseCache.upsertWithBody(
         url = staleUrl,

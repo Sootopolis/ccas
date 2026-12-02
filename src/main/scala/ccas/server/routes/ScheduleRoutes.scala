@@ -1,5 +1,6 @@
 package ccas.server.routes
 
+import java.sql.SQLException
 import java.time.Instant
 
 import scala.util.Try
@@ -8,14 +9,14 @@ import zio.{Clock, IO, RIO, ZIO}
 import zio.http.*
 import zio.json.{jsonField, DeriveJsonCodec, JsonCodec, SnakeCase}
 
-import ccas.analysis.apps.{ClubQuery, ClubResolution}
+import ccas.analysis.apps.{ClubQuery, ClubResolution, NamedClub}
 import ccas.api.misc.subtypes.ClubId
 import ccas.server.jobs.JobKind
 import ccas.server.routes.RouteHelpers.*
 import ccas.server.scheduler.{JobSchedule, JobScheduler, MisfirePolicy, ScheduleParams, ScheduleTrigger, TriggerType}
 import ccas.server.scheduler.ScheduleParams.ScheduledJob
 import ccas.utils.client.ChessComClient
-import ccas.utils.errors.{safeMessage, BadRequestException, NotFoundException}
+import ccas.utils.errors.{safeMessage, BadRequestException, ConflictException, NotFoundException}
 import ccas.utils.sql.PostgresClient
 
 object ScheduleRoutes {
@@ -231,12 +232,48 @@ object ScheduleRoutes {
       case _ => ZIO.unit
     }
 
-  private def persist(schedule: JobSchedule): RIO[JobScheduler & PostgresClient, ScheduleResponse] =
+  private def persist(
+    clubless: JobSchedule,
+    clubOption: Option[NamedClub]
+  ): RIO[JobScheduler & PostgresClient, ScheduleResponse] = {
+    val schedule = clubless.copy(clubIdOption = clubOption.map(_.clubId))
     for {
-      id      <- JobSchedule.insert(schedule)
+      id <- JobSchedule.insert(schedule).catchSome {
+        // Rechecks too: what refuses a retried insert can be the row its first attempt stored before the connection died.
+        case e: SQLException if PostgresClient.isUniqueViolation(e) =>
+          JobScheduler.recheck *> refuseDuplicate(schedule, clubOption, e)
+      }
       _       <- JobScheduler.recheck
       created <- JobSchedule.selectId(id).someOrFail(new Exception("Failed to read back schedule"))
     } yield ScheduleResponse.fromSchedule(created)
+  }
+
+  /** Fails with the schedule that holds `refused`'s place, or with `violation` when none does. */
+  private def refuseDuplicate(
+    refused: JobSchedule,
+    clubOption: Option[NamedClub],
+    violation: SQLException
+  ): RIO[PostgresClient, Nothing] =
+    JobSchedule.selectKindAndClub(refused.kind, refused.clubIdOption).someOrFail(violation).flatMap { existing =>
+      val forClub = clubOption.fold("")(club => s" for ${club.slug}")
+      val disabled =
+        if (existing.enabled) { "" }
+        else { ", disabled" }
+      // An update can't switch the trigger type.
+      val changeIt =
+        if (existing.triggerType == refused.triggerType) { s"change it with PUT /api/schedules/${existing.id}, or " }
+        else { "" }
+      // A new interval schedule has no last run, so it is due at once. `buildCreate` gives a cron one the current time.
+      val runsAtOnce =
+        if (refused.lastRunAt.isEmpty) { ", which runs at the scheduler's next check" }
+        else { "" }
+      ZIO.fail(
+        ConflictException(
+          s"a ${refused.kind} schedule$forClub already exists (id ${existing.id}$disabled); " +
+            s"${changeIt}remove it and add the new one$runsAtOnce"
+        )
+      )
+    }
 
   // --- Routes ---
 
@@ -256,8 +293,8 @@ object ScheduleRoutes {
         resolutionOption <- ZIO.foreach(body.clubOption)(ClubRequest.resolve)
         scheduleOption <- resolutionOption.map(_.runnable) match {
           case Some(Left(_))     => ZIO.none
-          case Some(Right(club)) => persist(clubless.copy(clubIdOption = Some(club.clubId))).asSome
-          case None              => persist(clubless).asSome
+          case Some(Right(club)) => persist(clubless, Some(club)).asSome
+          case None              => persist(clubless, None).asSome
         }
         status =
           if (scheduleOption.isDefined) { Status.Created }
