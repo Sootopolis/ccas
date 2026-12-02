@@ -26,10 +26,9 @@ import ccas.utils.sql.PostgresClient.withTransaction
   * assumes anyway.
   */
 object RecruitmentCriteriaApp {
-  val MaxAliasLength: Int               = 64
-  private val MaxJsonBytes: Long        = 1L * 1024 * 1024
-  private val MaxSinceRetries: Int      = 5
-  private val PgUniqueViolation: String = "23505"
+  val MaxAliasLength: Int          = 64
+  private val MaxJsonBytes: Long   = 1L * 1024 * 1024
+  private val MaxSinceRetries: Int = 5
 
   /** Refuses what [[set]] would, so a route can refuse it before resolving the club, which may ask Chess.com. */
   def validateSet(alias: String, criteria: RecruitmentCriteria): IO[BadRequestException, Unit] = {
@@ -146,7 +145,7 @@ object RecruitmentCriteriaApp {
         _     <- RecruitmentAlias.insert(RecruitmentAlias(clubId, alias, since, newId))
       } yield newId
     }.catchSome {
-      case e: SQLException if e.getSQLState == PgUniqueViolation && attemptsLeft > 0 =>
+      case e: SQLException if PostgresClient.isUniqueViolation(e) && attemptsLeft > 0 =>
         insertWithSinceRetry(clubId, alias, criteria, since.plusNanos(1000), attemptsLeft - 1)
     }
 

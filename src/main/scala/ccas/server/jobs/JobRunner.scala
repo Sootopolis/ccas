@@ -267,7 +267,7 @@ object JobRunner {
         // Phantom-row race: two transactions both saw no running job, the unique partial index
         // on (kind, COALESCE(club_id, -1)) WHERE status = 'Running' caught the second insert. A genuine concurrent
         // submit (not a cancel-in-flight), so the plain "already running" wording is right.
-        case e: SQLException if e.getSQLState == "23505" => ZIO.fail(conflictError(cancelling = false))
+        case e: SQLException if PostgresClient.isUniqueViolation(e) => ZIO.fail(conflictError(cancelling = false))
       }
     }
 

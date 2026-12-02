@@ -11,6 +11,7 @@ import javax.sql.DataSource
 
 import com.augustnagro.magnum.{DbCon, DbTx}
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
+import org.postgresql.util.PSQLState
 import zio.*
 
 import ccas.utils.config.Settings
@@ -466,6 +467,10 @@ object PostgresClient {
       }
     case _ => false
   }
+
+  /** Whether a write was refused because a unique constraint or index already holds its key. */
+  def isUniqueViolation(e: SQLException): Boolean =
+    e.getSQLState == PSQLState.UNIQUE_VIOLATION.getState
 
   // --- Transaction internals ---
 
