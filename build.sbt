@@ -144,6 +144,9 @@ lazy val root = (project in file("."))
       // Valid since JDK 17 and harmless on older ones, so this one is added unconditionally.
       "addJava \"--enable-native-access=ALL-UNNAMED\"",
       """java_major=$("${java_cmd:-java}" -version 2>&1 | head -n1 | sed -E 's/.*version "?([0-9]+).*/\1/')""",
-      """if [ "${java_major:-0}" -ge 23 ] 2>/dev/null; then addJava "--sun-misc-unsafe-memory-access=allow"; fi"""
+      """if [ "${java_major:-0}" -ge 23 ] 2>/dev/null; then addJava "--sun-misc-unsafe-memory-access=allow"; fi""",
+      // The launcher otherwise takes `--`, `-d` and `-h` for itself, so they never reach `ccas` (#564). `bin/ccas-server`
+      // runs this same script with `-main`, which it must still read.
+      """if [ "$1" != "-main" ]; then set -- -- "$@"; fi"""
     )
   )

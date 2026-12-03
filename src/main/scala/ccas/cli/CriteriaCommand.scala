@@ -36,7 +36,7 @@ private[cli] object CriteriaCommand {
     show: CliCommand.CriteriaShow
   ): Task[Int] =
     for {
-      name   <- criteriaName(show.names)
+      name   <- criteriaName(show.nameOption)
       target <- ClubResolver.single(show.club, show.clubIdOption, currentClubOption)
       view <- Dispatcher.actOnClub(wiring, currentClubOption, target) { chosen =>
         api.getJson[ClubResult[CriteriaView]](viewPath(name, chosen.query))
@@ -95,7 +95,7 @@ private[cli] object CriteriaCommand {
     interactive: Boolean
   ): Task[Int] =
     for {
-      name          <- criteriaName(set.names)
+      name          <- criteriaName(set.nameOption)
       fileCriteria  <- ZIO.foreach(set.fileOption)(RecruitmentCriteriaApp.loadFromJson)
       _             <- ZIO.whenDiscard(fileCriteria.isEmpty && !interactive)(ZIO.fail(CliError(NeedsTerminal, 2)))
       target        <- ClubResolver.single(set.club, set.clubIdOption, currentClubOption)
@@ -300,27 +300,14 @@ private[cli] object CriteriaCommand {
       (_, answer) <- ZIO.fromEither(result.toEither).mapError(CliError(_, 1))
     } yield answer
 
-  /** The one criteria name a command names, `"default"` when it names none. A second is refused rather than ignored. */
-  private[cli] def criteriaName(names: List[String]): IO[CliError, String] =
-    names.map(_.trim) match {
-      case Nil => ZIO.succeed(RecruitmentAlias.Default)
-      case name :: Nil =>
-        val max = RecruitmentCriteriaApp.MaxAliasLength
-        if (name.isEmpty) { ZIO.fail(CliError("criteria name must not be blank", 2)) }
-        else if (name.length > max) {
-          ZIO.fail(CliError(s"criteria name must be <= $max chars (got ${name.length})", 2))
-        } else { ZIO.succeed(name) }
-      case name :: rest => ZIO.fail(CliError(tooManyNames(name, rest), 2))
-    }
-
-  // zio-cli has already taken the options before the name, so a rebuilt command would drop them (`--server` too); the
-  // hint names only what to move.
-  private def tooManyNames(name: String, rest: List[String]): String = {
-    val misplaced = rest.dropWhile(!_.startsWith("-"))
-    val hint =
-      if (misplaced.isEmpty) { "" }
-      else { s"; options must come before the name: move '${misplaced.mkString(" ")}' before '$name'" }
-    s"expected at most one criteria name, got ${rest.size + 1} (${(name :: rest).mkString(", ")})$hint"
+  /** The criteria name a command names, `"default"` when it names none. */
+  private[cli] def criteriaName(nameOption: Option[String]): IO[CliError, String] = {
+    val name = nameOption.fold(RecruitmentAlias.Default)(_.trim)
+    val max  = RecruitmentCriteriaApp.MaxAliasLength
+    if (name.isEmpty) { ZIO.fail(CliError("criteria name must not be blank", 2)) }
+    else if (name.length > max) {
+      ZIO.fail(CliError(s"criteria name must be <= $max chars (got ${name.length})", 2))
+    } else { ZIO.succeed(name) }
   }
 
   /** The command that edits `name`, for an operator to paste: with `--server` when the command printing it was given a
@@ -328,7 +315,10 @@ private[cli] object CriteriaCommand {
     */
   private[cli] def setCommand(nonDefaultServerOption: Option[String], club: ClubSlug, name: String): String = {
     val server = nonDefaultServerOption.fold("")(url => s" --server ${shellWord(url)}")
-    s"ccas recruitment-criteria set$server --club ${ClubSlug.unwrap(club)} ${shellWord(name)}"
+    // After `--`, a name that starts with a dash isn't read as an option.
+    val marker = if (name.startsWith("-")) { "-- " }
+    else { "" }
+    s"ccas recruitment-criteria set$server --club ${ClubSlug.unwrap(club)} $marker${shellWord(name)}"
   }
 
   // A name is free text, so one a shell would split or expand is single-quoted, as POSIX shells read it.

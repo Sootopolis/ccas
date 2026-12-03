@@ -38,7 +38,7 @@ object Main extends ZIOAppDefault {
           wiring <- ZIO.fromEither(CliWiring.live)
           cfg    <- CliConfig.load(wiring.configFile)
         } yield (wiring, cfg)
-        resolved.foldZIO(configLoadFailed, (wiring, cfg) => runResolved(wiring, args.toList, cfg))
+        resolved.foldZIO(configLoadFailed, (wiring, cfg) => runLine(wiring, cfg)(args.toList).flatMap(exit(_)))
       }
     }
 
@@ -49,27 +49,35 @@ object Main extends ZIOAppDefault {
   private def configLoadFailed(message: String): UIO[Unit] =
     Console.printLineError(s"error: $message").orDie *> exit(ExitCode(2))
 
-  private def runResolved(wiring: CliWiring, argList: List[String], cfg: CliConfig): URIO[ZIOAppArgs, Unit] = {
+  /** Runs one command line and answers with its exit code. [[CommandLine.check]] goes first, so a line that would only
+    * be partly read never reaches a command.
+    */
+  private[cli] def runLine(wiring: CliWiring, cfg: CliConfig)(argList: List[String]): URIO[ZIOAppArgs, ExitCode] = {
     // The tree's `--server` default, also `use-club`'s probe target; `dispatch` compares each command's server with it.
     val defaultServer = cfg.apiUrl.getOrElse(CliCommand.DefaultServer)
+    val command       = CliCommand.command(defaultServer)
     val cliApp = CliApp.make(
       name = "ccas",
       version = BuildInfo.version,
       summary = HelpDoc.Span.text("Chess Club Admin System"),
-      command = CliCommand.command(defaultServer),
+      command = command,
       config = CliCommand.config
     )(execute(wiring, cfg, defaultServer))
     CompletionCache.seedClubs(wiring.clubsFile, cfg.defaultClubs) *>
-      cliApp.run(argList).foldZIO(
-        failure = {
-          case _: CliError.BuiltIn => exit(ExitCode.success) // --help / completions, already rendered
-          case _                   => exit(ExitCode(2))      // parse/validation error, usage already rendered
-        },
-        success = {
-          case Some(code) => exit(code)
-          case None       => exit(ExitCode.success)
-        }
-      )
+      CommandLine
+        .check(command, argList)
+        .foldZIO(
+          failure = message => Console.printLineError(s"error: $message").orDie.as(ExitCode(2)),
+          success = cliApp
+            .run(_)
+            .fold(
+              failure = {
+                case _: CliError.BuiltIn => ExitCode.success // --help / completions, already rendered
+                case _                   => ExitCode(2)      // parse/validation error, usage already rendered
+              },
+              success = _.getOrElse(ExitCode.success)
+            )
+        )
   }
 
   private def execute(wiring: CliWiring, cfg: CliConfig, defaultServer: String)(
@@ -82,12 +90,12 @@ object Main extends ZIOAppDefault {
     case CliCommand.ServerStatus(portOption) => statusServe(wiring, portOption)
     case CliCommand.ServerList               => listServe(wiring)
     case CliCommand.Completion(shell)        => printCompletion(shell)
-    case CliCommand.Use(slugs, clear)        =>
+    case CliCommand.Use(slugOption, clear)   =>
       // Same server the `--server`-less commands resolve to (config `api_url`, else the built-in default): use-club has
       // no `--server` flag of its own — its network use is a best-effort probe against the configured server, not a
       // server operation — so it inherits the same default the command tree was built with.
       UseClub.run(wiring)(
-        slugs = slugs,
+        slugOption = slugOption,
         clear = clear,
         currentClubOption = cfg.currentClubOption,
         server = defaultServer

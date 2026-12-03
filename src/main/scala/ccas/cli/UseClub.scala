@@ -5,7 +5,7 @@ import zio.{Console, Duration, ExitCode, Task, UIO, ZIO}
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.cli.config.{ConfigWriter, CurrentClubRef}
-import ccas.server.routes.{ClubResult, ClubRoutes}
+import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes}
 import ccas.server.routes.ClubRoutes.ClubInfo
 import ccas.server.routes.ManagedClubRoutes.ManagedClubResponse
 import ccas.utils.errors.safeMessage
@@ -29,30 +29,17 @@ object UseClub {
   private val VerifyTimeout: Duration = Duration.fromSeconds(2)
 
   private[cli] def run(wiring: CliWiring)(
-    slugs: List[String],
+    slugOption: Option[String],
     clear: Boolean,
     currentClubOption: Option[String],
     server: String
   ): UIO[ExitCode] =
-    slugs match {
-      case Nil if clear      => clearCurrent(wiring, currentClubOption)
-      case Nil               => showCurrent(currentClubOption)
-      case _ :: Nil if clear => usageError("--clear takes no slug; pass one or the other")
-      case single :: Nil     => setCurrent(wiring, single, server)
-      case extra             => tooManySlugs(extra)
+    (slugOption, clear) match {
+      case (None, true)        => clearCurrent(wiring, currentClubOption)
+      case (None, false)       => showCurrent(currentClubOption)
+      case (Some(_), true)     => usageError("--clear takes no slug; pass one or the other")
+      case (Some(slug), false) => setCurrent(wiring, slug, server)
     }
-
-  // More than one positional is always a mistake, but the *likely* mistake is an option written after the slug, which
-  // zio-cli swallows as a positional — so `ccas use-club team-alpha --clear` lands here rather than in the guard above.
-  // Naming the offending tokens and the working order turns a silently-wrong action into a fixable message.
-  private def tooManySlugs(slugs: List[String]): UIO[ExitCode] = {
-    val flagLike = slugs.tail.filter(_.startsWith("-"))
-    val hint =
-      if (flagLike.nonEmpty) {
-        s"; options must come before the slug — try 'ccas use-club ${flagLike.mkString(" ")} ${slugs.head}'"
-      } else { "" }
-    usageError(s"expected at most one club slug, got ${slugs.size} (${slugs.mkString(", ")})$hint")
-  }
 
   // Exit 2 when unset so a script can branch on it, matching `ConfigCommand.printGet`'s convention for a missing key.
   // A pure read — no network, no cache refresh — so it stays instant and offline.
@@ -176,7 +163,7 @@ object UseClub {
   // fall back to it: those run without `--club`.
   private def unmanagedWarning(current: String): String =
     s"warning: '$current' is not one of your managed clubs — commands without --club still target it; " +
-      s"manage it with 'ccas club add $current'"
+      s"manage it with '${ClubRequest.addCommand(current)}'"
 
   // Matched by name alone, which a former name of a managed club also fails, so this claims no more than it knows.
   private def unmatchedWarning(slug: String): String =

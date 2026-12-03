@@ -251,22 +251,16 @@ object TestClubResolver extends ZIOSpecDefault {
     },
     test("operand: club add/remove/show take exactly one slug or --club-id, never current_club") {
       for {
-        bySlug <- ClubResolver.operand(slugs = List("team-a"), clubIdOption = None)
-        byId   <- ClubResolver.operand(slugs = Nil, clubIdOption = Some(621L))
-        none   <- ClubResolver.operand(slugs = List(" "), clubIdOption = None).either
-        both   <- ClubResolver.operand(slugs = List("team-a"), clubIdOption = Some(621L)).either
+        bySlug <- ClubResolver.operand(slugOption = Some("team-a"), clubIdOption = None)
+        byId   <- ClubResolver.operand(slugOption = None, clubIdOption = Some(621L))
+        none   <- ClubResolver.operand(slugOption = Some(" "), clubIdOption = None).either
+        both   <- ClubResolver.operand(slugOption = Some("team-a"), clubIdOption = Some(621L)).either
       } yield assertTrue(
         bySlug.query == ClubQuery.BySlug(ClubSlug("team-a")),
         byId.query == ClubQuery.ById(ClubId(621L)),
         none.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.NoOperandError),
         both.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.OperandIdError)
       )
-    },
-    // zio-cli swallows an option written after the slug as another positional, so this is how that mistake arrives.
-    test("operand: more than one slug is a usage error that names what arrived, not a silent pick of the first") {
-      ClubResolver.operand(slugs = List("team-a", "--club-id", "621"), clubIdOption = None).either.map { r =>
-        assertTrue(r.left.exists(e => isUsageError(e) && e.getMessage.contains("team-a, --club-id, 621")))
-      }
     }
   )
 }

@@ -14,9 +14,8 @@ import ccas.server.jobs.JobCaps
   * leading dashes itself (`server` -> `--server`). Club targeting is by option, never positional — see
   * `docs/adr/0011-cli-locality-and-the-current-club-pointer.md`.
   *
-  * IMPORTANT — option/argument ordering: zio-cli expects all options BEFORE positionals, e.g.
-  * `ccas blacklist add --club team-alpha alice bob`. An option placed AFTER a positional is NOT an error — it is
-  * silently swallowed as a positional value. Each subcommand's `--help` shows the required `[options] <args>` order.
+  * Options go before arguments, e.g. `ccas blacklist add --club team-alpha alice bob`: zio-cli stops reading options at
+  * the first argument, and [[CommandLine]] refuses a line with one after it.
   */
 sealed trait CliCommand
 
@@ -40,7 +39,7 @@ object CliCommand {
   final case class ServerStatus(portOption: Option[Int])                    extends CliCommand
   case object ServerList                                                    extends CliCommand
   final case class Completion(shell: String)                                extends CliCommand
-  final case class Use(slugs: List[String], clear: Boolean)                 extends CliCommand
+  final case class Use(slugOption: Option[String], clear: Boolean)          extends CliCommand
   final case class ConfigGet(key: String)                                   extends CliCommand
   final case class ConfigSet(key: String, value: String)                    extends CliCommand
   final case class ConfigUnset(key: String)                                 extends CliCommand
@@ -87,20 +86,19 @@ object CliCommand {
     noProgress: Boolean
   ) extends ServerCommand
   final case class CriteriaList(server: String, club: Option[String], clubIdOption: Option[Long]) extends ServerCommand
-  // `names` holds every positional, so `CriteriaCommand` can refuse a second name rather than silently drop it.
   final case class CriteriaShow(
     server: String,
     club: Option[String],
     clubIdOption: Option[Long],
     json: Boolean,
-    names: List[String]
+    nameOption: Option[String]
   ) extends ServerCommand
   final case class CriteriaSet(
     server: String,
     club: Option[String],
     clubIdOption: Option[Long],
     fileOption: Option[String],
-    names: List[String]
+    nameOption: Option[String]
   ) extends ServerCommand
   final case class Stats(
     server: String,
@@ -142,11 +140,14 @@ object CliCommand {
     clubIdOption: Option[Long],
     params: Option[String]
   ) extends ServerCommand
-  final case class ScheduleRemove(server: String, id: Long)                                     extends ServerCommand
-  final case class ClubsAdd(server: String, slugs: List[String], clubIdOption: Option[Long])    extends ServerCommand
-  final case class ClubsRemove(server: String, slugs: List[String], clubIdOption: Option[Long]) extends ServerCommand
-  final case class ClubsList(server: String)                                                    extends ServerCommand
-  final case class ClubsShow(server: String, slugs: List[String], clubIdOption: Option[Long])   extends ServerCommand
+  final case class ScheduleRemove(server: String, id: Long) extends ServerCommand
+  final case class ClubsAdd(server: String, slugOption: Option[String], clubIdOption: Option[Long])
+      extends ServerCommand
+  final case class ClubsRemove(server: String, slugOption: Option[String], clubIdOption: Option[Long])
+      extends ServerCommand
+  final case class ClubsList(server: String) extends ServerCommand
+  final case class ClubsShow(server: String, slugOption: Option[String], clubIdOption: Option[Long])
+      extends ServerCommand
 
   // --- Shared options ---
 
@@ -314,18 +315,15 @@ object CliCommand {
 
   // The slug is optional so a bare `ccas use-club` PRINTS the current club rather than erroring — the only read path
   // for an otherwise write-only value. `--clear` drops it; passing both is rejected as conflicting intent.
-  //
-  // `repeat` rather than `atMost(1)`, which silently TRUNCATES extra positionals. Combined with the ordering bug at
-  // the top of this file, `ccas use-club team-alpha --clear` would otherwise parse as a plain set and set the very
-  // club the user asked to clear. Capturing every positional lets `UseClub` reject the arity instead.
   private val useClub: Command[CliCommand] =
     Command(
       name = "use-club",
       options = Options.boolean("clear") ?? "Clear the current club instead of setting one",
-      args =
-        (Args.text("slug") ?? "Club slug (URL name) to set as the current club; omit to print the current one").repeat
+      args = (Args.text("slug") ?? "Club slug (URL name) to set as the current club; omit to print the current one")
+        .atMost(1)
+        .map(_.headOption)
     ).withHelp("Show, set, or clear the current club used by commands that omit --club")
-      .map { case (clear, slugs) => Use(slugs, clear) }
+      .map { case (clear, slugOption) => Use(slugOption, clear) }
 
   private def membership(default: String): Command[CliCommand] =
     Command(
@@ -429,19 +427,19 @@ object CliCommand {
           )
       }
 
-  private val criteriaNameArgs: Args[List[String]] =
+  private val criteriaNameArg: Args[Option[String]] =
     (Args.text("name") ??
-      s"Which of the club's named criteria (default: \"${RecruitmentAlias.Default}\")").repeat
+      s"Which of the club's named criteria (default: \"${RecruitmentAlias.Default}\")").atMost(1).map(_.headOption)
 
   private def criteriaShow(default: String): Command[CliCommand] =
     Command(
       name = "show",
       options = serverOpt(default) ++ clubOpt ++ clubIdOpt ++
         (Options.boolean("json") ?? "Print the criteria as JSON, a file 'recruitment-criteria set --file' reads"),
-      args = criteriaNameArgs
+      args = criteriaNameArg
     ).withHelp("Show a club's recruitment criteria, one setting per line")
-      .map { case ((server, club, clubIdOption, json), names) =>
-        CriteriaShow(server, club, clubIdOption, json, names)
+      .map { case ((server, club, clubIdOption, json), nameOption) =>
+        CriteriaShow(server, club, clubIdOption, json, nameOption)
       }
 
   private def criteriaSet(default: String): Command[CliCommand] =
@@ -449,10 +447,10 @@ object CliCommand {
       name = "set",
       options = serverOpt(default) ++ clubOpt ++ clubIdOpt ++
         (Options.text("file").optional ?? "Read the criteria from a JSON file, as 'show --json' prints, not prompts"),
-      args = criteriaNameArgs
+      args = criteriaNameArg
     ).withHelp("Set a club's recruitment criteria, asking for each setting; a save makes a new version")
-      .map { case ((server, club, clubIdOption, fileOption), names) =>
-        CriteriaSet(server, club, clubIdOption, fileOption, names)
+      .map { case ((server, club, clubIdOption, fileOption), nameOption) =>
+        CriteriaSet(server, club, clubIdOption, fileOption, nameOption)
       }
 
   private def criteriaList(default: String): Command[CliCommand] =
@@ -591,22 +589,22 @@ object CliCommand {
 
   // `club add`/`remove`/`show` are about the club itself, so it is the direct operand — a positional slug (like
   // `git remote add <name>`) or `--club-id` in its place, not the `--club` context option the operation commands use.
-  // The slug is `repeat` rather than required so the id can stand alone, and `ClubResolver.operand` checks the arity.
+  // The slug is optional so the id can stand alone; `ClubResolver.operand` refuses neither and both.
   private def clubsAdd(default: String): Command[CliCommand] =
     Command(
       name = "add",
       options = serverOpt(default) ++ clubIdOpt,
-      args = (Args.text("slug") ?? "Club slug (URL name) to start managing").repeat
+      args = (Args.text("slug") ?? "Club slug (URL name) to start managing").atMost(1).map(_.headOption)
     ).withHelp("Mark a club as one you manage with CCAS")
-      .map { case ((server, clubIdOption), slugs) => ClubsAdd(server, slugs, clubIdOption) }
+      .map { case ((server, clubIdOption), slugOption) => ClubsAdd(server, slugOption, clubIdOption) }
 
   private def clubsRemove(default: String): Command[CliCommand] =
     Command(
       name = "remove",
       options = serverOpt(default) ++ clubIdOpt,
-      args = (Args.text("slug") ?? "Club slug (URL name) to stop managing").repeat
+      args = (Args.text("slug") ?? "Club slug (URL name) to stop managing").atMost(1).map(_.headOption)
     ).withHelp("Remove a club from the ones you manage")
-      .map { case ((server, clubIdOption), slugs) => ClubsRemove(server, slugs, clubIdOption) }
+      .map { case ((server, clubIdOption), slugOption) => ClubsRemove(server, slugOption, clubIdOption) }
 
   private def clubsList(default: String): Command[CliCommand] =
     Command("list", serverOpt(default))
@@ -617,9 +615,9 @@ object CliCommand {
     Command(
       name = "show",
       options = serverOpt(default) ++ clubIdOpt,
-      args = (Args.text("slug") ?? "Club slug (URL name) to look up").repeat
+      args = (Args.text("slug") ?? "Club slug (URL name) to look up").atMost(1).map(_.headOption)
     ).withHelp("Show which club a name or id reaches, without acting on it")
-      .map { case ((server, clubIdOption), slugs) => ClubsShow(server, slugs, clubIdOption) }
+      .map { case ((server, clubIdOption), slugOption) => ClubsShow(server, slugOption, clubIdOption) }
 
   // The group help names `use-club` because the two are easy to confuse and live on opposite sides of the tree: this
   // group edits the server-side managed set, while `use-club` is a local pointer at which of them commands target.
@@ -684,8 +682,10 @@ object CliCommand {
     * `Command.Single.parse`'s `exhaustiveSearch` claims the `--help` token for the first alternative regardless of the
     * command name, short-circuiting the `OrElse`. Disabling it routes `--help` to the correct subcommand (and to the
     * parent for `ccas <parent> --help`). `Main` and the parser tests both use this so behaviour matches.
+    *
+    * `caseSensitive = true` because zio-cli otherwise reads `--Club x` as `--club` and then loses its value.
     */
-  val config: CliConfig = CliConfig.default.copy(finalCheckBuiltIn = false)
+  val config: CliConfig = CliConfig.default.copy(finalCheckBuiltIn = false, caseSensitive = true)
 
   /** Build the `ccas` command tree with `defaultServer` as the `--server` default — `Main` resolves it from config
     * `api_url` (else [[DefaultServer]]) before parsing, so an absent `--server` inherits it.

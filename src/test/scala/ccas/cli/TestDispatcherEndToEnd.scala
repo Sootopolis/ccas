@@ -145,10 +145,10 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     CliCommand.BlacklistList(server = FakeCcasServer.Url, club = clubOption, clubIdOption = None)
 
   private def addClub(slug: String): CliCommand.ClubsAdd =
-    CliCommand.ClubsAdd(server = FakeCcasServer.Url, slugs = List(slug), clubIdOption = None)
+    CliCommand.ClubsAdd(server = FakeCcasServer.Url, slugOption = Some(slug), clubIdOption = None)
 
   private def removeClub(slug: String): CliCommand.ClubsRemove =
-    CliCommand.ClubsRemove(server = FakeCcasServer.Url, slugs = List(slug), clubIdOption = None)
+    CliCommand.ClubsRemove(server = FakeCcasServer.Url, slugOption = Some(slug), clubIdOption = None)
 
   private val allTimeStats: CliCommand.Stats =
     CliCommand.Stats(

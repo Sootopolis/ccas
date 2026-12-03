@@ -31,7 +31,7 @@ object TestUseClub extends ZIOSpecDefault {
   private final case class Offline(code: ExitCode, wrote: Boolean, asked: Boolean)
 
   /** `use-club` against a server that only records being asked, for the cases that return before asking one. */
-  private def offline(slugs: List[String], clear: Boolean, currentClubOption: Option[String]): Task[Offline] =
+  private def offline(slugOption: Option[String], clear: Boolean, currentClubOption: Option[String]): Task[Offline] =
     for {
       askedRef <- Ref.make(false)
       recording = handler(askedRef.set(true).as(Response.status(Status.InternalServerError)))
@@ -39,7 +39,7 @@ object TestUseClub extends ZIOSpecDefault {
         Routes(Method.GET / "api" / "clubs" / "resolve" -> recording, Method.GET / "api" / "managed-clubs" -> recording)
       )
       code <- UseClub.run(wiring)(
-        slugs = slugs,
+        slugOption = slugOption,
         clear = clear,
         currentClubOption = currentClubOption,
         server = FakeCcasServer.Url
@@ -80,7 +80,7 @@ object TestUseClub extends ZIOSpecDefault {
     val wiring = TempWiring.in(dir, server)
     for {
       code <- UseClub.run(wiring)(
-        slugs = List(slug),
+        slugOption = Some(slug),
         clear = false,
         currentClubOption = None,
         server = FakeCcasServer.Url
@@ -97,28 +97,28 @@ object TestUseClub extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Any] = suite("TestUseClub")(
     test("blank slug is rejected with exit 2 (no write, no probe)") {
-      offline(slugs = List("   "), clear = false, currentClubOption = None)
+      offline(slugOption = Some("   "), clear = false, currentClubOption = None)
         .map(ran => assertTrue(ran.code == ExitCode(2), !ran.wrote, !ran.asked))
     },
     test("a slug together with --clear is rejected with exit 2 (conflicting intent)") {
-      offline(slugs = List("team-alpha"), clear = true, currentClubOption = Some("team-beta"))
+      offline(slugOption = Some("team-alpha"), clear = true, currentClubOption = Some("team-beta"))
         .map(ran => assertTrue(ran.code == ExitCode(2)))
     },
     test("no slug prints the current club") {
       for {
-        ran <- offline(slugs = Nil, clear = false, currentClubOption = Some("team-alpha"))
+        ran <- offline(slugOption = None, clear = false, currentClubOption = Some("team-alpha"))
         out <- TestConsole.output
       } yield assertTrue(ran.code == ExitCode.success, out == Vector("team-alpha\n"))
     },
     test("no slug with no current club exits 2 and says how to set one") {
       for {
-        ran <- offline(slugs = Nil, clear = false, currentClubOption = None)
+        ran <- offline(slugOption = None, clear = false, currentClubOption = None)
         err <- TestConsole.outputErr
       } yield assertTrue(ran.code == ExitCode(2), err.exists(_.contains("ccas use-club <slug>")))
     },
     test("--clear with nothing set succeeds without writing") {
       for {
-        ran <- offline(slugs = Nil, clear = true, currentClubOption = None)
+        ran <- offline(slugOption = None, clear = true, currentClubOption = None)
         out <- TestConsole.output
       } yield assertTrue(ran.code == ExitCode.success, out == Vector("no current club set\n"), !ran.wrote)
     },
@@ -127,7 +127,7 @@ object TestUseClub extends ZIOSpecDefault {
         wiring <- TempWiring(Routes.empty)
         _      <- ConfigWriter.setCurrentClub(wiring.configFile, Some(ClubId(7)), "team-beta")
         code <- UseClub.run(wiring)(
-          slugs = Nil,
+          slugOption = None,
           clear = true,
           currentClubOption = Some("7:team-beta"),
           server = FakeCcasServer.Url
@@ -138,24 +138,6 @@ object TestUseClub extends ZIOSpecDefault {
         code == ExitCode.success,
         out == Vector("current club cleared (was team-beta)\n"),
         config.currentClubOption.isEmpty
-      )
-    },
-    // Arity rejection — without it these silently set the first slug and discard the rest.
-    test("two slugs are rejected with exit 2, naming both") {
-      for {
-        ran <- offline(slugs = List("team-a", "team-b"), clear = false, currentClubOption = None)
-        err <- TestConsole.outputErr
-      } yield assertTrue(ran.code == ExitCode(2), err.exists(e => e.contains("team-a") && e.contains("team-b")))
-    },
-    // The case that used to silently SET the club the user asked to clear: zio-cli swallows an option written after a
-    // positional, so `--clear` arrives as a second slug. The message must point at the working ordering.
-    test("a flag swallowed as a second positional is rejected with the correct ordering hinted") {
-      for {
-        ran <- offline(slugs = List("team-alpha", "--clear"), clear = false, currentClubOption = None)
-        err <- TestConsole.outputErr
-      } yield assertTrue(
-        ran.code == ExitCode(2),
-        err.exists(_.contains("ccas use-club --clear team-alpha"))
       )
     },
     // A set stores the club the server says the name reaches, by id under its current name, and matches managed status
