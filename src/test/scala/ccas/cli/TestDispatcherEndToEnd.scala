@@ -10,18 +10,20 @@ import zio.json.{DecoderOps, JsonDecoder}
 import zio.test.{assertTrue, Spec, TestAspect, TestConsole, ZIOSpecDefault}
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
-import ccas.api.misc.subtypes.{ClubId, ClubSlug}
+import ccas.analysis.apps.stats.StatsReport
+import ccas.analysis.apps.stats.StatsUtils.{MemberContribution, PlayerBoardStats}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
 import ccas.cli.config.{CliConfig, ConfigWriter, CurrentClubRef}
 import ccas.server.routes.{ClubRequest, ClubResult}
 import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
-import ccas.server.routes.JobRoutes.{ClubJobResult, StatsRequest}
+import ccas.server.routes.JobRoutes.{ClubJobResult, MembershipRequest}
 import ccas.server.routes.ManagedClubRoutes.{ManagedClubResponse, MarkManagedRequest}
 
 /** Runs whole commands through [[Dispatcher.dispatch]] against a [[FakeCcasServer]] and a [[TempWiring]], and pins what
   * each leaves behind: the `current_club` stored, the club list cached for completion, and the job ids recorded.
-  * `blacklist list` stands in for the synchronous commands that name a club and `stats --detach` for a submit, beside
-  * `club add` and `remove`, so no case reaches a prompt, a progress bar or the clipboard.
+  * `blacklist list` stands in for the synchronous commands that name a club and `membership --detach` for a submit,
+  * beside `club add` and `remove`, so no case reaches a prompt, a progress bar or the clipboard.
   */
 object TestDispatcherEndToEnd extends ZIOSpecDefault {
 
@@ -71,15 +73,28 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       paramsNaming(req).map(onlyFor(asked, FakeCcasServer.json(ClubResult(asked.describe, resolution, removed))))
     }
 
-  private def statsSubmit(asked: ClubQuery, resolution: ClubResolution, jobId: String): Route[Any, Nothing] =
-    Method.POST / "api" / "jobs" / "stats" -> handler { (req: Request) =>
+  private def membershipSubmit(asked: ClubQuery, resolution: ClubResolution, jobId: String): Route[Any, Nothing] =
+    Method.POST / "api" / "jobs" / "membership" -> handler { (req: Request) =>
       val result = ClubJobResult(
         club = asked.describe,
         jobIdOption = resolution.runnable.toOption.map(_ => jobId),
         error = None,
         resolution = resolution
       )
-      bodyNaming[StatsRequest](req)(_.club).map(onlyFor(asked, FakeCcasServer.json(result)))
+      bodyNaming[MembershipRequest](req)(_.clubs.head).map(onlyFor(asked, FakeCcasServer.json(List(result))))
+    }
+
+  // Answers only the dates it expects, as it does the club.
+  private def stats(
+    asked: ClubQuery,
+    since: Option[String],
+    until: Option[String],
+    players: List[MemberContribution]
+  ): Route[Any, Nothing] =
+    Method.GET / "api" / "stats" -> handler { (req: Request) =>
+      val answer = FakeCcasServer.json(ClubResult(asked.describe, ClubResolution.Known(alpha), Some(players)))
+      val dated  = req.queryParam("since") == since && req.queryParam("until") == until
+      paramsNaming(req).map(queryOption => onlyFor(asked, answer)(queryOption.filter(_ => dated)))
     }
 
   private def managedClubs(clubs: List[NamedClub]): Route[Any, Nothing] =
@@ -134,6 +149,24 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
 
   private def removeClub(slug: String): CliCommand.ClubsRemove =
     CliCommand.ClubsRemove(server = FakeCcasServer.Url, slugs = List(slug), clubIdOption = None)
+
+  private val allTimeStats: CliCommand.Stats =
+    CliCommand.Stats(
+      server = FakeCcasServer.Url,
+      club = Some("team-alpha"),
+      clubIdOption = None,
+      since = None,
+      until = None,
+      minGames = None,
+      limit = None,
+      csv = false
+    )
+
+  private def players(count: Int): List[MemberContribution] =
+    (1 to count).toList.map { n =>
+      val won = PlayerBoardStats(boards = n, games = n, wins = n, draws = 0, losses = 0, pointsX2 = 2 * n)
+      MemberContribution(PlayerId(n.toLong), s"player-$n", raw = won, fairPlay = won)
+    }
 
   /** Stores `slugs` as a clubs cache written just now, so the TTL alone would keep it. */
   private def freshCache(wiring: CliWiring, slugs: List[String]): UIO[Unit] =
@@ -279,23 +312,69 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       }
     ),
     test("a detached submit records its job id for completion") {
-      val stats = CliCommand.Stats(
+      val membership = CliCommand.Membership(
         server = FakeCcasServer.Url,
-        club = Some("team-alpha"),
+        clubs = List("team-alpha"),
         clubIdOption = None,
-        since = None,
-        until = None,
+        all = false,
+        trustUsernames = None,
         noProgress = false,
         detach = true
       )
+      val routes = Routes(membershipSubmit(byAlphaName, ClubResolution.Known(alpha), "job-7"), managedClubs(Nil))
       for {
-        wiring <- TempWiring(Routes(statsSubmit(byAlphaName, ClubResolution.Known(alpha), "job-7"), managedClubs(Nil)))
-        ran    <- run(wiring, None, stats)
+        wiring <- TempWiring(routes)
+        ran    <- run(wiring, None, membership)
       } yield assertTrue(
         ran.code == ExitCode.success,
         ran.out.exists(_.contains("submitted (detached): job-7")),
         ran.recentJobs == List("job-7")
       )
-    }
+    },
+    suite("stats")(
+      test("stats prints the first 20 players, the total and how many more there are") {
+        for {
+          wiring <- TempWiring(Routes(stats(byAlphaName, None, None, players(25)), managedClubs(Nil)))
+          ran    <- run(wiring, None, allTimeStats)
+          lines = ran.out.map(_.stripLineEnd)
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          lines.take(2) == Vector("team-alpha, all time", "25 players"),
+          lines.count(_.contains("player-")) == 20,
+          lines(lines.size - 2).contains("TOTAL"),
+          lines.last == "… 5 more; raise --limit, or use --csv for all"
+        )
+      },
+      test("stats --csv prints only the CSV to stdout, with every player") {
+        for {
+          wiring <- TempWiring(Routes(stats(byAlphaName, None, None, players(25)), managedClubs(Nil)))
+          ran    <- run(wiring, None, allTimeStats.copy(csv = true))
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          ran.out.mkString == StatsReport.allTime(players(25), None, None).csv
+        )
+      },
+      test("stats --csv keeps to a --min-games and a --limit it is given") {
+        for {
+          wiring <- TempWiring(Routes(stats(byAlphaName, None, None, players(25)), managedClubs(Nil)))
+          ran    <- run(wiring, None, allTimeStats.copy(csv = true, minGames = Some(4), limit = Some(3)))
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          ran.out.mkString == StatsReport.allTime(players(25), Some(4), Some(3)).csv
+        )
+      },
+      test(
+        "stats over a date window sends the dates as typed, and shows the period's columns for those with --min-games"
+      ) {
+        val (since, until) = (Some("2026-11-01"), Some("2026-12-01T06:00:00Z"))
+        for {
+          wiring <- TempWiring(Routes(stats(byAlphaName, since, until, players(3)), managedClubs(Nil)))
+          ran <- run(wiring, None, allTimeStats.copy(since = since, until = until, minGames = Some(2), limit = Some(1)))
+          expected = StatsReport
+            .period(players(3), Some(2), Some(1))
+            .lines("team-alpha, 2026-11-01 to 2026-12-01T06:00:00Z")
+        } yield assertTrue(ran.code == ExitCode.success, ran.out == expected.map(line => s"$line\n").toVector)
+      }
+    )
   ) @@ TestAspect.withLiveClock
 }

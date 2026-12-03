@@ -28,12 +28,12 @@ The apps the CLI and the server run, most of them as server jobs.
 | `RecruitmentApp` | `Recruitment` | scouts candidates against stored criteria |
 | `RefApp` | `MatchRef` | resolves match/tournament references |
 | `HistoryApp` | `History` | BFS crawl of a club's match history |
-| `StatsApp` | `Stats` | per-player contribution stats |
 | `ClubDataApp` | `ClubData` | refreshes club profile data; **no HTTP route** — CLI or scheduler only |
+| `StatsApp` | — | per-player contribution stats; not a `JobKind`; runs inline from `StatsRoutes` |
 | `BlacklistApp` | — | not a `JobKind`; runs inline from the CLI or `BlacklistRoutes` |
 | `RecruitmentCriteriaApp` | — | not a `JobKind`; runs inline from `RecruitmentCriteriaRoutes`, which `ccas recruitment-criteria` calls |
 
-The two inline apps bypass `JobRunner` deliberately: their mutations are small enough to handle synchronously rather than as async jobs.
+The inline apps bypass `JobRunner` deliberately: `StatsApp` only reads the database, and the other two's mutations are small enough to handle synchronously rather than as async jobs.
 
 ### `HistoryApp` run modes
 
@@ -67,6 +67,7 @@ A "set" is a **versioned insert**. Criteria rows are immutable and `recruitment_
 - `RecruitmentCriteriaRoutes` — synchronous `POST /api/recruitment-criteria`, `GET .../{alias}` (the alias's criteria, their `criteria_id` and the `CriteriaRecap` a run under them prints; an interactive `ccas recruit` shows the recap, confirms it, and sends that id back as `confirmedCriteriaId`, so the run refuses any other version and logs one line in place of the recap), `GET /api/recruitment-criteria`, delegating to `RecruitmentCriteriaApp`; `ccas recruitment-criteria` calls all three.
 - `ManagedClubRoutes` — synchronous CRUD for the managed-club marker, delegating to `ManagedClubApp`.
 - `ClubRoutes` — `GET /api/clubs`, the named clubs the CLI's completion cache reads, and `GET /api/clubs/resolve`, which club a query names without acting on it (`ccas club show`, and `use-club`'s check).
+- `StatsRoutes` — `GET /api/stats`: every player's figures for a managed club, all-time or between `since` and `until`, which `ccas stats` ranks, filters and prints as a table or CSV.
 
 Every route that names a club reads it as a `ClubQuery` — in a JSON body as `{"kind": "by_id", "clubId": 123}` or `{"kind": "by_slug", "slug": "team-alpha"}`, or as exactly one of `?clubId=` / `?slug=` in a URL — and resolves it through `ClubRequest` the way a job submit does, so a former name reaches its club on every route. A synchronous route answers with a `ClubResult`: the resolution, plus its result only when the resolution found a club to act on.
 

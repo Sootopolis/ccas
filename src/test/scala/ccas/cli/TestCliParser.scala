@@ -117,13 +117,13 @@ object TestCliParser extends ZIOSpecDefault {
       }
     },
     // Parsing accepts an id on its own; whether it may accompany `--club` is `ClubResolver`'s rule, not zio-cli's.
-    test("--club-id parses to the id on every club-scoped submit") {
+    test("--club-id parses to the id on a submit and on stats") {
       for {
         m <- parsed("membership", "--club-id", "621")
         s <- parsed("stats", "--club-id", "621")
       } yield assertTrue(
         m.contains(CliCommand.Membership(DefaultServer, Nil, Some(621L), false, None, false, false)),
-        s.contains(CliCommand.Stats(DefaultServer, None, Some(621L), None, None, false, false))
+        s.contains(CliCommand.Stats(DefaultServer, None, Some(621L), None, None, None, None, false))
       )
     },
     test("--club-id parses on every command that names a club, the operand of club add/remove/show included") {
@@ -161,23 +161,53 @@ object TestCliParser extends ZIOSpecDefault {
         assertTrue(c.contains(CliCommand.Membership(DefaultServer, List("team-alpha"), None, false, None, true, false)))
       }
     },
-    test("--detach sets the flag on membership/history/stats (#170)") {
+    test("--detach sets the flag on membership and history (#170)") {
       for {
         m <- parsed("membership", "--detach", "--club", "team-alpha")
         h <- parsed("history", "--detach", "--club", "team-alpha")
-        s <- parsed("stats", "--detach", "--club", "team-alpha")
       } yield assertTrue(
         m.contains(CliCommand.Membership(DefaultServer, List("team-alpha"), None, false, None, false, true)),
         h.contains(
           CliCommand.History(DefaultServer, List("team-alpha"), None, false, false, false, false, None, false, true)
-        ),
-        s.contains(CliCommand.Stats(DefaultServer, Some("team-alpha"), None, None, None, false, true))
+        )
       )
     },
-    test("stats defaults --detach to false") {
-      parsed("stats", "--club", "team-alpha").map { c =>
-        assertTrue(c.contains(CliCommand.Stats(DefaultServer, Some("team-alpha"), None, None, None, false, false)))
-      }
+    test("stats parses its dates, thresholds and --csv") {
+      for {
+        bare <- parsed("stats", "--club", "team-alpha")
+        full <- parsed(
+          "stats",
+          "--since",
+          "2026-11-01",
+          "--until",
+          "2026-12-01",
+          "--min-games",
+          "0",
+          "--limit",
+          "5",
+          "--csv"
+        )
+      } yield assertTrue(
+        bare.contains(CliCommand.Stats(DefaultServer, Some("team-alpha"), None, None, None, None, None, csv = false)),
+        full.contains(
+          CliCommand.Stats(
+            server = DefaultServer,
+            club = None,
+            clubIdOption = None,
+            since = Some("2026-11-01"),
+            until = Some("2026-12-01"),
+            minGames = Some(0),
+            limit = Some(5),
+            csv = true
+          )
+        )
+      )
+    },
+    test("stats refuses a --limit below 1 and a negative --min-games") {
+      for {
+        limit    <- parse("stats", "--limit", "0").exit
+        minGames <- parse("stats", "--min-games", "-1").exit
+      } yield assertTrue(limit.isFailure, minGames.isFailure)
     },
     test("recruit parses options, comma-separated source-clubs, and --club") {
       parsed("recruit", "--target", "5", "--no-explore", "--source-clubs", "x,y", "--club", "team-alpha").map { c =>

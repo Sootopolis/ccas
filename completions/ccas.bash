@@ -73,7 +73,7 @@ _ccas() {
   case "$prev" in
     --club) COMPREPLY=( $(compgen -W "$(_ccas_cache clubs.txt)" -- "$cur") ); return ;;
     --file) _ccas_files; return ;;
-    --ready-timeout-seconds|--port|--server|--club|--club-id|--refresh-min-hours|--criteria|--target|--source-clubs|--time-limit-minutes|--file|--since|--until|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params) return ;;
+    --ready-timeout-seconds|--port|--server|--club|--club-id|--refresh-min-hours|--criteria|--target|--source-clubs|--time-limit-minutes|--file|--since|--until|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params) return ;;
   esac
 
   local opts="" pos=""
@@ -100,7 +100,7 @@ _ccas() {
         list) opts="--server --club --club-id" ;;
         *) COMPREPLY=(); return ;;
       esac ;;
-    stats) opts="--server --since --until --club --club-id --no-progress --detach" ;;
+    stats) opts="--server --since --until --min-games --limit --csv --club --club-id" ;;
     jobs) opts="--server --limit" ;;
     logs) opts="--server --no-progress"; pos="jobid" ;;
     cancel) opts="--server"; pos="jobid" ;;
@@ -155,7 +155,7 @@ _ccas() {
     w="${words[j]}"
     if (( skip )); then skip=0; continue; fi
     case "$w" in
-      -*) case "$w" in --ready-timeout-seconds|--port|--server|--club|--club-id|--refresh-min-hours|--criteria|--target|--source-clubs|--time-limit-minutes|--file|--since|--until|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params) skip=1 ;; esac ;;
+      -*) case "$w" in --ready-timeout-seconds|--port|--server|--club|--club-id|--refresh-min-hours|--criteria|--target|--source-clubs|--time-limit-minutes|--file|--since|--until|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params) skip=1 ;; esac ;;
       *) (( posn++ )) ;;
     esac
   done

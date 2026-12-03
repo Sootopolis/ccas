@@ -1,5 +1,7 @@
 package ccas.analysis.apps.stats
 
+import zio.json.JsonCodec
+
 import ccas.analysis.GameScoring
 import ccas.api.misc.enums.{BoardGameWinner, GameResult}
 import ccas.api.misc.subtypes.PlayerId
@@ -19,7 +21,7 @@ object StatsUtils {
     draws: Int,
     losses: Int,
     pointsX2: Int
-  ) {
+  ) derives JsonCodec {
     def points: Double = pointsX2 / 2.0
 
     def scoreRate: Double = if (games == 0) 0.0 else points / games
@@ -51,7 +53,7 @@ object StatsUtils {
     displayName: String,
     raw: PlayerBoardStats,
     fairPlay: PlayerBoardStats
-  )
+  ) derives JsonCodec
 
   /** Aggregate normalized board rows into per-player contribution stats with both raw and fairplay-adjusted views. */
   def aggregate(

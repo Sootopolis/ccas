@@ -197,8 +197,8 @@ object ClubResolution {
     }
 
   /** The answer a request that names a club acts on: local reach first, then Chess.com for a name only local history
-    * knows. The two halves are separable — `ClubDataApp` and `StatsApp` resolve without asking upstream — but every
-    * such request wants both, so the pairing lives here rather than being re-composed at each gate.
+    * knows. The two halves are separable — `ClubDataApp` resolves without asking upstream — but every such request
+    * wants both, so the pairing lives here rather than being re-composed at each gate.
     */
   def resolveAndAdjudicate(client: ChessComClient, query: ClubQuery): RIO[PostgresClient, ClubResolution] =
     resolve(query).flatMap(adjudicate(client, _))

@@ -8,6 +8,7 @@ import zio.http.Request
 import zio.json.{jsonField, DeriveJsonCodec, JsonCodec}
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
+import ccas.analysis.tables.ManagedClub
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.utils.client.ChessComClient
 import ccas.utils.errors.BadRequestException
@@ -82,6 +83,13 @@ object ClubRequest {
   /** The club's name once resolution found one, else the query as it arrived. */
   def label(query: ClubQuery, resolution: ClubResolution): String =
     resolution.runnable.fold(_ => query.describe, club => ClubSlug.unwrap(club.slug))
+
+  /** Why a request is refused for a club this deployment doesn't manage (#177), or none when it does. */
+  def unmanagedRefusal(club: NamedClub): RIO[PostgresClient, Option[String]] =
+    ManagedClub.selectByClubId(club.clubId).map { managedOption =>
+      val slug = ClubSlug.unwrap(club.slug)
+      Option.when(managedOption.isEmpty)(s"Club $slug is not managed; add it with 'ccas club add $slug'")
+    }
 
   /** Resolves `query` and runs `action` against the club it names, if it names one. */
   def run[R, A](query: ClubQuery)(

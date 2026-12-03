@@ -228,8 +228,6 @@ object TestRoutes extends ZIOSpecDefault {
     testGetJobLogsReturns410ForASweptLog,
     testGetJobProgressReturns200,
     testGetJobProgressReturns404,
-    testStatsWithInvalidDateReturns400,
-    testStatsWithPartialDatesReturns400,
     testRecruitmentWithZeroTargetReturns400,
     testRecruitmentInvitedAndFound,
     testRecruitmentConfirmFlipsDeferred,
@@ -693,36 +691,6 @@ object TestRoutes extends ZIOSpecDefault {
       )
     }
 
-  private def testStatsWithInvalidDateReturns400 = test("POST /api/jobs/stats with invalid date returns 400") {
-    for {
-      _    <- ensureManagedClubs
-      fake <- getFakeRunner
-      _    <- fake.setNextAction(Action.Succeed)
-      response <- JobRoutes.routes.runZIO(
-        jsonRequest(
-          Method.POST,
-          "/api/jobs/stats",
-          s"""{"club":$testClub,"options":{"since":"not-a-date","until":"also-bad"}}"""
-        )
-      )
-    } yield assertTrue(response.status == Status.BadRequest)
-  }
-
-  private def testStatsWithPartialDatesReturns400 = test("POST /api/jobs/stats with only 'since' returns 400") {
-    for {
-      _    <- ensureManagedClubs
-      fake <- getFakeRunner
-      _    <- fake.setNextAction(Action.Succeed)
-      response <- JobRoutes.routes.runZIO(
-        jsonRequest(
-          Method.POST,
-          "/api/jobs/stats",
-          s"""{"club":$testClub,"options":{"since":"2026-01-01T00:00:00Z"}}"""
-        )
-      )
-    } yield assertTrue(response.status == Status.BadRequest)
-  }
-
   private def testRecruitmentWithZeroTargetReturns400 =
     test("POST /api/jobs/recruitment with a target of 0 returns 400") {
       for {
@@ -997,7 +965,8 @@ object TestRoutes extends ZIOSpecDefault {
     testScheduleWritesAskForRecheck,
     testPostSchedulesStoresDecodableParams,
     testPostSchedulesUndecodableParamsReturns400,
-    testPostSchedulesUnrunnableStatsParamsReturns400,
+    testPostSchedulesUnrunnableParamsReturns400,
+    testPostSchedulesStatsReturns400,
     testPostSchedulesChecksParamsBeforeResolving,
     testPutScheduleUndecodableParamsReturns400,
     testPutScheduleRefusesToLeaveUnrunnableEnabled,
@@ -1056,10 +1025,15 @@ object TestRoutes extends ZIOSpecDefault {
       postRefused(intervalWithParams("Membership", testClub, """{"options":{"trustUsernames":false}}"""))
     }
 
-  private def testPostSchedulesUnrunnableStatsParamsReturns400 =
-    test("POST /api/schedules refuses Stats params the scheduler couldn't run: a since without an until") {
-      postRefused(intervalWithParams("Stats", testClub, """{"since":"2026-01-01T00:00:00Z"}"""))
+  private def testPostSchedulesUnrunnableParamsReturns400 =
+    test("POST /api/schedules refuses params that decode but the scheduler couldn't run: a target of 0") {
+      postRefused(intervalWithParams("Recruitment", testClub, """{"target":0}"""))
     }
+
+  // A job kind until #506, when `GET /api/stats` replaced it.
+  private def testPostSchedulesStatsReturns400 = test("a schedule of kind Stats is refused") {
+    postRefused(s"""{"kind":"Stats","club":$testClub,"intervalHours":24}""")
+  }
 
   private def testPostSchedulesChecksParamsBeforeResolving =
     test("POST /api/schedules refuses bad params before it resolves the club, so Chess.com is not asked") {

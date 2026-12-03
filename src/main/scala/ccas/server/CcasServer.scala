@@ -18,7 +18,8 @@ import ccas.server.routes.{
   JobRoutes,
   ManagedClubRoutes,
   RecruitmentCriteriaRoutes,
-  ScheduleRoutes
+  ScheduleRoutes,
+  StatsRoutes
 }
 import ccas.server.scheduler.JobScheduler
 import ccas.utils.ProgressDisplay
@@ -170,7 +171,8 @@ object CcasServer extends ZIOAppDefault {
         BlacklistRoutes.routes,
         RecruitmentCriteriaRoutes.routes,
         ManagedClubRoutes.routes,
-        ClubRoutes.routes
+        ClubRoutes.routes,
+        StatsRoutes.routes
       ).reduce(_ ++ _)
 
     for {

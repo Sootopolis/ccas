@@ -7,12 +7,14 @@ import java.util.Base64
 import zio.*
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
+import ccas.analysis.apps.stats.StatsReport
+import ccas.analysis.apps.stats.StatsUtils.MemberContribution
 import ccas.analysis.tables.RecruitmentAlias
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
 import ccas.api.player.ApiPlayer
 import ccas.cli.config.{ConfigWriter, CurrentClubRef}
-import ccas.server.jobs.JobOptions.{HistoryOptions, MembershipOptions, RecruitmentOptions, StatsOptions}
-import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes}
+import ccas.server.jobs.JobOptions.{HistoryOptions, MembershipOptions, RecruitmentOptions}
+import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes, StatsRoutes}
 import ccas.server.routes.BlacklistRoutes.{BlacklistEntryResponse, CreateBlacklistRequest}
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{
@@ -23,8 +25,7 @@ import ccas.server.routes.JobRoutes.{
   InvitedUsernames,
   JobStatusResponse,
   MembershipRequest,
-  RecruitmentRequest,
-  StatsRequest
+  RecruitmentRequest
 }
 import ccas.server.routes.ManagedClubRoutes.{ManagedClubResponse, MarkManagedRequest}
 import ccas.server.routes.RecruitmentCriteriaRoutes.CriteriaView
@@ -90,7 +91,6 @@ object Dispatcher {
     case c: CliCommand.Membership => c.noProgress
     case c: CliCommand.History    => c.noProgress
     case c: CliCommand.Recruit    => c.noProgress
-    case c: CliCommand.Stats      => c.noProgress
     case c: CliCommand.Logs       => c.noProgress
     case _                        => false
   }
@@ -203,17 +203,11 @@ object Dispatcher {
     case stats: CliCommand.Stats =>
       for {
         target <- resolveClub(stats.club, stats.clubIdOption, currentClubOption)
-        result <- sendSettlingAmbiguity(target, (r: ClubJobResult) => List(r.resolution), hasTty) { chosen =>
-          api.postJson[StatsRequest, ClubJobResult](
-            path = "/api/jobs/stats",
-            body = StatsRequest(chosen.query, StatsOptions(stats.since, stats.until, minGames = None))
-          )
+        (club, contributions) <- actOnClub(wiring, currentClubOption, target) { chosen =>
+          api.getJson[ClubResult[List[MemberContribution]]](StatsRoutes.path(chosen.query, stats.since, stats.until))
         }
-        _ <- noteResolutions(wiring, currentClubOption, target, List(jobOutcome(result)))
-        code <-
-          if (stats.detach) { reportDetachedClub(wiring, result) }
-          else { follower.handleClub(result, logsToStderr = false, onComplete = _ => ZIO.unit) }
-      } yield code
+        _ <- printStats(stats, club, contributions)
+      } yield 0
 
     case CliCommand.Jobs(_, limit) =>
       api.getJson[List[JobStatusResponse]]("/api/jobs").flatMap(all => printJobs(limit.fold(all)(all.take)).as(0))
@@ -364,8 +358,8 @@ object Dispatcher {
     }
   }
 
-  // Unmanaging leaves the `club` row intact and submission gates on that row, not on managed status, so a
-  // `current_club` still pointing at the removed club would keep running real jobs against it. Clear it so the next
+  // Unmanaging leaves the `club` row intact, so a `current_club` still pointing at the removed club would keep
+  // resolving to it: jobs would be refused, but `blacklist` and the rest would still act on it. Clear it so the next
   // bare command fails loudly with `ClubResolver.NoClubError`.
   private def clearCurrentIfRemoved(
     wiring: CliWiring,
@@ -1103,6 +1097,24 @@ object Dispatcher {
       case Some(c) => s"cron '$c' (${s.timezone.getOrElse("UTC")}, misfire ${s.misfire.getOrElse("skip")})"
       case None    => s"every ${s.intervalHours.getOrElse(0)}h"
     }
+
+  // `--csv` prints nothing else to stdout, so it can be redirected or piped as it is. The server refuses one of `since`
+  // and `until` without the other, so either says which kind of stats these are.
+  private def printStats(
+    stats: CliCommand.Stats,
+    club: NamedClub,
+    contributions: List[MemberContribution]
+  ): UIO[Unit] = {
+    val limit = stats.limit.orElse(Option.when(!stats.csv)(StatsReport.DefaultLimit))
+    val (span, table) = stats.since.zip(stats.until) match {
+      case Some((since, until)) => (s"$since to $until", StatsReport.period(contributions, stats.minGames, limit))
+      case None                 => ("all time", StatsReport.allTime(contributions, stats.minGames, limit))
+    }
+    if (stats.csv) { Console.print(table.csv).orDie }
+    else {
+      ZIO.foreachDiscard(table.lines(s"${ClubSlug.unwrap(club.slug)}, $span"))(line => Console.printLine(line).orDie)
+    }
+  }
 
   private def printJobs(jobs: List[JobStatusResponse]): UIO[Unit] =
     if (jobs.isEmpty) { Console.printLine("no jobs").orDie }
