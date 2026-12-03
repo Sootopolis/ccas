@@ -23,6 +23,10 @@ object TestClubResolver extends ZIOSpecDefault {
     case _           => false
   }
 
+  private def refuses(message: String)(e: Throwable): Boolean = isUsageError(e) && e.getMessage == message
+
+  private val BlankClub = "--club names no club; pass a slug, or leave --club out"
+
   override def spec: Spec[Any, Any] = suite("TestClubResolver")(
     test("single: explicit --club wins over current_club") {
       ClubResolver.single(explicit = Some("explicit"), clubIdOption = None, currentClubOption = Some("current")).map {
@@ -47,9 +51,22 @@ object TestClubResolver extends ZIOSpecDefault {
         mixed  <- ClubResolver.single(explicit = Some("Team-A"), clubIdOption = None, currentClubOption = None)
       } yield assertTrue(padded.label == "team-a", mixed.label == "team-a")
     },
-    test("single: a whitespace-only --club is treated as unset and falls back to current_club") {
-      ClubResolver.single(explicit = Some("   "), clubIdOption = None, currentClubOption = Some("current")).map { s =>
-        assertTrue(s.label == "current")
+    // `--club "$X"` with X unset names a club, or meant to, so falling back would act on another (#568).
+    test("single: a blank --club is a usage error, not a fall back to current_club") {
+      ZIO
+        .foreach(List("", "   ")) { blank =>
+          ClubResolver.single(explicit = Some(blank), clubIdOption = None, currentClubOption = Some("current")).either
+        }
+        .map(results => assertTrue(results.forall(_.left.exists(refuses(BlankClub)))))
+    },
+    test("single: a blank --club beside --club-id is a usage error") {
+      ClubResolver.single(explicit = Some(""), clubIdOption = Some(621L), currentClubOption = None).either.map { r =>
+        assertTrue(r.left.exists(refuses(BlankClub)))
+      }
+    },
+    test("single: a blank current_club counts as unset") {
+      ClubResolver.single(explicit = None, clubIdOption = None, currentClubOption = Some("  ")).either.map { r =>
+        assertTrue(r.left.exists(refuses(ClubResolver.NoClubError)))
       }
     },
     // Pins the deliberate non-validation the auto-clear in `Dispatcher` exists to compensate for: an unmanaged (or
@@ -140,16 +157,46 @@ object TestClubResolver extends ZIOSpecDefault {
         assertTrue(cs.map(t => t.label).toList == List("current"))
       }
     },
-    test("multi: trims whitespace and drops blank entries") {
+    test("multi: trims the spaces around each name") {
       ClubResolver.multi(
         fetchManaged = mustNotFetch,
-        explicit = List(" a ", "", "  ", "b"),
+        explicit = List(" a ", "b "),
         clubIdOption = None,
         all = false,
         currentClubOption = None
       ).map { cs =>
         assertTrue(cs.map(t => t.label).toList == List("a", "b"))
       }
+    },
+    // `mustNotFetch` proves a blank never widens to every managed club, nor asks for them.
+    test("multi: a blank --club is a usage error, alone or beside --all or --club-id, and never fetches") {
+      ZIO
+        .foreach(List((false, None), (true, None), (false, Some(621L)))) { (all, clubIdOption) =>
+          ClubResolver.multi(
+            fetchManaged = mustNotFetch,
+            explicit = List(" "),
+            clubIdOption = clubIdOption,
+            all = all,
+            currentClubOption = Some("current")
+          ).either
+        }
+        .map(results => assertTrue(results.forall(_.left.exists(refuses(BlankClub)))))
+    },
+    // Dropped, `--club "$A,$B"` with B unset would run for A alone and say nothing of the other.
+    test("multi: a blank name among others is a usage error, not dropped") {
+      ZIO
+        .foreach(List(List("a", "", "b"), List("a", " "), List("", "b"))) { explicit =>
+          ClubResolver.multi(
+            fetchManaged = mustNotFetch,
+            explicit = explicit,
+            clubIdOption = None,
+            all = false,
+            currentClubOption = Some("current")
+          ).either
+        }
+        .map { results =>
+          assertTrue(results.forall(_.left.exists(refuses("--club has a blank name in its list; check the commas"))))
+        }
     },
     // The guard fires before the fetch: `mustNotFetch` proves --all+--club is rejected without a network call.
     test("multi: --all together with explicit --club is rejected with exit 2") {
@@ -160,7 +207,7 @@ object TestClubResolver extends ZIOSpecDefault {
         all = true,
         currentClubOption = Some("current")
       ).either.map { r =>
-        assertTrue(r.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.BothError))
+        assertTrue(r.left.exists(refuses(ClubResolver.BothError)))
       }
     },
     test("multi: --all with no managed clubs fails with exit 2") {
@@ -171,7 +218,7 @@ object TestClubResolver extends ZIOSpecDefault {
         all = true,
         currentClubOption = Some("ignored")
       ).either.map { r =>
-        assertTrue(r.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.NoManagedError))
+        assertTrue(r.left.exists(refuses(ClubResolver.NoManagedError)))
       }
     },
     test("multi: fails with exit 2 when nothing is resolvable") {
@@ -225,8 +272,8 @@ object TestClubResolver extends ZIOSpecDefault {
           currentClubOption = None
         ).either
       } yield assertTrue(
-        withClub.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.ClubIdError),
-        withAll.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.ClubIdAllError)
+        withClub.left.exists(refuses(ClubResolver.ClubIdError)),
+        withAll.left.exists(refuses(ClubResolver.ClubIdAllError))
       )
     },
     // `schedule add` takes a club only for the kinds that run against one, so no club is an answer, not a usage error.
@@ -240,13 +287,13 @@ object TestClubResolver extends ZIOSpecDefault {
         bySlug.map(_.query).contains(ClubQuery.BySlug(ClubSlug("team-a"))),
         byId.map(_.query).contains(ClubQuery.ById(ClubId(621L))),
         neither.isEmpty,
-        both.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.ClubIdError)
+        both.left.exists(refuses(ClubResolver.ClubIdError))
       )
     },
     // With no current_club to fall back to, dropping a blank --club would schedule a club-scoped job against no club.
     test("optional: a blank --club is a usage error, not the absence of one") {
       ClubResolver.optional(explicit = Some("  "), clubIdOption = None).either.map { r =>
-        assertTrue(r.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.BlankClubError))
+        assertTrue(r.left.exists(refuses(BlankClub)))
       }
     },
     test("operand: club add/remove/show take exactly one slug or --club-id, never current_club") {
@@ -258,9 +305,14 @@ object TestClubResolver extends ZIOSpecDefault {
       } yield assertTrue(
         bySlug.query == ClubQuery.BySlug(ClubSlug("team-a")),
         byId.query == ClubQuery.ById(ClubId(621L)),
-        none.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.NoOperandError),
-        both.left.exists(e => isUsageError(e) && e.getMessage == ClubResolver.OperandIdError)
+        none.left.exists(refuses(ClubResolver.NoOperandError)),
+        both.left.exists(refuses(ClubResolver.OperandIdError))
       )
+    },
+    test("operand: a blank slug beside --club-id is a usage error") {
+      ClubResolver.operand(slugOption = Some(" "), clubIdOption = Some(621L)).either.map { r =>
+        assertTrue(r.left.exists(refuses(ClubResolver.BlankOperandError)))
+      }
     }
   )
 }

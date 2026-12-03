@@ -27,16 +27,15 @@ object ClubTarget {
   def of(club: ClubRef): ClubTarget = ClubTarget(ClubQuery.ById(club.clubId), club.label)
 }
 
-/** Resolves a command's club target(s) from the parsed request and the config's `current_club`. Kept pure and free of
-  * the HTTP client (the `--all` expansion is injected as a `fetchManaged` thunk) so it is unit-testable without a server.
+/** Resolves a command's club target(s) from the parsed request and the config's `current_club`. Pure and free of the
+  * HTTP client (the `--all` expansion is injected as a `fetchManaged` thunk), so it is testable without a server.
   *
-  * Precedence — single-club: explicit `--club` > `current_club` > usage error. Multi-club: `--all` (every managed club)
-  * > explicit `--club a,b` > `current_club` > usage error. `--all` together with explicit `--club` is rejected (the two
-  * express conflicting intent, so combining them is treated as a mistake rather than silently letting one win). A
-  * failure carries exit code 2 (a usage error).
+  * Precedence — single-club: `--club` > `current_club` > usage error. Multi-club: `--all` (every managed club) or
+  * `--club a,b` > `current_club` > usage error. A failure carries exit code 2.
   *
-  * `--club-id <id>` names a club outright, so it is rejected alongside anything else that names one: an id and a name
-  * are two answers that can disagree, and the server must never have to pick between them (ADR 0016).
+  * Naming a club two ways is refused, `--club-id` included: the two can disagree, and neither the CLI nor the server
+  * must have to pick (ADR 0016). So is a blank `--club`, which is what `--club "$X"` becomes with `X` unset: read as one
+  * left out, it would act on a club the operator did not name (#568).
   *
   * Some commands name a club without falling back to `current_club`: `schedule add`, whose job kinds don't all take a
   * club ([[optional]]), and `club add` / `remove` / `show`, whose club is the operand ([[operand]]).
@@ -45,54 +44,54 @@ object ClubResolver {
 
   val NoClubError =
     "no club specified: pass --club <slug> or set a current club with `ccas use-club <slug>`"
-  val NoManagedError = "no managed clubs; add one with `ccas club add`"
-  val BothError      = "--all and --club are mutually exclusive; pass one or the other"
-  val ClubIdError    = "--club-id and --club are mutually exclusive; the id already names the club"
-  val ClubIdAllError = "--club-id names one club; pass it on its own, not with --all"
-  val BlankClubError = "--club names no club; pass a slug, or leave --club out"
-  val NoOperandError = "no club specified: pass its slug or --club-id <id>"
-  val OperandIdError = "a slug and --club-id are mutually exclusive; the id already names the club"
+  val NoManagedError    = "no managed clubs; add one with `ccas club add`"
+  val BothError         = "--all and --club are mutually exclusive; pass one or the other"
+  val ClubIdError       = "--club-id and --club are mutually exclusive; the id already names the club"
+  val ClubIdAllError    = "--club-id names one club; pass it on its own, not with --all"
+  val NoOperandError    = "no club specified: pass its slug or --club-id <id>"
+  val OperandIdError    = "a slug and --club-id are mutually exclusive; the id already names the club"
+  val BlankOperandError = "the slug beside --club-id is blank; leave it out to go by the id"
 
   def single(
     explicit: Option[String],
     clubIdOption: Option[Long],
     currentClubOption: Option[String]
   ): IO[CliError, ClubTarget] =
-    // Clean each source independently before falling back, so a blank explicit `--club` falls back to current_club
-    // rather than blanking it out — mirrors how the comma-split multi path drops blank entries.
-    named(explicit, clubIdOption).flatMap {
+    optional(explicit, clubIdOption).flatMap {
       case Some(target) => ZIO.succeed(target)
-      case None =>
-        blankToNone(currentClubOption) match {
-          case Some(raw) => ZIO.succeed(fromCurrent(raw))
-          case None      => ZIO.fail(CliError(NoClubError, 2))
-        }
+      case None         => currentTarget(currentClubOption)
     }
 
-  // With no current_club to fall back to, a blank `--club` is a mistake rather than an absent one: silently dropping it
-  // would schedule a club-scoped kind against no club.
   def optional(explicit: Option[String], clubIdOption: Option[Long]): IO[CliError, Option[ClubTarget]] =
-    if (explicit.exists(_.trim.isEmpty)) { ZIO.fail(CliError(BlankClubError, 2)) }
-    else { named(explicit, clubIdOption) }
-
-  private def named(explicit: Option[String], clubIdOption: Option[Long]): IO[CliError, Option[ClubTarget]] =
-    (blankToNone(explicit), clubIdOption) match {
-      case (Some(_), Some(_)) => ZIO.fail(CliError(ClubIdError, 2))
-      case (Some(slug), None) => ZIO.some(bySlug(slug))
-      case (None, Some(id))   => ZIO.some(ClubTarget.byId(ClubId(id)))
-      case (None, None)       => ZIO.none
+    refuseBlank("--club", explicit.toList) *> {
+      (explicit, clubIdOption) match {
+        case (Some(_), Some(_)) => ZIO.fail(CliError(ClubIdError, 2))
+        case (Some(slug), None) => ZIO.some(bySlug(slug))
+        case (None, Some(id))   => ZIO.some(ClubTarget.byId(ClubId(id)))
+        case (None, None)       => ZIO.none
+      }
     }
 
   def operand(slugOption: Option[String], clubIdOption: Option[Long]): IO[CliError, ClubTarget] =
-    (blankToNone(slugOption), clubIdOption) match {
-      case (None, None)       => ZIO.fail(CliError(NoOperandError, 2))
-      case (None, Some(id))   => ZIO.succeed(ClubTarget.byId(ClubId(id)))
-      case (Some(slug), None) => ZIO.succeed(bySlug(slug))
-      case (Some(_), Some(_)) => ZIO.fail(CliError(OperandIdError, 2))
+    (slugOption, clubIdOption) match {
+      case (Some(slug), Some(_)) if slug.trim.isEmpty => ZIO.fail(CliError(BlankOperandError, 2))
+      case (Some(_), Some(_))                         => ZIO.fail(CliError(OperandIdError, 2))
+      case (None, Some(id))                           => ZIO.succeed(ClubTarget.byId(ClubId(id)))
+      case (Some(slug), None) if slug.trim.nonEmpty   => ZIO.succeed(bySlug(slug))
+      case (_, None)                                  => ZIO.fail(CliError(NoOperandError, 2))
     }
 
+  /** Fails if any of the slugs given to `option` is blank, saying whether that leaves it naming no club at all. */
+  def refuseBlank(option: String, slugs: List[String]): IO[CliError, Unit] = {
+    val (blank, named) = slugs.partition(_.trim.isEmpty)
+    val message =
+      if (named.isEmpty) { s"$option names no club; pass a slug, or leave $option out" }
+      else { s"$option has a blank name in its list; check the commas" }
+    ZIO.whenDiscard(blank.nonEmpty)(ZIO.fail(CliError(message, 2)))
+  }
+
   // Labels are the normalised name rather than the text as typed, so a `--club Team-Alpha` reads back the way every
-  // other mention of the club does.
+  // other mention of the club does. Trimmed here, since `ClubSlug.normalize` only lowercases.
   private def bySlug(raw: String): ClubTarget = {
     val slug = ClubSlug(raw.trim)
     ClubTarget(ClubQuery.BySlug(slug), ClubSlug.unwrap(slug))
@@ -108,8 +107,6 @@ object ClubResolver {
     }
   }
 
-  private def blankToNone(o: Option[String]): Option[String] = o.map(_.trim).filter(_.nonEmpty)
-
   def multi(
     fetchManaged: => Task[List[ClubRef]],
     explicit: List[String],
@@ -117,30 +114,24 @@ object ClubResolver {
     all: Boolean,
     currentClubOption: Option[String]
   ): Task[NonEmptyChunk[ClubTarget]] =
-    clubIdOption match {
-      case Some(_) if all                   => ZIO.fail(CliError(ClubIdAllError, 2))
-      case Some(_) if explicit.nonEmpty     => ZIO.fail(CliError(ClubIdError, 2))
-      case Some(clubId)                     => ZIO.succeed(NonEmptyChunk.single(ClubTarget.byId(ClubId(clubId))))
-      case None if all && explicit.nonEmpty => ZIO.fail(CliError(BothError, 2))
-      case None if all                      => fetchManaged.flatMap(managedTargets)
-      case None if explicit.nonEmpty        => toTargets(explicit)
-      case None                             => currentTargets(currentClubOption)
+    refuseBlank("--club", explicit) *> {
+      (clubIdOption, NonEmptyChunk.fromIterableOption(explicit)) match {
+        case (Some(_), _) if all    => ZIO.fail(CliError(ClubIdAllError, 2))
+        case (Some(_), Some(_))     => ZIO.fail(CliError(ClubIdError, 2))
+        case (Some(clubId), None)   => ZIO.succeed(NonEmptyChunk.single(ClubTarget.byId(ClubId(clubId))))
+        case (None, Some(_)) if all => ZIO.fail(CliError(BothError, 2))
+        case (None, None) if all    => fetchManaged.flatMap(managedTargets)
+        case (None, Some(slugs))    => ZIO.succeed(slugs.map(bySlug))
+        case (None, None)           => currentTarget(currentClubOption).map(NonEmptyChunk.single)
+      }
     }
 
-  // A current-club pointer is one target, and it is not a slug list, so it skips the trim-and-drop path entirely.
-  private def currentTargets(currentClubOption: Option[String]): IO[CliError, NonEmptyChunk[ClubTarget]] =
-    blankToNone(currentClubOption) match {
-      case Some(raw) => ZIO.succeed(NonEmptyChunk.single(fromCurrent(raw)))
+  private def currentTarget(currentClubOption: Option[String]): IO[CliError, ClubTarget] =
+    currentClubOption.map(_.trim).filter(_.nonEmpty) match {
+      case Some(raw) => ZIO.succeed(fromCurrent(raw))
       case None      => ZIO.fail(CliError(NoClubError, 2))
     }
 
   private def managedTargets(clubs: List[ClubRef]): IO[CliError, NonEmptyChunk[ClubTarget]] =
     ZIO.fromOption(NonEmptyChunk.fromIterableOption(clubs.map(ClubTarget.of))).orElseFail(CliError(NoManagedError, 2))
-
-  // Trim and drop blanks so a padded/empty `--club` slug can't reach the API path verbatim — `ClubSlug.normalize` only
-  // lowercases.
-  private def toTargets(slugs: List[String]): IO[CliError, NonEmptyChunk[ClubTarget]] =
-    ZIO
-      .fromOption(NonEmptyChunk.fromIterableOption(slugs.map(_.trim).filter(_.nonEmpty).map(bySlug)))
-      .orElseFail(CliError(NoClubError, 2))
 }

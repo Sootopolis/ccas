@@ -784,12 +784,15 @@ object Dispatcher {
         target,
         confirmedCriteriaIdOption
       )
-    resolveClub(recruit.club, recruit.clubIdOption, currentClubOption).flatMap { clubTarget =>
-      if (interactiveConfirm) {
-        // An older server answers no criteria id; the run then logs its full recap, as one that confirmed nothing.
-        confirmCriteria(wiring, api, currentClubOption, nonDefaultServerOption, clubTarget, criteriaName)(submit)
-      } else { submit(clubTarget, None) }
-    }
+    for {
+      _          <- ClubResolver.refuseBlank("--source-clubs", recruit.sourceClubs)
+      clubTarget <- resolveClub(recruit.club, recruit.clubIdOption, currentClubOption)
+      code <-
+        if (interactiveConfirm) {
+          // An older server answers no criteria id; the run then logs its full recap, as one that confirmed nothing.
+          confirmCriteria(wiring, api, currentClubOption, nonDefaultServerOption, clubTarget, criteriaName)(submit)
+        } else { submit(clubTarget, None) }
+    } yield code
   }
 
   // A wrong criteria's rejections keep their players out for `daysSinceRejected`, however soon the criteria are

@@ -184,22 +184,19 @@ object CliCommand {
     Options.boolean("detach") ??
       "Submit the job and return immediately without following it (reattach with 'ccas logs <id>')"
 
-  // `Options.integer` yields a BigInt and a bare `.toInt` WRAPS, so `--limit 4294967297` would silently become 1 —
-  // a different request, not a rejected one. Out-of-range values fail as usage errors instead.
+  // `Options.integer` and `Args.integer` yield a BigInt and a bare `.toInt` WRAPS, so `--limit 4294967297` would silently
+  // become 1 — a different request, not a rejected one. Out-of-range values fail as usage errors instead.
+  private def int32(label: String, n: BigInt): Either[HelpDoc, Int] =
+    Either.cond(n.isValidInt, n.toInt, HelpDoc.p(s"$label must fit in a 32-bit integer (got $n)"))
+
+  // The same for an id held as a `Long`.
+  private def int64(label: String, n: BigInt): Either[HelpDoc, Long] =
+    Either.cond(n.isValidLong, n.toLong, HelpDoc.p(s"$label must fit in a 64-bit integer (got $n)"))
+
   private def intOpt(name: String): Options[Option[Int]] =
     Options
       .integer(name)
-      .mapOrFail { n =>
-        if (n.isValidInt) { Right(n.toInt) }
-        else {
-          Left(
-            ValidationError(
-              validationErrorType = ValidationErrorType.InvalidValue,
-              error = HelpDoc.p(s"--$name must fit in a 32-bit integer (got $n)")
-            )
-          )
-        }
-      }
+      .mapOrFail(n => int32(s"--$name", n).left.map(ValidationError(ValidationErrorType.InvalidValue, _)))
       .optional
 
   // A value below `min` means nothing the operator could want (#548, #555). Refused while parsing even where the server
@@ -220,14 +217,18 @@ object CliCommand {
   private val clubOpt: Options[Option[String]] =
     Options.text("club").optional ?? "Club slug (URL name); falls back to the current club (set with 'ccas use-club')"
 
+  // A blank slug is kept, a trailing one included (hence the -1), for `ClubResolver.refuseBlank` to refuse: dropped
+  // here, `--club ""` would read as no `--club` at all (#568).
+  private def slugs(listOption: Option[String]): List[String] =
+    listOption.fold(List.empty[String])(_.split(",", -1).toList.map(_.trim))
+
   // Multi-club target: comma-separated slugs. Absent (and without --all) → Dispatcher falls back to `current_club`.
   private val clubsOpt: Options[List[String]] =
     (Options.text("club").optional ??
-      "Comma-separated club slugs; falls back to the current club (set with 'ccas use-club')")
-      .map(_.fold(List.empty[String])(_.split(",").toList.map(_.trim).filter(_.nonEmpty)))
+      "Comma-separated club slugs; falls back to the current club (set with 'ccas use-club')").map(slugs)
 
   private val allOpt: Options[Boolean] =
-    Options.boolean("all") ?? "Run for every managed club (overrides --club and the current club)"
+    Options.boolean("all") ?? "Run for every managed club instead of the current one (not with --club or --club-id)"
 
   // Names the club a slug can't: a former name several clubs have held and nobody holds now, which the server refuses
   // to guess at. It names the club outright, so it replaces `--club` rather than joining it.
@@ -362,8 +363,7 @@ object CliCommand {
       }
 
   private val sourceClubsOpt: Options[List[String]] =
-    (Options.text("source-clubs").optional ?? "Comma-separated club slugs to scout for candidates")
-      .map(_.fold(List.empty[String])(_.split(",").toList.map(_.trim).filter(_.nonEmpty)))
+    (Options.text("source-clubs").optional ?? "Comma-separated club slugs to scout for candidates").map(slugs)
 
   private def recruit(default: String): Command[CliCommand] =
     Command(
@@ -385,8 +385,9 @@ object CliCommand {
             "(the club's latest run, or the run id given as an argument)")) ++
         noProgressOpt,
       args = (Args.integer("run-id") ?? "With --report, the run id to show (default: the club's latest run)")
+        .mapOrFail(int32("run-id", _))
         .atMost(1)
-        .map(_.headOption.map(_.toInt))
+        .map(_.headOption)
     ).withHelp(
       "Submit a recruitment scouting job for a club (interactive runs confirm the criteria first, and invites before " +
         "marking them)"
@@ -576,7 +577,7 @@ object CliCommand {
       }
 
   private def scheduleRemove(default: String): Command[CliCommand] =
-    Command("remove", serverOpt(default), Args.integer("id").map(_.toLong) ?? "Schedule id to delete")
+    Command("remove", serverOpt(default), Args.integer("id").mapOrFail(int64("id", _)) ?? "Schedule id to delete")
       .withHelp("Delete a scheduled job by id")
       .map { case (server, id) =>
         ScheduleRemove(server, id)
