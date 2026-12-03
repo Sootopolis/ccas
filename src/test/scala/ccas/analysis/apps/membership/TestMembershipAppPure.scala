@@ -93,8 +93,16 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     test("a rename alone does not name a move") {
       val movement = RosterMovement(before = Set(pid1), after = Set(pid0))
       val changes = Chunk(
-        MemberChangeSummary(pid0, Username("alice"), Chunk(UsernameChange(Times.t1, Username("old-alice")))),
-        MemberChangeSummary(pid1, Username("bob"), Chunk(UsernameChange(Times.t1, Username("old-bob"))))
+        MemberChangeSummary(
+          pid0,
+          Username("alice"),
+          Chunk(UsernameChange(Times.t1, Username("old-alice"), Username("alice")))
+        ),
+        MemberChangeSummary(
+          pid1,
+          Username("bob"),
+          Chunk(UsernameChange(Times.t1, Username("old-bob"), Username("bob")))
+        )
       )
       val moves = MembershipClassify.unnamedMoves(movement, changes, noSettlement)
       assertTrue(moves.gains == Set(pid0), moves.losses == Set(pid1))
@@ -119,7 +127,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         Unresolvable(Times.t1, Username("old")),
         StatusChange(Times.t1, Active, Closed)
       )
-      val neither = List(UsernameChange(Times.t1, Username("old")), StatusChange(Times.t1, Closed, Fairplay))
+      val neither =
+        List(UsernameChange(Times.t1, Username("old"), Username("new")), StatusChange(Times.t1, Closed, Fairplay))
       assertTrue(
         gains.forall(change => change.gains && !change.loses),
         losses.forall(change => change.loses && !change.gains),
@@ -333,7 +342,10 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     assertTrue(
       result.size == 1,
       result.head.username == Username("alice-new"),
-      result.head.changes == Chunk(NewMember(Times.t0), UsernameChange(Times.t1, Username("alice-old")))
+      result.head.changes == Chunk(
+        NewMember(Times.t0),
+        UsernameChange(Times.t1, Username("alice-old"), Username("alice-new"))
+      )
     )
   }
 
@@ -367,7 +379,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         Chunk(
           NewMember(Times.t0),
           StatusChange(Times.t1, Active, Closed),
-          UsernameChange(Times.t2, Username("before"))
+          UsernameChange(Times.t2, Username("before"), Username("after"))
         )
       )
     )
@@ -478,7 +490,9 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     testRosterSummaryCountsDistinctGainsAndLosses,
     testNoEventSectionsWhenNothingChanged,
     testAClosureIsDatedAfterItsLastSighting,
-    testAccountStatusClosureUsesObservationTime,
+    testAStatusClosureShowsTheAccountStatus,
+    testAChangeTheRunNoticedCarriesNoTime,
+    testAChangeNoticedBeforeTheRunSaysByWhen,
     testAnUnsettledJoinHasItsSection,
     testARefusedPlayerHasASection,
     testARefusedReopeningIsNamedOnce,
@@ -551,20 +565,98 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       )
     }
 
-  private def testAccountStatusClosureUsesObservationTime =
-    test("a status closure shows the account status and when it was observed") {
-      val changes = Chunk(
-        MemberChangeSummary(pid0, Username("alice"), Chunk(StatusChange(Times.t2, Active, Closed))),
-        MemberChangeSummary(pid1, Username("bob"), Chunk(StatusChange(Times.t2, Active, Fairplay))),
-        MemberChangeSummary(pid2, Username("carol"), Chunk(StatusChange(Times.t2, Active, Abuse)))
+  private def testAStatusClosureShowsTheAccountStatus =
+    test("a status closure shows the account status") {
+      val changes = summariesOf(
+        "alice" -> StatusChange(Times.t2, Active, Closed),
+        "bob"   -> StatusChange(Times.t2, Active, Fairplay),
+        "carol" -> StatusChange(Times.t2, Active, Abuse)
       )
       val result = reconciliation(changes = changes, settlement = noSettlement)
       val output = MembershipReport.formatReconciliation(result, Map.empty)
       assertTrue(
-        output.contains(s"[ACCOUNT CLOSED]\n  alice — status: closed, by ${Times.t2}"),
-        output.contains(s"  bob — status: closed for fair-play violations, by ${Times.t2}"),
-        output.contains(s"  carol — status: closed for abuse, by ${Times.t2}")
+        output.endsWith(
+          """[ACCOUNT CLOSED]
+            |  alice — status: closed
+            |  bob — status: closed for fair-play violations
+            |  carol — status: closed for abuse
+            |""".stripMargin
+        )
       )
+    }
+
+  /** One of each change that Chess.com gives no time for, noticed at `at`. */
+  private def noticedChanges(at: Instant): List[(String, MemberChange)] =
+    List(
+      "alice" -> LeftClub(at),
+      "bob"   -> StatusChange(at, Active, Closed),
+      "carol" -> StatusChange(at, Closed, Active),
+      "dave"  -> UsernameChange(at, Username("dave-old"), Username("dave")),
+      "erin"  -> Unresolvable(at, Username("erin-old")),
+      "finn"  -> StatusChange(at, Closed, Fairplay)
+    )
+
+  /** [[noticedChanges]] as a report that says by when each was noticed reads. */
+  private def noticedByLines(at: Instant) =
+    s"""[LEFT CLUB]
+       |  alice — by $at
+       |
+       |[ACCOUNT CLOSED]
+       |  bob — status: closed, by $at
+       |
+       |[ACCOUNT REOPENED]
+       |  carol — by $at
+       |
+       |[USERNAME CHANGED]
+       |  dave-old → dave — by $at
+       |
+       |[UNRESOLVED MEMBER]
+       |  erin — by $at — old username: erin-old
+       |
+       |[ACCOUNT STATUS CHANGE]
+       |  finn — by $at — closure reason changed from none shown to fair-play violations
+       |""".stripMargin
+
+  private val runStart = reconciliation(Chunk.empty, noSettlement).startedAt
+
+  /** The report of a reconcile that began at [[runStart]], of changes noticed at `at`. */
+  private def noticedReport(at: Instant) =
+    MembershipReport.formatReconciliation(
+      reconciliation(summariesOf(noticedChanges(at)*), noSettlement),
+      Map.empty
+    )
+
+  private def testAChangeTheRunNoticedCarriesNoTime =
+    test("a change the run noticed itself carries no time, even one from the moment the run started") {
+      val expected =
+        """[LEFT CLUB]
+          |  alice
+          |
+          |[ACCOUNT CLOSED]
+          |  bob — status: closed
+          |
+          |[ACCOUNT REOPENED]
+          |  carol
+          |
+          |[USERNAME CHANGED]
+          |  dave-old → dave
+          |
+          |[UNRESOLVED MEMBER]
+          |  erin — old username: erin-old
+          |
+          |[ACCOUNT STATUS CHANGE]
+          |  finn — closure reason changed from none shown to fair-play violations
+          |""".stripMargin
+      assertTrue(
+        noticedReport(runStart).endsWith(expected),
+        noticedReport(runStart.plusSeconds(1)).endsWith(expected)
+      )
+    }
+
+  private def testAChangeNoticedBeforeTheRunSaysByWhen =
+    test("a change another job noticed before the run started says by when") {
+      val before = runStart.minusSeconds(1)
+      assertTrue(noticedReport(before).endsWith(noticedByLines(before)))
     }
 
   private def testAnUnsettledJoinHasItsSection =
@@ -629,7 +721,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         output.contains(
           s"""[MEMBERSHIP NOT RECORDED] — our record is kept and the rest of the club saved; this repeats each run until the roster changes or the record is corrected by hand, and is worth an issue if it persists
              |  alice — this run saw [JOINED] at ${Times.t2}; [ACCOUNT CLOSED] status: closed, after ${Times.t2}; recording it would overlap their memberships from ${Times.t0} and from ${Times.t2}
-             |  bob — this run saw [LEFT CLUB] by ${Times.t2}; recording it would give them two memberships from ${Times.t2}
+             |  bob — this run saw [LEFT CLUB]; recording it would give them two memberships from ${Times.t2}
              |  carol — recording it would leave their membership from ${Times.t1} with its dates out of order: last seen ${Times.t0}, ended ${Times.t0}
              |""".stripMargin
         )
@@ -650,7 +742,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       val result = reconciliation(Chunk(reported), noSettlement).copy(refused = Chunk(refused))
       val output = MembershipReport.formatReconciliation(result, Map.empty)
       assertTrue(
-        output.contains(s"[ACCOUNT REOPENED]\n  alice — at ${Times.t2}\n"),
+        output.contains("[ACCOUNT REOPENED]\n  alice\n"),
         output.contains(s"\n  alice — recording it would give them two memberships from ${Times.t0}\n"),
         !output.contains("member since")
       )
@@ -663,7 +755,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     ) {
       val row         = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0).hidden(Times.t1)
       val reactivated = MemberChangeSummary(pid0, Username("alice"), Chunk(StatusChange(Times.t2, Closed, Active)))
-      val external    = MemberChangeSummary(pid0, Username("alice"), Chunk(UsernameChange(Times.t1, Username("al"))))
+      val external =
+        MemberChangeSummary(pid0, Username("alice"), Chunk(UsernameChange(Times.t1, Username("al"), Username("alice"))))
       val refused = RefusedMembershipVerdict(
         playerId = pid0,
         username = Username("alice"),
@@ -730,7 +823,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       )
       val output = MembershipReport.formatReconciliation(reconciliation(changes, noSettlement), Map.empty)
       assertTrue(
-        output.endsWith(s"[ACCOUNT REOPENED]\n  alice — at ${Times.t2}\n  bob — at ${Times.t2}\n"),
+        output.endsWith("[ACCOUNT REOPENED]\n  alice\n  bob\n"),
         !output.contains("[BACK ON ROSTER]")
       )
     }
@@ -744,26 +837,26 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       )
       val output = MembershipReport.formatReconciliation(result, Map.empty)
       assertTrue(
-        output.contains(s"[ACCOUNT REOPENED]\n  alice — at ${Times.t1}"),
+        output.contains("[ACCOUNT REOPENED]\n  alice\n"),
         !output.contains("[BACK ON ROSTER]")
       )
     }
 
   private def testAChangeOfClosureReasonNamesBothReasons =
     test("a change of closure reason names the reason before and after") {
-      val changes = Chunk(
-        MemberChangeSummary(pid0, Username("alice"), Chunk(StatusChange(Times.t1, Closed, Fairplay))),
-        MemberChangeSummary(pid1, Username("bob"), Chunk(StatusChange(Times.t2, Abuse, Closed))),
-        MemberChangeSummary(pid2, Username("carol"), Chunk(StatusChange(Times.t3, Unknown, Closed)))
+      val changes = summariesOf(
+        "alice" -> StatusChange(Times.t1, Closed, Fairplay),
+        "bob"   -> StatusChange(Times.t2, Abuse, Closed),
+        "carol" -> StatusChange(Times.t3, Unknown, Closed)
       )
       val output = MembershipReport.formatReconciliation(reconciliation(changes, noSettlement), Map.empty)
       assertTrue(
         output.contains(
-          s"""[ACCOUNT STATUS CHANGE]
-             |  alice — at ${Times.t1} — closure reason changed from none shown to fair-play violations
-             |  bob — at ${Times.t2} — closure reason changed from abuse to none shown
-             |  carol — at ${Times.t3} — changed from unknown to closed
-             |""".stripMargin
+          """[ACCOUNT STATUS CHANGE]
+            |  alice — closure reason changed from none shown to fair-play violations
+            |  bob — closure reason changed from abuse to none shown
+            |  carol — changed from unknown to closed
+            |""".stripMargin
         )
       )
     }
@@ -777,6 +870,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     testGroupsChangesByCategory,
     testCategoriesInReportOrder,
     testEntriesSortedByTimestamp,
+    testADateRangeReportSaysByWhenAChangeWasNoticed,
+    testEachRenameIsNamedByItsOwnNames,
     testAClosureReadFromARowAndAStatusIsNamedOnce,
     testShowsMemberCountDelta,
     testShowsInvitationDateOnJoinChanges,
@@ -801,7 +896,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       MemberChangeSummary(
         playerId = pid0,
         username = Username("alice"),
-        changes = Chunk(NewMember(Times.t1), UsernameChange(Times.t2, Username("alice-old")))
+        changes = Chunk(NewMember(Times.t1), UsernameChange(Times.t2, Username("alice-old"), Username("alice")))
       ),
       MemberChangeSummary(pid1, Username("bob"), Chunk(NewMember(Times.t1)))
     )
@@ -810,16 +905,16 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     assertTrue(
       output.contains("[JOINED]\n  alice"),
       output.contains("[JOINED]\n  alice") && output.contains("  bob"),
-      output.contains("[USERNAME CHANGED]\n  alice")
+      output.contains("[USERNAME CHANGED]\n  alice-old → alice — ")
     )
   }
 
   private def testCategoriesInReportOrder = test("categories appear in report order") {
-    val summaries = List(
-      MemberChangeSummary(pid0, Username("alice"), Chunk(UsernameChange(Times.t2, Username("old")))),
-      MemberChangeSummary(pid1, Username("bob"), Chunk(NewMember(Times.t1)))
+    val summaries = summariesOf(
+      "alice" -> UsernameChange(Times.t2, Username("old"), Username("alice")),
+      "bob"   -> NewMember(Times.t1)
     )
-    val rr     = MembershipReport.ReportResult(summaries, Nil, 8, 9, Map.empty)
+    val rr     = MembershipReport.ReportResult(summaries.toList, Nil, 8, 9, Map.empty)
     val output = MembershipReport.formatReport(rr)
     val newIdx = output.indexOf("[JOINED]")
     val usrIdx = output.indexOf("[USERNAME CHANGED]")
@@ -831,16 +926,37 @@ object TestMembershipAppPure extends ZIOSpecDefault {
   }
 
   private def testEntriesSortedByTimestamp = test("entries within a category are sorted by timestamp") {
-    val summaries = List(
-      MemberChangeSummary(pid0, Username("bob"), Chunk(NewMember(Times.t2))),
-      MemberChangeSummary(pid1, Username("alice"), Chunk(NewMember(Times.t1)))
-    )
-    val rr       = MembershipReport.ReportResult(summaries, Nil, 8, 10, Map.empty)
-    val output   = MembershipReport.formatReport(rr)
-    val aliceIdx = output.indexOf("alice")
-    val bobIdx   = output.indexOf("bob")
+    val summaries = summariesOf("bob" -> NewMember(Times.t2), "alice" -> NewMember(Times.t1))
+    val rr        = MembershipReport.ReportResult(summaries.toList, Nil, 8, 10, Map.empty)
+    val output    = MembershipReport.formatReport(rr)
+    val aliceIdx  = output.indexOf("alice")
+    val bobIdx    = output.indexOf("bob")
     assertTrue(aliceIdx < bobIdx)
   }
+
+  private def testADateRangeReportSaysByWhenAChangeWasNoticed =
+    test("a date-range report says by when each change was noticed, and at what time a member joined") {
+      val summaries = summariesOf(("gina" -> JoinedClub(Times.t2)) :: noticedChanges(Times.t1)*).toList
+      val output    = MembershipReport.formatReport(MembershipReport.ReportResult(summaries, Nil, 10, 10, Map.empty))
+      assertTrue(output.endsWith(s"[JOINED]\n  gina — at ${Times.t2}\n\n${noticedByLines(Times.t1)}"))
+    }
+
+  private def testEachRenameIsNamedByItsOwnNames =
+    test("a member renamed twice has a line for each rename, from the old name to the one it gave them") {
+      val member = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0)
+      val names = List(
+        PlayerName(pid0, Username("first"), Times.t0, Some(Times.t1)),
+        PlayerName(pid0, Username("second"), Times.t1, Some(Times.t2)),
+        PlayerName(pid0, Username("third"), Times.t2, None)
+      )
+      val summaries = MembershipReport.classifyFromDb(clubId, List(member), Nil, Nil, names, Times.t0, Times.t3)
+      val output    = MembershipReport.formatReport(MembershipReport.ReportResult(summaries, Nil, 1, 1, Map.empty))
+      assertTrue(
+        output.endsWith(
+          s"[USERNAME CHANGED]\n  first → second — by ${Times.t1}\n  second → third — by ${Times.t2}\n"
+        )
+      )
+    }
 
   private def testAClosureReadFromARowAndAStatusIsNamedOnce =
     test("a closure the date-range report reads from both a row and a status change is named once") {
@@ -864,7 +980,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         MemberChangeSummary(
           playerId = pid0,
           username = Username("alice"),
-          changes = Chunk(NewMember(Times.t1), UsernameChange(Times.t2, Username("alice-old")))
+          changes = Chunk(NewMember(Times.t1), UsernameChange(Times.t2, Username("alice-old"), Username("alice")))
         ),
         MemberChangeSummary(pid1, Username("bob"), Chunk(JoinedClub(Times.t1)))
       )
@@ -875,7 +991,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       val usernameSection = output.substring(output.indexOf("[USERNAME CHANGED]"))
       assertTrue(
         joinedSection.contains(s"alice — at ${Times.t1} — invited at $invitedAt"),
-        !joinedSection.contains("bob — at ${Times.t1} — invited"),
+        !joinedSection.contains(s"bob — at ${Times.t1} — invited"),
         !usernameSection.contains("invited")
       )
     }

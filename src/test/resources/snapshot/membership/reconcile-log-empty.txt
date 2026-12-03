@@ -1,4 +1,5 @@
 [INFO hh:mm:ss] === Reconciliation Complete ===
+[INFO hh:mm:ss] Started:              2025-07-31T00:00:00Z
 [INFO hh:mm:ss] Duration:             12m 34s
 [INFO hh:mm:ss] Active roster:        40 → 40 (+0)
 [INFO hh:mm:ss] Roster gains:         0

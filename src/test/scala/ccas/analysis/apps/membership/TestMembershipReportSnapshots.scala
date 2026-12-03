@@ -81,58 +81,60 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
     }
   )
 
-  private def player(n: Int): PlayerId = PlayerId(200 + n)
+  /** The players with no change among [[memberChanges]], whose ids begin well above theirs. */
+  private enum Other {
+    case Noah, Olga, Pete, Quinn, Rosa, Sam, Tom, Uma, Vic, Wes, Xena
 
-  private def changed(n: Int, name: String, change: MemberChange): MemberChangeSummary =
-    MemberChangeSummary(player(n), Username(name), Chunk(change))
+    def id: PlayerId       = PlayerId(200 + ordinal)
+    def username: Username = Username(toString)
+  }
 
-  /** One member, or two where a section reads differently with each, for every section of member changes. */
-  private val memberChanges = Chunk(
-    changed(1, "alice", NewMember(TestTimes.t2)),
-    changed(2, "bob", JoinedClub(TestTimes.t2)),
-    changed(
-      3,
-      "carol",
-      Rejoined(TestTimes.t2, PreviousMembership.Recorded(lastSeen = TestTimes.t0, until = TestTimes.t1))
-    ),
-    changed(
-      4,
-      "dave",
-      Rejoined(TestTimes.t3, PreviousMembership.Inferred(firstMatch = TestTimes.t0, lastMatch = TestTimes.t1))
-    ),
-    changed(5, "erin", Reopened(TestTimes.t0, MembershipStanding.Ended(lastSeen = TestTimes.t1, until = TestTimes.t2))),
-    changed(6, "frank", LeftClub(TestTimes.t2)),
-    changed(7, "gina", AccountClosed(TestTimes.t1, Fairplay)),
-    changed(8, "hugo", StatusChange(TestTimes.t2, Active, Abuse)),
-    changed(9, "ivy", Reopened(TestTimes.t0, MembershipStanding.Hidden(TestTimes.t1))),
-    changed(10, "jack", StatusChange(TestTimes.t3, Closed, Active)),
-    changed(11, "kate", UsernameChange(TestTimes.t2, Username("kate-old"))),
-    changed(12, "liam", Unresolvable(TestTimes.t2, Username("liam-old"))),
-    changed(13, "mia", StatusChange(TestTimes.t2, Closed, Fairplay))
+  /** One member, or two where a section reads differently with each, for every section of member changes. The reconcile
+    * starts at `t3`, so it noticed what is dated then, and another job noticed fred gone before it.
+    */
+  private val memberChanges = summariesOf(
+    "alice" -> NewMember(TestTimes.t2),
+    "bob"   -> JoinedClub(TestTimes.t2),
+    "carol" -> Rejoined(TestTimes.t2, PreviousMembership.Recorded(lastSeen = TestTimes.t0, until = TestTimes.t1)),
+    "dave" ->
+      Rejoined(TestTimes.t3, PreviousMembership.Inferred(firstMatch = TestTimes.t0, lastMatch = TestTimes.t1)),
+    "erin"  -> Reopened(TestTimes.t0, MembershipStanding.Ended(lastSeen = TestTimes.t1, until = TestTimes.t2)),
+    "frank" -> LeftClub(TestTimes.t3),
+    "fred"  -> LeftClub(TestTimes.t2),
+    "gina"  -> AccountClosed(TestTimes.t1, Fairplay),
+    "hugo"  -> StatusChange(TestTimes.t3, Active, Abuse),
+    "ivy"   -> Reopened(TestTimes.t0, MembershipStanding.Hidden(TestTimes.t1)),
+    "jack"  -> StatusChange(TestTimes.t3, Closed, Active),
+    "kate"  -> UsernameChange(TestTimes.t3, Username("kate-old"), Username("kate")),
+    "liam"  -> Unresolvable(TestTimes.t3, Username("liam-old")),
+    "mia"   -> StatusChange(TestTimes.t3, Closed, Fairplay)
   )
 
   /** alice and carol were invited; bob joined uninvited. */
-  private val invitations = Map(player(1) -> TestTimes.t1, player(3) -> TestTimes.t0)
+  private val invitations = {
+    val invitedAt = Map("alice" -> TestTimes.t1, "carol" -> TestTimes.t0)
+    memberChanges.flatMap(summary => invitedAt.get(summary.username.value).map(summary.playerId -> _)).toMap
+  }
 
   private val settlement = ClosedAccountClubs.Settlement(
     hidden = Chunk(
       ClosedAccountClubs.Hidden(
-        username = Username("noah"),
-        row = ClubMember.joined(clubId = clubId, playerId = player(14), since = TestTimes.t0).hidden(TestTimes.t2),
+        username = Other.Noah.username,
+        row = ClubMember.joined(clubId = clubId, playerId = Other.Noah.id, since = TestTimes.t0).hidden(TestTimes.t2),
         status = Closed
       )
     ),
     opened = Chunk(
       ClosedAccountClubs.Opened(
-        username = Username("olga"),
-        row = ClubMember.joined(clubId = clubId, playerId = player(15), since = TestTimes.t0).hidden(TestTimes.t1),
+        username = Other.Olga.username,
+        row = ClubMember.joined(clubId = clubId, playerId = Other.Olga.id, since = TestTimes.t0).hidden(TestTimes.t1),
         status = Closed
       )
     ),
     unsettled = Chunk(
       ClosedAccountClubs.Unsettled(
-        player(16),
-        Username("pete"),
+        Other.Pete.id,
+        Other.Pete.username,
         "the closed account's club list can't be read under the name we hold"
       )
     )
@@ -140,44 +142,43 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
 
   /** One join date conflict for each standing of the membership we hold. */
   private val unsettledJoins = {
-    val open = ClubMember.joined(clubId = clubId, playerId = player(17), since = TestTimes.t2)
-    val ended =
-      open.copy(playerId = player(18), since = TestTimes.t2, lastSeen = Some(TestTimes.t2), until = Some(TestTimes.t3))
-    val hidden = ClubMember.joined(clubId = clubId, playerId = player(19), since = TestTimes.t3).hidden(TestTimes.t3)
+    val open   = ClubMember.joined(clubId = clubId, playerId = Other.Quinn.id, since = TestTimes.t2)
+    val ended  = open.copy(playerId = Other.Rosa.id, lastSeen = Some(TestTimes.t2), until = Some(TestTimes.t3))
+    val hidden = ClubMember.joined(clubId = clubId, playerId = Other.Sam.id, since = TestTimes.t3).hidden(TestTimes.t3)
     Chunk(
-      UnsettledJoin(playerId = player(17), username = Username("quinn"), joinedAt = TestTimes.t0, latest = open),
-      UnsettledJoin(playerId = player(18), username = Username("rosa"), joinedAt = TestTimes.t1, latest = ended),
-      UnsettledJoin(playerId = player(19), username = Username("sam"), joinedAt = TestTimes.t2, latest = hidden)
+      UnsettledJoin(playerId = Other.Quinn.id, username = Other.Quinn.username, joinedAt = TestTimes.t0, latest = open),
+      UnsettledJoin(playerId = Other.Rosa.id, username = Other.Rosa.username, joinedAt = TestTimes.t1, latest = ended),
+      UnsettledJoin(playerId = Other.Sam.id, username = Other.Sam.username, joinedAt = TestTimes.t2, latest = hidden)
     )
   }
 
   /** One refusal for each conflict, the first two with events the run saw. */
   private val refused = {
-    val first  = ClubMember.joined(clubId = clubId, playerId = player(20), since = TestTimes.t0)
-    val second = ClubMember.joined(clubId = clubId, playerId = player(20), since = TestTimes.t2)
+    val first  = ClubMember.joined(clubId = clubId, playerId = Other.Tom.id, since = TestTimes.t0)
+    val second = ClubMember.joined(clubId = clubId, playerId = Other.Tom.id, since = TestTimes.t2)
     val outside = ClubMember(
       clubId = clubId,
-      playerId = player(22),
+      playerId = Other.Vic.id,
       since = TestTimes.t1,
       lastSeen = Some(TestTimes.t0),
       until = Some(TestTimes.t0)
     )
     Chunk(
       RefusedMembershipVerdict(
-        playerId = player(20),
-        username = Username("tom"),
+        playerId = Other.Tom.id,
+        username = Other.Tom.username,
         conflict = MemberRowConflict.Overlap(first, second),
         unreported = Chunk(JoinedClub(TestTimes.t2), AccountClosed(TestTimes.t2, Closed))
       ),
       RefusedMembershipVerdict(
-        playerId = player(21),
-        username = Username("uma"),
+        playerId = Other.Uma.id,
+        username = Other.Uma.username,
         conflict = MemberRowConflict.SameStart(second),
-        unreported = Chunk(LeftClub(TestTimes.t2))
+        unreported = Chunk(LeftClub(TestTimes.t3))
       ),
       RefusedMembershipVerdict(
-        playerId = player(22),
-        username = Username("vic"),
+        playerId = Other.Vic.id,
+        username = Other.Vic.username,
         conflict = MemberRowConflict.OutOfOrder(outside),
         unreported = Chunk.empty
       )
@@ -214,8 +215,8 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
   )
 
   private val inferredMembers = List(
-    InferredMember(Username("wes"), InferredMembership(player(23), TestTimes.t0, TestTimes.t2, matches = 3)),
-    InferredMember(Username("xena"), InferredMembership(player(24), TestTimes.t1, TestTimes.t1, matches = 1))
+    InferredMember(Other.Wes.username, InferredMembership(Other.Wes.id, TestTimes.t0, TestTimes.t2, matches = 3)),
+    InferredMember(Other.Xena.username, InferredMembership(Other.Xena.id, TestTimes.t1, TestTimes.t1, matches = 1))
   )
 
   private val namedClub = NamedClub(clubId, club.slug)
