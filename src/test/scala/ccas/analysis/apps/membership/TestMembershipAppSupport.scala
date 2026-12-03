@@ -8,7 +8,7 @@ import zio.{Chunk, RIO, ZIO}
 import zio.http.*
 
 import ccas.analysis.apps.TestTimes
-import ccas.analysis.apps.membership.MembershipChange.StoredRoster
+import ccas.analysis.apps.membership.MembershipChange.{MemberChange, MemberChangeSummary, StoredRoster}
 import ccas.analysis.apps.membership.MembershipClassify.{PhaseBResult, PhaseCResult}
 import ccas.analysis.tables.{
   CandidateOutcome,
@@ -20,7 +20,7 @@ import ccas.analysis.tables.{
   RecruitmentCandidate
 }
 import ccas.analysis.tables.subtypes.RecruitmentRunId
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
 import ccas.utils.sql.{PostgresClient, TestDbCleanup}
 import ccas.utils.sql.PostgresClient.connectZIO
@@ -47,6 +47,12 @@ object TestMembershipAppSupport {
   val otherClub   = Club(otherClubId, TestTimes.t0, ClubSlug("other-club"), "Other Club", None, None, None)
 
   // --- Helpers ---
+
+  /** One player per named change, numbered from [[pid0]] by their place in the list. */
+  def summariesOf(changes: (String, MemberChange)*): Chunk[MemberChangeSummary] =
+    Chunk.from(changes).zipWithIndex.map { case ((name, change), index) =>
+      MemberChangeSummary(PlayerId(PlayerId.unwrap(pid0) + index), Username(name), Chunk(change))
+    }
 
   val emptyStoredRoster: StoredRoster = StoredRoster(
     membersByPlayerId = Map.empty,

@@ -63,7 +63,8 @@ private[membership] object MembershipReport {
   /** A date-range report's blocks after its header. */
   private def rangeBlocks(rr: ReportResult): List[List[String]] = {
     val inferred = inferredLines(rr.inferred)
-    val blocks   = sections(memberLines(rr.summaries, rr.invitations)) ++ Option.when(inferred.nonEmpty)(inferred)
+    val changes  = sections(memberLines(rr.summaries, rr.invitations, runStartOption = None))
+    val blocks   = changes ++ Option.when(inferred.nonEmpty)(inferred)
     if (blocks.isEmpty) { List(List("No changes")) }
     else { blocks }
   }
@@ -113,8 +114,9 @@ private[membership] object MembershipReport {
     invitations: Map[PlayerId, Instant]
   ): UIO[Unit] = {
     val duration = JDuration.between(result.startedAt, result.completedAt)
-    val header   = "=== Reconciliation Complete ===" :: s"Duration:             ${duration.display}" :: totals(result)
-    logOf(header :: reconciliationBlocks(result, invitations))
+    // The log's own times have no date, and a change this run noticed carries none.
+    val times = List(s"Started:              ${result.startedAt}", s"Duration:             ${duration.display}")
+    logOf(("=== Reconciliation Complete ===" :: times ++ totals(result)) :: reconciliationBlocks(result, invitations))
   }
 
   def formatReconciliation(result: ReconciliationResult, invitations: Map[PlayerId, Instant]): String = {
@@ -173,30 +175,43 @@ private[membership] object MembershipReport {
     case StatusChanges extends Section("[ACCOUNT STATUS CHANGE]")
   }
 
-  /** What happened to `username`, under `section`, placed in it by `timestamp`. */
-  private final case class ReportLine(section: Section, username: Username, timestamp: Instant, detail: String)
+  /** What happened to `subject`, under `section`, placed in it by `timestamp`. `details` is empty when the section says
+    * it all.
+    */
+  private final case class ReportLine(section: Section, subject: String, timestamp: Instant, details: List[String])
 
   /** Each section with anything in it, its label then its lines earliest first. */
   private def sections(lines: List[ReportLine]): List[List[String]] =
     lines.groupBy(_.section).toList.sortBy((section, _) => section.ordinal).map { (section, inSection) =>
-      val ordered = inSection.sortBy(line => (line.timestamp, line.username.value))
-      section.label :: ordered.map(line => s"  ${line.username} — ${line.detail}")
+      val ordered = inSection.sortBy(line => (line.timestamp, line.subject))
+      section.label :: ordered.map(line => "  " + (line.subject :: line.details).mkString(" — "))
     }
 
-  private def memberLines(summaries: List[MemberChangeSummary], invitations: Map[PlayerId, Instant]): List[ReportLine] =
-    summaries.flatMap(summary => summaryLines(summary, invitations.get(summary.playerId)))
+  /** The lines `summaries`' changes make, one per event. */
+  private def memberLines(
+    summaries: List[MemberChangeSummary],
+    invitations: Map[PlayerId, Instant],
+    runStartOption: Option[Instant]
+  ): List[ReportLine] =
+    for {
+      summary <- summaries
+      change  <- namedEvents(summary.changes)
+      (section, details) = changeLine(change, invitations.get(summary.playerId), runStartOption)
+    } yield ReportLine(
+      section = section,
+      subject = subjectOf(summary.username, change),
+      timestamp = change.timestamp,
+      details = details
+    )
 
   /** A reconcile's changes to members, then what closed accounts' kept club lists showed, as the events they record. */
-  private def reconciliationLines(result: ReconciliationResult, invitations: Map[PlayerId, Instant]): List[ReportLine] =
-    memberLines(result.changes.toList, invitations) ++ settlementLines(result.settlement)
-
-  /** The lines `summary`'s changes make, one per event. */
-  private def summaryLines(summary: MemberChangeSummary, lastInvited: Option[Instant]): Chunk[ReportLine] =
-    namedEvents(summary.changes).map(eventLine(summary.username, _, lastInvited))
-
-  private def eventLine(username: Username, change: MemberChange, lastInvited: Option[Instant]): ReportLine = {
-    val (section, detail) = changeLine(change, lastInvited)
-    ReportLine(section = section, username = username, timestamp = change.timestamp, detail = detail)
+  private def reconciliationLines(
+    result: ReconciliationResult,
+    invitations: Map[PlayerId, Instant]
+  ): List[ReportLine] = {
+    val runStartOption = Some(result.startedAt)
+    memberLines(result.changes.toList, invitations, runStartOption) ++
+      memberLines(settlementChanges(result.settlement), Map.empty, runStartOption)
   }
 
   /** Those of one player's `changes` a report names, one per event: a closure a row names covers the status change
@@ -216,40 +231,60 @@ private[membership] object MembershipReport {
     }
   }
 
-  private def changeLine(change: MemberChange, lastInvited: Option[Instant]): (Section, String) = {
-    val invited = lastInvited.fold("")(ts => s" — invited at $ts")
+  /** Who a change happened to: `username`, or for a rename both its names, as the player may have been renamed since. */
+  private def subjectOf(username: Username, change: MemberChange): String =
     change match {
-      case NewMember(ts)                   => Section.Joins      -> s"at $ts$invited"
-      case JoinedClub(ts)                  => Section.Joins      -> s"at $ts$invited"
-      case Rejoined(ts, previous)          => Section.Rejoins    -> s"at $ts — ${previousMembership(previous)}$invited"
+      case UsernameChange(_, oldUsername, newUsername) => s"$oldUsername → $newUsername"
+      case _                                           => username.value
+    }
+
+  /** By when a change that Chess.com gives no time for had been noticed. Nothing for one noticed since the reconcile being
+    * reported began, at `runStartOption`, as its own times say that already; one from before then was another job's.
+    */
+  private def noticed(at: Instant, runStartOption: Option[Instant]): List[String] =
+    Option.when(runStartOption.forall(at.isBefore))(s"by $at").toList
+
+  private def changeLine(
+    change: MemberChange,
+    lastInvited: Option[Instant],
+    runStartOption: Option[Instant]
+  ): (Section, List[String]) = {
+    val invited   = lastInvited.map(ts => s"invited at $ts").toList
+    val noticedBy = noticed(change.timestamp, runStartOption)
+    change match {
+      case NewMember(ts)                   => Section.Joins    -> (s"at $ts" :: invited)
+      case JoinedClub(ts)                  => Section.Joins    -> (s"at $ts" :: invited)
+      case Rejoined(ts, previous)          => Section.Rejoins  -> (s"at $ts" :: previousMembership(previous) :: invited)
       case Reopened(since, was)            => reopening(since, was)
-      case LeftClub(ts)                    => Section.Leaves     -> s"by $ts"
-      case AccountClosed(lastSeen, status) => Section.Closures   -> closure(status, lastSeen)
-      case Unresolvable(ts, oldUsername)   => Section.Unresolved -> s"at $ts — old username: $oldUsername"
-      case UsernameChange(ts, oldName)     => Section.Renames    -> s"at $ts — previously $oldName"
-      case StatusChange(ts, oldStatus, newStatus) => statusChangeLine(ts, oldStatus, newStatus)
+      case _: LeftClub                     => Section.Leaves   -> noticedBy
+      case AccountClosed(lastSeen, status) => Section.Closures -> List(closure(status, lastSeen))
+      case Unresolvable(_, oldUsername)          => Section.Unresolved -> (noticedBy :+ s"old username: $oldUsername")
+      case _: UsernameChange                     => Section.Renames    -> noticedBy
+      case StatusChange(_, oldStatus, newStatus) => statusChangeLine(oldStatus, newStatus, noticedBy)
     }
   }
 
   /** A row reopened at its start `since`. A hidden one was a closed account's; an ended one we had taken as gone. */
-  private def reopening(since: Instant, was: MembershipStanding.OffRoster): (Section, String) =
+  private def reopening(since: Instant, was: MembershipStanding.OffRoster): (Section, List[String]) =
     was match {
-      case MembershipStanding.Hidden(lastSeen) => Section.Reopenings -> s"member since $since, last seen $lastSeen"
+      case MembershipStanding.Hidden(lastSeen) =>
+        Section.Reopenings -> List(s"member since $since, last seen $lastSeen")
       case MembershipStanding.Ended(lastSeen, until) =>
         val missing = if (lastSeen == until) "" else s", missing by $until"
-        Section.Returns -> s"same membership since $since; last seen $lastSeen$missing"
+        Section.Returns -> List(s"same membership since $since; last seen $lastSeen$missing")
     }
 
-  /** A status change seen at `ts`: a closure or a reopening if it crosses active, else a change between inactive ones. */
+  /** A status change: a closure or a reopening if it crosses active, else a change between inactive ones. */
   private def statusChangeLine(
-    ts: Instant,
     oldStatus: PlayerStatusCategory,
-    newStatus: PlayerStatusCategory
-  ): (Section, String) =
+    newStatus: PlayerStatusCategory,
+    noticedBy: List[String]
+  ): (Section, List[String]) =
     (oldStatus == PlayerStatusCategory.Active, newStatus == PlayerStatusCategory.Active) match {
-      case (true, false) => Section.Closures      -> s"status: ${statusDescription(newStatus)}, by $ts"
-      case (false, true) => Section.Reopenings    -> s"at $ts"
-      case _             => Section.StatusChanges -> s"at $ts — ${statusChangeDetail(oldStatus, newStatus)}"
+      case (true, false) =>
+        Section.Closures -> List((s"status: ${statusDescription(newStatus)}" :: noticedBy).mkString(", "))
+      case (false, true) => Section.Reopenings    -> noticedBy
+      case _             => Section.StatusChanges -> (noticedBy :+ statusChangeDetail(oldStatus, newStatus))
     }
 
   /** Between two closures only the reason differs, so it is the reason that is named. */
@@ -279,9 +314,9 @@ private[membership] object MembershipReport {
   }
 
   /** What kept club lists showed (ADR 0022): a closure the rows had as an end, or a membership they lacked. */
-  private def settlementLines(settlement: ClosedAccountClubs.Settlement): List[ReportLine] =
-    (settlement.hidden.flatMap(hidden => hidden.changes.map(eventLine(hidden.username, _, lastInvited = None))) ++
-      settlement.opened.flatMap(opened => opened.changes.map(eventLine(opened.username, _, lastInvited = None)))).toList
+  private def settlementChanges(settlement: ClosedAccountClubs.Settlement): List[MemberChangeSummary] =
+    (settlement.hidden.map(hidden => MemberChangeSummary(hidden.row.playerId, hidden.username, hidden.changes)) ++
+      settlement.opened.map(opened => MemberChangeSummary(opened.row.playerId, opened.username, opened.changes))).toList
 
   private val JoinConflictLabel = "[JOIN DATE CONFLICT]"
   private val JoinConflictAdvice =
@@ -316,15 +351,17 @@ private[membership] object MembershipReport {
     */
   private def refusals(result: ReconciliationResult): Chunk[String] = {
     val reported = result.changes.groupMapReduce(_.playerId)(_.changes)(_ ++ _)
-    result.refused.map(verdict => refusal(verdict, reported.getOrElse(verdict.playerId, Chunk.empty)))
+    result.refused.map { verdict =>
+      refusal(verdict, reported.getOrElse(verdict.playerId, Chunk.empty), result.startedAt)
+    }
   }
 
   /** What the run saw, as the sections the refusal took it out of, and what recording it would break. */
-  private def refusal(verdict: RefusedMembershipVerdict, reported: Chunk[MemberChange]): String = {
+  private def refusal(verdict: RefusedMembershipVerdict, reported: Chunk[MemberChange], runStart: Instant): String = {
     val named = namedEvents(reported ++ verdict.unreported)
     val seen = verdict.unreported.filter(named.contains).map { change =>
-      val (section, detail) = changeLine(change, lastInvited = None)
-      s"${section.label} $detail"
+      val (section, details) = changeLine(change, lastInvited = None, runStartOption = Some(runStart))
+      s"${section.label} ${details.mkString(" — ")}".trim
     }
     val sawPart = Option.when(seen.nonEmpty)(s"this run saw ${seen.mkString("; ")}; ").getOrElse("")
     val breaks = verdict.conflict match {
@@ -470,7 +507,7 @@ private[membership] object MembershipReport {
       }
       playerNames.zip(playerNames.drop(1)).foreach { (previous, name) =>
         if (inRange(name.since) && previous.username != name.username) {
-          changes += UsernameChange(name.since, previous.username)
+          changes += UsernameChange(name.since, oldUsername = previous.username, newUsername = name.username)
         }
       }
 

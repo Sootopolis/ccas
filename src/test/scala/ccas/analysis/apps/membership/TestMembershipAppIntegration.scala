@@ -83,7 +83,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
 
   private def testSkipsLookupForNonJoinChanges = test("skips lookup for non-join changes") {
     val summaries = List(
-      MemberChangeSummary(pid0, Username("alice"), Chunk(UsernameChange(Times.t1, Username("old"))))
+      MemberChangeSummary(pid0, Username("alice"), Chunk(UsernameChange(Times.t1, Username("old"), Username("alice"))))
     )
     for {
       result <- MembershipReport.lookupJoinInvitations(clubId, summaries)
@@ -452,7 +452,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     } yield assertTrue(
       result.resolvedIds.contains(pid2),
       result.changes.size == 1,
-      result.changes.head.changes.exists(_.isInstanceOf[UsernameChange]),
+      result.changes.head.changes ==
+        Chunk(UsernameChange(Times.t2, Username("charlie-old"), Username("charlie-new"))),
       result.updatedPlayers.nonEmpty
     )
   }
@@ -877,7 +878,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       ).map { result =>
         assertTrue(
           result.changes.flatMap(_.changes).toSet ==
-            Set(UsernameChange(Times.t2, Username("ed-old")), AccountClosed(Times.t1, Closed)),
+            Set(UsernameChange(Times.t2, Username("ed-old"), Username("ed-new")), AccountClosed(Times.t1, Closed)),
           result.hiddenMemberships.map(_.lastSeen) == Chunk(Some(Times.t1)),
           result.closedMemberships.isEmpty
         )
@@ -894,7 +895,10 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       ).map { result =>
         assertTrue(
           result.changes.flatMap(_.changes).toSet ==
-            Set(UsernameChange(Times.t2, Username("ed-old")), StatusChange(Times.t2, Closed, Active)),
+            Set(
+              UsernameChange(Times.t2, Username("ed-old"), Username("ed-new")),
+              StatusChange(Times.t2, Closed, Active)
+            ),
           result.closedMemberships.isEmpty,
           result.hiddenMemberships.isEmpty
         )
@@ -1213,7 +1217,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         result.rosterMovement.losses == Set(pid1, pid2),
         output.contains("[JOINED]\n  dave — "),
         output.contains("[BACK ON ROSTER]\n  erin — "),
-        output.contains("[LEFT CLUB]\n  bob — "),
+        output.contains("[LEFT CLUB]\n  bob\n"),
         output.contains("[ACCOUNT CLOSED]\n  carol — ")
       )
     }
@@ -1342,7 +1346,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         result.rosterMovement.gains == Set(pid4),
         reopened.map(_.status).contains(Active),
         result.changes.flatMap(_.changes).toList == reopened.toList.map(p => StatusChange(p.since, Closed, Active)),
-        output.contains("[ACCOUNT REOPENED]\n  olga — at ")
+        output.contains("[ACCOUNT REOPENED]\n  olga — by ")
       )
     }
 
@@ -1425,8 +1429,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         result.rosterMovement.losses == Set(pid1, pid2, pid5),
         output.contains("[JOINED]\n  dave — "),
         output.contains("[ACCOUNT REOPENED]\n  olga — "),
-        output.contains("[LEFT CLUB]\n  bob — "),
-        output.contains("  erin — by "),
+        output.contains("[LEFT CLUB]\n  bob — by "),
+        output.contains("\n  erin\n"),
         output.contains("[ACCOUNT CLOSED]\n  carol — ")
       )
     }
@@ -2432,7 +2436,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         result.summaries.flatMap(_.changes) == List(
           JoinedClub(Times.t1),
           StatusChange(Times.t2, Active, Closed),
-          UsernameChange(renamedAt, member.username)
+          UsernameChange(renamedAt, member.username, renamed)
         )
       )
     }

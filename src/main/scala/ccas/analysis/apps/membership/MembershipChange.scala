@@ -22,14 +22,14 @@ object MembershipChange {
   private[membership] def earlier(a: Instant, b: Instant): Instant = if (a.isBefore(b)) a else b
 
   enum MemberChange(val timestamp: Instant) {
-    case NewMember(ts: Instant)                                      extends MemberChange(ts)
-    case JoinedClub(ts: Instant)                                     extends MemberChange(ts)
-    case Rejoined(ts: Instant, previous: PreviousMembership)         extends MemberChange(ts)
-    case Reopened(ts: Instant, was: MembershipStanding.OffRoster)    extends MemberChange(ts)
-    case LeftClub(ts: Instant)                                       extends MemberChange(ts)
-    case AccountClosed(ts: Instant, newStatus: PlayerStatusCategory) extends MemberChange(ts)
-    case Unresolvable(ts: Instant, oldUsername: Username)            extends MemberChange(ts)
-    case UsernameChange(ts: Instant, oldUsername: Username)          extends MemberChange(ts)
+    case NewMember(ts: Instant)                                                    extends MemberChange(ts)
+    case JoinedClub(ts: Instant)                                                   extends MemberChange(ts)
+    case Rejoined(ts: Instant, previous: PreviousMembership)                       extends MemberChange(ts)
+    case Reopened(ts: Instant, was: MembershipStanding.OffRoster)                  extends MemberChange(ts)
+    case LeftClub(ts: Instant)                                                     extends MemberChange(ts)
+    case AccountClosed(ts: Instant, newStatus: PlayerStatusCategory)               extends MemberChange(ts)
+    case Unresolvable(ts: Instant, oldUsername: Username)                          extends MemberChange(ts)
+    case UsernameChange(ts: Instant, oldUsername: Username, newUsername: Username) extends MemberChange(ts)
     case StatusChange(ts: Instant, oldStatus: PlayerStatusCategory, newStatus: PlayerStatusCategory)
         extends MemberChange(ts)
 

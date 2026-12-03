@@ -137,7 +137,7 @@ object TestMemberRows extends ZIOSpecDefault {
       val bobsRow = ClubMember.joined(clubId = clubId, playerId = pid1, since = day(14))
       val kept = Chunk[MemberChange](
         AccountClosed(day(14), Closed),
-        UsernameChange(day(14), Username("rita-old")),
+        UsernameChange(day(14), Username("rita-old"), Username("rita")),
         StatusChange(day(14), Active, Closed)
       )
       val ritas = MemberChangeSummary(pid0, Username("rita"), kept :+ JoinedClub(day(14)))
@@ -169,7 +169,10 @@ object TestMemberRows extends ZIOSpecDefault {
     },
     test("a refused player's verdict carries the events it took out of the report, not the rename or status it kept") {
       val kept =
-        Chunk[MemberChange](UsernameChange(day(14), Username("rita-old")), StatusChange(day(14), Active, Closed))
+        Chunk[MemberChange](
+          UsernameChange(day(14), Username("rita-old"), Username("rita")),
+          StatusChange(day(14), Active, Closed)
+        )
       val ritas = MemberChangeSummary(pid0, Username("rita"), kept :+ JoinedClub(day(14)))
       val b     = listed(changes = Chunk(ritas), newMemberships = Chunk(openFrom(14)), closedMemberships = Chunk.empty)
       val checked = MembershipVerdictCheck(holding(openFrom(10)), b, nothingDisappeared, noSettlement)

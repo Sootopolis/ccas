@@ -480,7 +480,9 @@ private[membership] object MembershipClassify {
       val updated = player.copy(username = username, status = statusCategory, title = title, since = now)
       val changes = Chunk.newBuilder[MemberChange]
       changes ++= statusChange(player, statusCategory, now)
-      if (player.username != username) { changes += UsernameChange(now, player.username) }
+      if (player.username != username) {
+        changes += UsernameChange(now, oldUsername = player.username, newUsername = username)
+      }
       PlayerChangeResult(Some(updated), Some(archive), changes.result())
     } else { PlayerChangeResult(None, None, Chunk.empty) }
 
@@ -543,7 +545,7 @@ private[membership] object MembershipClassify {
       title = resolvedProfile.title,
       since = now
     )
-    val baseChanges = Chunk(UsernameChange(now, oldUsername))
+    val baseChanges = Chunk(UsernameChange(now, oldUsername = oldUsername, newUsername = resolvedUsername))
 
     if (statusCategory == PlayerStatusCategory.Active) {
       val hasLeft    = !apiMap.contains(resolvedUsername)
