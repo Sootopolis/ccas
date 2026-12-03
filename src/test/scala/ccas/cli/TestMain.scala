@@ -22,7 +22,10 @@ object TestMain extends ZIOSpecDefault {
     wroteConfig: Boolean
   )
 
-  private def run(line: String): Task[Ran] =
+  private def run(line: String): Task[Ran] = runWords(line.split(' ').toList)
+
+  /** For a line with a blank word, which `run`'s split can't give. */
+  private def runWords(words: List[String]): Task[Ran] =
     for {
       askedRef <- Ref.make(Chunk.empty[String])
       // An empty list answers the jobs list and the managed clubs that refresh the completion cache alike.
@@ -31,7 +34,7 @@ object TestMain extends ZIOSpecDefault {
       })
       wiring <- TempWiring(routes)
       config = CliConfig.empty.copy(apiUrl = Some(DefaultServer), currentClubOption = Some("1:team-alpha"))
-      code  <- Main.runLine(wiring, config)(line.split(' ').toList).provide(ZLayer.succeed(ZIOAppArgs(Chunk.empty)))
+      code  <- Main.runLine(wiring, config)(words).provide(ZLayer.succeed(ZIOAppArgs(Chunk.empty)))
       out   <- TestConsole.output
       err   <- TestConsole.outputErr
       asked <- askedRef.get
@@ -70,6 +73,28 @@ object TestMain extends ZIOSpecDefault {
     },
     test("a value zio-cli refuses exits 2 and sends nothing") {
       run("jobs --limit abc").map(ran => assertTrue(ran.code == ExitCode(2), ran.asked.isEmpty))
+    },
+    // Each is what a shell makes of `"$X"` with X unset, and a current club is set for it to fall back to (#568).
+    test("a blank club name, alone or in a list, exits 2 and sends nothing") {
+      def blank(option: String)  = s"error: $option names no club; pass a slug, or leave $option out\n"
+      def inList(option: String) = s"error: $option has a blank name in its list; check the commas\n"
+      val refusals = List(
+        List("blacklist", "add", "--club", "", "alice")                 -> blank("--club"),
+        List("blacklist", "add", "--club=", "alice")                    -> blank("--club"),
+        List("membership", "--detach", "--club", "")                    -> blank("--club"),
+        List("membership", "--detach", "--all", "--club", "")           -> blank("--club"),
+        List("history", "--detach", "--club", "team-alpha,")            -> inList("--club"),
+        List("recruit", "--club", "team-alpha", "--source-clubs", "")   -> blank("--source-clubs"),
+        List("recruit", "--club", "team-alpha", "--source-clubs", "x,") -> inList("--source-clubs")
+      )
+      for {
+        rans <- ZIO.foreach(refusals)((words, _) => runWords(words))
+        // The console keeps what every line printed, in order.
+        err <- TestConsole.outputErr
+      } yield assertTrue(
+        rans.forall(ran => ran.code == ExitCode(2) && ran.asked.isEmpty),
+        err == refusals.map((_, message) => message).toVector
+      )
     }
   )
 }

@@ -31,6 +31,24 @@ object TestCliParser extends ZIOSpecDefault {
         )
       }
     },
+    // Kept for `ClubResolver` to refuse: dropped here, a blank --club would read as one left out (#568).
+    test("membership and history keep a blank name in --club, a trailing one included") {
+      def clubsOf(args: String*) = parsed(args*).map(_.collect {
+        case m: CliCommand.Membership => m.clubs
+        case h: CliCommand.History    => h.clubs
+      })
+      for {
+        blank    <- clubsOf("membership", "--club", "")
+        equals   <- clubsOf("history", "--club=")
+        trailing <- clubsOf("history", "--club", "team-alpha,")
+        between  <- clubsOf("membership", "--club", "team-alpha,,team-beta")
+      } yield assertTrue(
+        blank.contains(List("")),
+        equals.contains(List("")),
+        trailing.contains(List("team-alpha", "")),
+        between.contains(List("team-alpha", "", "team-beta"))
+      )
+    },
     test("membership --all parses with no explicit clubs") {
       parsed("membership", "--all").map { c =>
         assertTrue(c.contains(CliCommand.Membership(DefaultServer, Nil, None, true, None, false, false)))
@@ -211,6 +229,15 @@ object TestCliParser extends ZIOSpecDefault {
         })
       }
     },
+    test("recruit keeps a blank name in --source-clubs, a trailing one included") {
+      def sourcesOf(value: String) = parsed("recruit", "--source-clubs", value).map(_.collect {
+        case recruit: CliCommand.Recruit => recruit.sourceClubs
+      })
+      for {
+        blank    <- sourcesOf("")
+        trailing <- sourcesOf("x,")
+      } yield assertTrue(blank.contains(List("")), trailing.contains(List("x", "")))
+    },
     test("recruit with no --club parses to None") {
       parsed("recruit").map { c =>
         assertTrue(
@@ -350,6 +377,31 @@ object TestCliParser extends ZIOSpecDefault {
     },
     test("schedule remove parses the id") {
       parsed("schedule", "remove", "7").map(c => assertTrue(c.contains(CliCommand.ScheduleRemove(DefaultServer, 7L))))
+    },
+    // 2^64 + 1, which a bare `.toLong` wraps to 1 (#569).
+    test("schedule remove refuses an id that would wrap round to another") {
+      for {
+        largest  <- parsed("schedule", "remove", Long.MaxValue.toString)
+        wrapping <- parse("schedule", "remove", "18446744073709551617").flip
+      } yield assertTrue(
+        largest.contains(CliCommand.ScheduleRemove(DefaultServer, Long.MaxValue)),
+        wrapping.getMessage.contains("id must fit in a 64-bit integer (got 18446744073709551617)")
+      )
+    },
+    // 2^32 + 1 and 1 - 2^32, which a bare `.toInt` wraps to 1.
+    test("recruit --report refuses a run id that would wrap round to another") {
+      for {
+        largest  <- parsed("recruit", "--report", Int.MaxValue.toString)
+        wrapping <- parse("recruit", "--report", "4294967297").flip
+        negative <- parse("recruit", "--report", "--", "-4294967295").flip
+      } yield assertTrue(
+        largest.exists {
+          case recruit: CliCommand.Recruit => recruit.runId.contains(Int.MaxValue)
+          case _                           => false
+        },
+        wrapping.getMessage.contains("run-id must fit in a 32-bit integer (got 4294967297)"),
+        negative.getMessage.contains("run-id must fit in a 32-bit integer (got -4294967295)")
+      )
     },
     test("club add parses the slug positional") {
       parsed("club", "add", "team-alpha").map { c =>
