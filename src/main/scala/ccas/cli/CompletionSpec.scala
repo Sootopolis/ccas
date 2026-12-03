@@ -140,8 +140,8 @@ object CompletionSpec {
     ),
     Leaf(
       path = List("stats"),
-      flags = List(server, "--since", "--until", clubFlag, clubIdFlag, "--no-progress", "--detach"),
-      valueFlags = List(server, "--since", "--until", clubFlag, clubIdFlag),
+      flags = List(server, "--since", "--until", "--min-games", "--limit", "--csv", clubFlag, clubIdFlag),
+      valueFlags = List(server, "--since", "--until", "--min-games", "--limit", clubFlag, clubIdFlag),
       positional = NoArgs
     ),
     Leaf(List("jobs"), List(server, "--limit"), List(server, "--limit"), NoArgs),

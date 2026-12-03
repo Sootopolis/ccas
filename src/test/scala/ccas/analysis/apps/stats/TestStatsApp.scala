@@ -4,24 +4,25 @@ import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
 import zio.test.{assertTrue, Spec, TestAspect, TestClock, ZIOSpecDefault}
 
+import ccas.analysis.apps.stats.StatsApp.Period
 import ccas.analysis.tables.{Club, ClubMatch, ClubMatchBoard, ClubMatchGame, Player, Tables}
 import ccas.api.misc.enums.*
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
-import ccas.utils.errors.NotFoundException
 import ccas.utils.sql.FreshSchemaLayer
 
 object TestStatsApp extends ZIOSpecDefault {
 
-  override def spec: Spec[Any, Throwable] = suite("TestStatsApp")(
+  override def spec: Spec[Any, Any] = suite("TestStatsApp")(
     testMemberStatsReturnsResult,
     testMemberStatsEmptyClub,
-    testMemberStatsNotFound,
     testMemberStatsTeam2Perspective,
     testMemberStatsMatchesButNoBoards,
     testPlayerOfPeriodFilters,
-    testPlayerOfPeriodMatchCount,
-    testPlayerOfPeriodInvertedRange,
-    testPlayerOfPeriodDataLag
+    testPeriodParsesBothDates,
+    testPeriodAbsentIsAllTime,
+    testPeriodHalfGivenOrUnreadable,
+    testPeriodMustRunForwards,
+    testPeriodDataLag
   ).provideShared(
     FreshSchemaLayer(schema = "test_stats_app", onInit = Tables.ensureTables)
   ) @@ TestAspect.sequential @@ TestAspect.before(TestClock.setTime(Times.now))
@@ -44,7 +45,7 @@ object TestStatsApp extends ZIOSpecDefault {
   private val matchId3 = ClubMatchId(1003L)
   private val pid2     = PlayerId.wrap(2L)
 
-  private def testMemberStatsReturnsResult = test("memberStats returns StatsResult with correct counts") {
+  private def testMemberStatsReturnsResult = test("all-time contributions count each player's boards and results") {
     for {
       _ <- Club.upsert(Club(clubId, Times.t0, clubSlug, "Test Club", None, None, None))
       _ <- Club.upsert(Club(oppId, Times.t0, ClubSlug("opp"), "Opponent", None, None, None))
@@ -76,36 +77,25 @@ object TestStatsApp extends ZIOSpecDefault {
           ClubMatchGame(matchId1, 1, true, None, None, None, Some(BoardGameWinner.Team1), None, None, None)
         )
       )
-      result <- StatsApp.memberStats(clubId)
+      result <- StatsApp.contributions(clubId, None)
     } yield assertTrue(
-      result.contributions.size == 1,
-      result.contributions.head.displayName == "alice",
-      result.contributions.head.raw.wins == 1,
-      result.boardCount == 1,
-      result.matchCount == 1L
+      result.size == 1,
+      result.head.displayName == "alice",
+      result.head.raw.wins == 1,
+      result.head.raw.boards == 1
     )
   }
 
-  private def testMemberStatsEmptyClub = test("memberStats returns empty result for club with no matches") {
+  private def testMemberStatsEmptyClub = test("a club with no matches has no contributions") {
     val emptySlug = ClubSlug("empty-club")
     for {
       _      <- Club.upsert(Club(ClubId(300), Times.t0, emptySlug, "Empty Club", None, None, None))
-      result <- StatsApp.memberStats(ClubId(300))
-    } yield assertTrue(
-      result.contributions.isEmpty,
-      result.boardCount == 0,
-      result.matchCount == 0L
-    )
-  }
-
-  private def testMemberStatsNotFound = test("resolveClub fails with NotFoundException for an unknown slug") {
-    for {
-      exit <- StatsApp.resolveClub(ClubSlug("nonexistent")).exit
-    } yield assertTrue(exit.causeOption.flatMap(_.failureOption).exists(_.isInstanceOf[NotFoundException]))
+      result <- StatsApp.contributions(ClubId(300), None)
+    } yield assertTrue(result.isEmpty)
   }
 
   private def testMemberStatsTeam2Perspective =
-    test("memberStats includes boards when club is team2 with winner flipping") {
+    test("a board the club played as team2 counts from the club's side") {
       val team2Slug = ClubSlug("team2-club")
       val team2Id   = ClubId(400)
       for {
@@ -141,17 +131,17 @@ object TestStatsApp extends ZIOSpecDefault {
             ClubMatchGame(matchId3, 1, true, None, None, None, Some(BoardGameWinner.Team2), None, None, None)
           )
         )
-        result <- StatsApp.memberStats(team2Id)
+        result <- StatsApp.contributions(team2Id, None)
       } yield assertTrue(
-        result.contributions.size == 1,
-        result.contributions.head.displayName == "dave",
-        result.contributions.head.raw.wins == 1,
-        result.contributions.head.raw.losses == 0
+        result.size == 1,
+        result.head.displayName == "dave",
+        result.head.raw.wins == 1,
+        result.head.raw.losses == 0
       )
     }
 
   private def testMemberStatsMatchesButNoBoards =
-    test("memberStats returns empty contributions when matches exist but no boards") {
+    test("a club whose matches have no boards has no contributions") {
       val noBoardSlug = ClubSlug("noboard-club")
       val noBoardId   = ClubId(500)
       for {
@@ -173,15 +163,11 @@ object TestStatsApp extends ZIOSpecDefault {
             processedBodyHash = None
           )
         )
-        result <- StatsApp.memberStats(noBoardId)
-      } yield assertTrue(
-        result.contributions.isEmpty,
-        result.boardCount == 0,
-        result.matchCount == 1L
-      )
+        result <- StatsApp.contributions(noBoardId, None)
+      } yield assertTrue(result.isEmpty)
     }
 
-  private def testPlayerOfPeriodFilters = test("playerOfPeriod respects time boundaries") {
+  private def testPlayerOfPeriodFilters = test("contributions over a period leave out matches that ended outside it") {
     for {
       // matchId1 ends at t1 (within [t0, t2)), matchId2 ends at t3 (outside)
       _ <- ClubMatch.upsert(
@@ -209,36 +195,57 @@ object TestStatsApp extends ZIOSpecDefault {
           ClubMatchGame(matchId2, 1, true, None, None, None, Some(BoardGameWinner.Team1), None, None, None)
         )
       )
-      result <- StatsApp.playerOfPeriod(clubId, Times.t0, Times.t2)
+      result <- StatsApp.contributions(clubId, Some(Period(Times.t0, Times.t2)))
     } yield assertTrue(
-      result.contributions.size == 1,
-      result.boardCount == 1, // only matchId1 is in range
-      result.contributions.head.raw.wins == 1
+      result.size == 1,
+      result.head.raw.boards == 1, // only matchId1 is in range
+      result.head.raw.wins == 1
     )
   }
 
-  private def testPlayerOfPeriodMatchCount = test("playerOfPeriod returns real matchCount") {
-    for {
-      result <- StatsApp.playerOfPeriod(clubId, Times.t0, Times.t2)
-    } yield assertTrue(result.matchCount == 2L) // matchId1 + matchId3 (from team2 test) both end in [t0, t2)
+  private def testPeriodParsesBothDates = test("period reads a date or an instant for each end") {
+    StatsApp.period(Some("2025-06-01"), Some("2025-07-01T00:00:00Z")).map { periodOption =>
+      assertTrue(periodOption.contains(Period(Times.t0, Times.t1)))
+    }
   }
 
-  private def testPlayerOfPeriodInvertedRange = test("playerOfPeriod fails for inverted date range") {
-    for {
-      exit <- StatsApp.playerOfPeriod(clubId, Times.t2, Times.t0).exit
-    } yield assertTrue(exit.isFailure)
+  private def testPeriodAbsentIsAllTime = test("period with neither since nor until is all-time") {
+    StatsApp.period(None, None).map(periodOption => assertTrue(periodOption.isEmpty))
   }
 
-  private def testPlayerOfPeriodDataLag =
-    test("playerOfPeriod refuses an until less than 12 hours before the app clock's now") {
+  private def testPeriodHalfGivenOrUnreadable =
+    test("period refuses one of since and until without the other, and a date it can't read") {
       for {
-        _       <- TestClock.setTime(Times.t2.plus(Duration.ofHours(11)))
-        tooSoon <- StatsApp.playerOfPeriod(clubId, Times.t0, Times.t2).either
-        _       <- TestClock.setTime(Times.t2.plus(Duration.ofHours(13)))
-        lagged  <- StatsApp.playerOfPeriod(clubId, Times.t0, Times.t2).either
+        onlySince <- StatsApp.period(Some("2025-06-01"), None).flip
+        onlyUntil <- StatsApp.period(None, Some("2025-06-01")).flip
+        badDate   <- StatsApp.period(Some("not-a-date"), Some("2025-06-01")).flip
       } yield assertTrue(
-        tooSoon.left.exists(_.getMessage.startsWith("'until' must be at least 12 hours before now")),
-        lagged.isRight
+        onlySince.getMessage == "Both 'since' and 'until' are required for period stats",
+        onlyUntil.getMessage == onlySince.getMessage,
+        badDate.getMessage.startsWith("Invalid 'since'")
       )
     }
+
+  private def testPeriodMustRunForwards = test("period refuses a since that is not before its until") {
+    for {
+      empty    <- StatsApp.period(Some("2025-06-01"), Some("2025-06-01")).flip
+      reversed <- StatsApp.period(Some("2025-07-01"), Some("2025-06-01")).flip
+    } yield assertTrue(
+      empty.getMessage.startsWith("'since' must be before 'until'"),
+      reversed.getMessage.startsWith("'since' must be before 'until'")
+    )
+  }
+
+  private def testPeriodDataLag = test("period refuses an until less than 12 hours before the app clock's now") {
+    val asked = StatsApp.period(Some(Times.t0.toString), Some(Times.t2.toString))
+    for {
+      _       <- TestClock.setTime(Times.t2.plus(Duration.ofHours(12)).minusSeconds(1))
+      tooSoon <- asked.either
+      _       <- TestClock.setTime(Times.t2.plus(Duration.ofHours(12)))
+      lagged  <- asked.either
+    } yield assertTrue(
+      tooSoon.left.exists(_.getMessage.startsWith("'until' must be at least 12 hours before now")),
+      lagged.isRight
+    )
+  }
 }

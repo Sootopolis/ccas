@@ -1,8 +1,6 @@
 package ccas.server.jobs
 
-import java.time.Instant
-
-import zio.{IO, ZIO}
+import zio.IO
 import zio.json.{jsonNoExtraFields, DeriveJsonCodec, JsonCodec}
 
 import ccas.analysis.apps.clubdata.ClubDataApp
@@ -10,10 +8,8 @@ import ccas.analysis.apps.history.HistoryApp
 import ccas.analysis.apps.membership.MembershipApp
 import ccas.analysis.apps.recruitment.RecruitmentApp
 import ccas.analysis.apps.ref.RefApp
-import ccas.analysis.apps.stats.StatsApp
 import ccas.analysis.tables.{RecruitmentAlias, RunTrigger}
 import ccas.api.misc.subtypes.ClubSlug
-import ccas.utils.TimeParser
 import ccas.utils.errors.BadRequestException
 import ccas.utils.errors.BadRequestException.requireAtLeast
 
@@ -120,42 +116,6 @@ object JobOptions {
   object HistoryOptions {
     given JsonCodec[HistoryOptions] = DeriveJsonCodec.gen
     val Default: HistoryOptions     = HistoryOptions(None, None, None, None)
-  }
-
-  @jsonNoExtraFields
-  final case class StatsOptions(since: Option[String], until: Option[String], minGames: Option[Int]) {
-
-    /** `None` is all-time member stats, `Some` a player-of-period; one of `since` and `until` without the other, or a
-      * period `StatsApp.checkPeriod` refuses at the current time, is refused.
-      */
-    def period: IO[BadRequestException, Option[(Instant, Instant)]] =
-      (since, until) match {
-        case (Some(sinceString), Some(untilString)) =>
-          for {
-            start <- TimeParser.parseInstantZIO(sinceString).mapError(e => BadRequestException(s"Invalid 'since': $e"))
-            end   <- TimeParser.parseInstantZIO(untilString).mapError(e => BadRequestException(s"Invalid 'until': $e"))
-            _     <- StatsApp.checkPeriod(start, end)
-          } yield Some((start, end))
-        case (None, None) => ZIO.none
-        case _            => ZIO.fail(BadRequestException("Both 'since' and 'until' are required for period stats"))
-      }
-
-    /** Checks the period and `minGames` now, so a bad one is refused before a job is submitted. A negative `minGames`
-      * would list exactly what 0 does: everyone with a board in the period, those with no counted game included (#555).
-      */
-    def effect: IO[BadRequestException, ClubJobEffect] =
-      for {
-        _            <- requireAtLeast("minGames", 0, minGames)
-        periodOption <- period
-      } yield (club, _) =>
-        periodOption match {
-          case Some((start, end)) => StatsApp.playerOfPeriodAndReport(club.clubId, start, end, minGames.getOrElse(1))
-          case None               => StatsApp.memberStatsAndReport(club.clubId)
-        }
-  }
-  object StatsOptions {
-    given JsonCodec[StatsOptions] = DeriveJsonCodec.gen
-    val Default: StatsOptions     = StatsOptions(None, None, None)
   }
 
   @jsonNoExtraFields

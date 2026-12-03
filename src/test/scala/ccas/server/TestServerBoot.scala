@@ -726,7 +726,7 @@ object TestServerBoot extends ZIOSpecDefault {
   // The schedule replaces the seeded ones: the test config seeds every default one disabled, and so never due.
   private val seedBootTargets: RIO[PostgresClient & BodyStore, BootTargets] = {
     val job =
-      JobRun(orphanJobId, JobKind.Stats, None, RunTrigger.Cli, JobRunStatus.Running, None, longAgo, None, None)
+      JobRun(orphanJobId, JobKind.ClubData, None, RunTrigger.Cli, JobRunStatus.Running, None, longAgo, None, None)
     val dueSchedule = JobSchedule.interval(
       id = 0L,
       kind = JobKind.MatchRef,

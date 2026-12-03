@@ -5,7 +5,7 @@ description: Run this working tree's `ccas` against a local server on a throwawa
 
 # Run the working tree's `ccas` locally
 
-Every step here stays on this machine's Postgres and the `wip` server port. Nothing reaches production, as long as each client command passes `--server`. From a shell that carries `wip`'s environment, a client command without `--server` goes to `127.0.0.1:8080`, which is production's server.
+Every step here stays on this machine's Postgres and the `wip` server port. Nothing reaches production, as long as each client command runs through step 5's wrapper. From a shell that carries `wip`'s environment, a client command that names no server goes to `127.0.0.1:8080`, which is production's server.
 
 ## 1. Build this tree
 
@@ -41,7 +41,7 @@ Recruit runs that get past their questions call Chess.com, so keep to the questi
 
 ## 5. A CLI of its own
 
-Commands rewrite the club completion cache, and some read `current_club`. Run the client with `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` pointed at directories in the scratchpad, through a wrapper script there that `exec`s `target/universal/stage/bin/ccas`. The developer's own config, current club and cache then stay as they were. Pass `--server http://127.0.0.1:8081`. To test a command run against the default server, write `api_url = "http://127.0.0.1:8081"` to `$XDG_CONFIG_HOME/ccas/config.conf` and leave `--server` out. Keep the server itself on the real directories, since it reads `ccas.env` from them.
+Commands rewrite the club completion cache, and some read `current_club`. Run the client with `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` pointed at directories in the scratchpad, through a wrapper script there that `exec`s `target/universal/stage/bin/ccas`. The developer's own config, current club and cache then stay as they were. Before the first command, write `api_url = "http://127.0.0.1:8081"` to `$XDG_CONFIG_HOME/ccas/config.conf`, and never run a client command without the wrapper: an option `ccas` doesn't know can make it drop everything after it, `--server` included, and the command then goes to the default server. Pass `--server http://127.0.0.1:8081` too, except to test a command run against the default server. Keep the server itself on the real directories, since it reads `ccas.env` from them.
 
 ## 6. Interactive commands
 

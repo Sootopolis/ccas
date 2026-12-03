@@ -8,17 +8,11 @@ import zio.json.{jsonField, jsonNoExtraFields, DeriveJsonCodec, EncoderOps, Json
 import zio.stream.ZStream
 
 import ccas.analysis.apps.{ClubQuery, ClubResolution}
-import ccas.analysis.tables.{ManagedClub, PlayerName, RecruitmentCandidate, RecruitmentRun, RunTrigger}
+import ccas.analysis.tables.{PlayerName, RecruitmentCandidate, RecruitmentRun, RunTrigger}
 import ccas.analysis.tables.subtypes.{JobRunId, RecruitmentRunId}
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
+import ccas.api.misc.subtypes.{ClubId, Username}
 import ccas.server.jobs.*
-import ccas.server.jobs.JobOptions.{
-  HistoryOptions,
-  MatchRefOptions,
-  MembershipOptions,
-  RecruitmentOptions,
-  StatsOptions
-}
+import ccas.server.jobs.JobOptions.{HistoryOptions, MatchRefOptions, MembershipOptions, RecruitmentOptions}
 import ccas.server.routes.RouteHelpers.*
 import ccas.utils.client.ChessComClient
 import ccas.utils.errors.{ConflictException, ErrorResponse, NotFoundException}
@@ -63,12 +57,6 @@ object JobRoutes {
     given JsonCodec[HistoryRequest] = DeriveJsonCodec.gen
   }
 
-  @jsonNoExtraFields
-  private[ccas] case class StatsRequest(club: ClubQuery, options: StatsOptions)
-  object StatsRequest {
-    given JsonCodec[StatsRequest] = DeriveJsonCodec.gen
-  }
-
   // --- Response types ---
 
   /** Result of submitting the club-less matchref job. */
@@ -77,7 +65,7 @@ object JobRoutes {
     given JsonCodec[JobResult] = DeriveJsonCodec.gen
   }
 
-  /** Result of submitting a club-scoped job (recruitment, membership, history, stats). `club` labels the result for a
+  /** Result of submitting a club-scoped job (recruitment, membership, history). `club` labels the result for a
     * human — the club's name once resolution found one, else the query as it arrived. `resolution` is how the club was
     * found: the one the job runs against, which the CLI reads to freshen a stale `current_club`, or why it did not run.
     * `error` carries only failures past resolution, such as a job already running.
@@ -157,8 +145,6 @@ object JobRoutes {
       handler(submitMatchRef),
     Method.POST / "api" / "jobs" / "history" ->
       handler((req: Request) => submitHistory(req)),
-    Method.POST / "api" / "jobs" / "stats" ->
-      handler((req: Request) => submitStats(req)),
     Method.GET / "api" / "jobs" ->
       handler(listJobs),
     Method.GET / "api" / "jobs" / string("jobId") ->
@@ -221,14 +207,6 @@ object JobRoutes {
       effect  <- body.options.effect(RunTrigger.Api)
       results <- submitClubJobs(runner, JobKind.History, body.clubs, Some(body.toJson))(effect)
     } yield jsonResponse(Status.Ok, results)
-
-  private def submitStats(req: Request): RIO[JobRunner & ChessComClient & PostgresClient, Response] =
-    for {
-      body   <- parseJsonBody[StatsRequest](req)
-      runner <- ZIO.service[JobRunner]
-      effect <- body.options.effect
-      result <- submitClubJob(runner, JobKind.Stats, body.club, Some(body.toJson))(effect)
-    } yield jsonResponse(Status.Ok, result)
 
   // --- Job inspection ---
 
@@ -424,13 +402,9 @@ object JobRoutes {
       resolution.runnable match {
         case Left(_) => ZIO.succeed(unsubmitted)
         case Right(club) =>
-          ManagedClub.selectByClubId(club.clubId).flatMap {
+          ClubRequest.unmanagedRefusal(club).flatMap {
+            case Some(refusal) => ZIO.succeed(unsubmitted.copy(error = Some(refusal)))
             case None =>
-              val slug = ClubSlug.unwrap(club.slug)
-              ZIO.succeed(
-                unsubmitted.copy(error = Some(s"Club $slug is not managed; add it with 'ccas club add $slug'"))
-              )
-            case Some(_) =>
               jobIdOrConflict(runner.submit(kind, Some(club.clubId), params, RunTrigger.Api, effect(club, _)))
                 .map(submitted => unsubmitted.copy(jobIdOption = submitted.toOption, error = submitted.left.toOption))
           }

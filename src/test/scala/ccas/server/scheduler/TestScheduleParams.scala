@@ -22,7 +22,6 @@ object TestScheduleParams extends ZIOSpecDefault {
     testMalformedJsonFails,
     testUnknownKeyFails,
     testJobNeedsAClubExactlyForClubKinds,
-    testJobRefusesStatsHalfPeriod,
     testJobRefusesRecruitmentZeroTimeLimit,
     testJobRefusesClubDataNegativeMinAge
   )
@@ -49,12 +48,6 @@ object TestScheduleParams extends ZIOSpecDefault {
         assertTrue(clubless == Set(JobKind.MatchRef, JobKind.ClubData))
       }
     }
-
-  private def testJobRefusesStatsHalfPeriod = test("job fails for Stats params with a since but no until") {
-    ScheduleParams.job(JobKind.Stats, Some("""{"since":"2026-01-01T00:00:00Z"}""")).exit.map { exit =>
-      assertTrue(exit.isFailure)
-    }
-  }
 
   private def testAbsentParamsAreDefault = test("absent params decode to the kind's all-None Default") {
     ScheduleParams.decode(None, ClubDataOptions.Default).map { opts =>

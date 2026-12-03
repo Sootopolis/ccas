@@ -10,8 +10,7 @@ import ccas.server.jobs.JobOptions.{
   HistoryOptions,
   MatchRefOptions,
   MembershipOptions,
-  RecruitmentOptions,
-  StatsOptions
+  RecruitmentOptions
 }
 
 /** Reads a schedule's free-text `params` column as its kind's options (`JobOptions`), and builds the job they
@@ -42,11 +41,6 @@ object ScheduleParams {
         for {
           opts   <- decode(params, HistoryOptions.Default)
           effect <- opts.effect(RunTrigger.Scheduled)
-        } yield ScheduledJob.ForClub(effect)
-      case JobKind.Stats =>
-        for {
-          opts   <- decode(params, StatsOptions.Default)
-          effect <- opts.effect
         } yield ScheduledJob.ForClub(effect)
       case JobKind.ClubData =>
         for {

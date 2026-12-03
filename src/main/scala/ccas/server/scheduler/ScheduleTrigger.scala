@@ -23,7 +23,7 @@ object TriggerType extends EnumSql[TriggerType]
   *   - [[Skip]]: do not fire a boundary that elapsed more than two poll intervals ago; resume on
   *     the next on-time boundary. Right for idempotent maintenance (e.g. ClubData) where a late run is noise.
   *   - [[CatchUp]]: on recovery, fire the most recent missed boundary exactly once, then resume. Right when a
-  *     missed run still wants to happen on stale-but-acceptable data (e.g. a weekly Stats roll-up).
+  *     missed run still wants to happen on stale-but-acceptable data (e.g. a weekly Membership report).
   */
 @jsonHintNames(SnakeCase)
 enum MisfirePolicy derives JsonCodec {

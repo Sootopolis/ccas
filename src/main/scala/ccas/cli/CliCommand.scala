@@ -2,6 +2,7 @@ package ccas.cli
 
 import zio.cli.*
 
+import ccas.analysis.apps.stats.StatsReport
 import ccas.analysis.tables.RecruitmentAlias
 import ccas.cli.serve.HealthProbe
 import ccas.server.jobs.JobCaps
@@ -107,8 +108,9 @@ object CliCommand {
     clubIdOption: Option[Long],
     since: Option[String],
     until: Option[String],
-    noProgress: Boolean,
-    detach: Boolean
+    minGames: Option[Int],
+    limit: Option[Int],
+    csv: Boolean
   ) extends ServerCommand
   final case class Jobs(server: String, limit: Option[Int])                 extends ServerCommand
   final case class Logs(server: String, jobId: String, noProgress: Boolean) extends ServerCommand
@@ -468,11 +470,26 @@ object CliCommand {
       name = "stats",
       options = serverOpt(default) ++
         (Options.text("since").optional ?? "Start of the date window (ISO-8601 date or instant)") ++
-        (Options.text("until").optional ?? "End of the date window (requires --since)") ++
-        clubOpt ++ clubIdOpt ++ noProgressOpt ++ detachOpt
-    ).withHelp("Submit a club performance-stats job")
-      .map { case (server, since, until, club, clubIdOption, noProgress, detach) =>
-        Stats(server, club, clubIdOption, since, until, noProgress, detach)
+        (Options.text("until").optional ??
+          "End of the date window, itself excluded; at least 12 hours ago (requires --since)") ++
+        (intOptAtLeast("min-games", 0) ??
+          "Leave out players with fewer games (default 1 for a date window, else 0)") ++
+        (intOptAtLeast("limit", 1) ??
+          s"Show only the first N players (default ${StatsReport.DefaultLimit}; with --csv, all)") ++
+        (Options.boolean("csv") ?? "Print CSV instead of a table") ++
+        clubOpt ++ clubIdOpt
+    ).withHelp("Show each player's results for the club, all-time or over a date window, best first")
+      .map { case (server, since, until, minGames, limit, csv, club, clubIdOption) =>
+        Stats(
+          server = server,
+          club = club,
+          clubIdOption = clubIdOption,
+          since = since,
+          until = until,
+          minGames = minGames,
+          limit = limit,
+          csv = csv
+        )
       }
 
   private def jobs(default: String): Command[CliCommand] =
@@ -538,7 +555,7 @@ object CliCommand {
     Command(
       name = "add",
       options = serverOpt(default) ++
-        (Options.text("kind") ?? "Job kind: Recruitment, Membership, MatchRef, History, Stats, or ClubData") ++
+        (Options.text("kind") ?? "Job kind: Recruitment, Membership, MatchRef, History, or ClubData") ++
         (intOpt("interval-hours") ?? "Interval trigger: run the job every N hours") ++
         (Options.text("cron").optional ?? "Cron trigger: 5-field expression, e.g. '0 9 * * MON'") ++
         (Options.text("tz").optional ?? "Cron timezone (IANA, e.g. Europe/London; default UTC)") ++
