@@ -84,11 +84,20 @@ object ClubRequest {
   def label(query: ClubQuery, resolution: ClubResolution): String =
     resolution.runnable.fold(_ => query.describe, club => ClubSlug.unwrap(club.slug))
 
+  /** The command that manages the club `slug` names, for an operator to paste. After `--`, a name that starts with a dash
+    * isn't read as an option.
+    */
+  def addCommand(slug: String): String = {
+    val marker = if (slug.startsWith("-")) { "-- " }
+    else { "" }
+    s"ccas club add $marker$slug"
+  }
+
   /** Why a request is refused for a club this deployment doesn't manage (#177), or none when it does. */
   def unmanagedRefusal(club: NamedClub): RIO[PostgresClient, Option[String]] =
     ManagedClub.selectByClubId(club.clubId).map { managedOption =>
       val slug = ClubSlug.unwrap(club.slug)
-      Option.when(managedOption.isEmpty)(s"Club $slug is not managed; add it with 'ccas club add $slug'")
+      Option.when(managedOption.isEmpty)(s"Club $slug is not managed; add it with '${addCommand(slug)}'")
     }
 
   /** Resolves `query` and runs `action` against the club it names, if it names one. */

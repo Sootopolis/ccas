@@ -150,15 +150,15 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         wiring,
         api,
         None,
-        CliCommand.CriteriaShow(FakeCcasServer.Url, Some("team-alpha"), None, json, Nil)
+        CliCommand.CriteriaShow(FakeCcasServer.Url, Some("team-alpha"), None, json, None)
       )
     } yield code
 
-  private def set(f: Fake, names: List[String], fileOption: Option[String], interactive: Boolean): Task[Int] =
+  private def set(f: Fake, nameOption: Option[String], fileOption: Option[String], interactive: Boolean): Task[Int] =
     for {
       wiring <- TempWiring(f.routes)
       api    <- FakeCcasServer.api(f.routes)
-      command = CliCommand.CriteriaSet(FakeCcasServer.Url, Some("team-alpha"), None, fileOption, names)
+      command = CliCommand.CriteriaSet(FakeCcasServer.Url, Some("team-alpha"), None, fileOption, nameOption)
       code <- CriteriaCommand.set(wiring, api, None, command, interactive)
     } yield code
 
@@ -222,7 +222,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         f     <- fake(withDefault)
         _     <- show(f, json = true)
         out   <- output
-        code  <- withCriteriaFile(out)(file => set(f, Nil, Some(file), interactive = false))
+        code  <- withCriteriaFile(out)(file => set(f, None, Some(file), interactive = false))
         posts <- f.posts.get
         after <- output
       } yield assertTrue(
@@ -237,7 +237,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines("n")
         f     <- fake(withDefault)
-        code  <- withCriteriaFile(changed.toJson)(file => set(f, Nil, Some(file), interactive = true))
+        code  <- withCriteriaFile(changed.toJson)(file => set(f, None, Some(file), interactive = true))
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -252,7 +252,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       val changed = stored.copy(maxClubs = Some(25))
       for {
         f     <- fake(withDefault)
-        code  <- withCriteriaFile(changed.toJson)(file => set(f, Nil, Some(file), interactive = false))
+        code  <- withCriteriaFile(changed.toJson)(file => set(f, None, Some(file), interactive = false))
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -298,7 +298,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((answers(MaxClubs -> "25") :+ "y")*)
         f     <- fake(withDefault)
-        code  <- set(f, Nil, None, interactive = true)
+        code  <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -314,7 +314,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((answers() :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, List("weekend"), None, interactive = true)
+        _     <- set(f, Some("weekend"), None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -328,7 +328,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _   <- TestConsole.feedLines((answers(MaxClubs -> "25") :+ "y")*)
         f   <- fake(withDefault)
-        _   <- set(f, List("weekend"), None, interactive = true)
+        _   <- set(f, Some("weekend"), None, interactive = true)
         out <- output
       } yield assertTrue(
         out.contains(
@@ -344,7 +344,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
           (lines.take(NationalityExclude) ++ List("yep", "y") ++ lines.drop(NationalityExclude + 1) :+ "y")*
         )
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -357,7 +357,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((lines :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -369,7 +369,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((answersAskedAgain(MaxClubs, "-1", "25") :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -382,7 +382,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((lines :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -395,7 +395,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((lines :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -409,7 +409,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((lines :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -473,7 +473,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((typed :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
       } yield assertTrue(typed.size == SettingCount, posts.map(_.criteria) == List(CriteriaSpec.fromCriteria(expected)))
     },
@@ -482,7 +482,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _   <- TestConsole.feedLines(answers()*)
         f   <- fake(withDefault)
-        _   <- set(f, Nil, None, interactive = true)
+        _   <- set(f, None, None, interactive = true)
         out <- output
       } yield {
         val asked    = """(\w+) \[[^\]]*\] \(""".r.findAllMatchIn(out).map(_.group(1)).toList
@@ -495,7 +495,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _   <- TestConsole.feedLines(answers()*)
         f   <- fake(withDefault)
-        _   <- set(f, Nil, None, interactive = true)
+        _   <- set(f, None, None, interactive = true)
         out <- output
       } yield {
         val checking = """(\w+) \[[^\]]*\] \(Enter=keep, - =none\)""".r.findAllMatchIn(out).map(_.group(1)).toSet
@@ -508,7 +508,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _       <- TestConsole.feedLines((answers(ExcludeClubs -> "team-alpha, #7") :+ "y")*)
         f       <- fake(excluding)
-        _       <- set(f, Nil, None, interactive = true)
+        _       <- set(f, None, None, interactive = true)
         posts   <- f.posts.get
         out     <- output
         lookups <- f.lookups.get
@@ -524,7 +524,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((answersAskedAgain(ExcludeClubs, "shared", "old-name") :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
         err   <- errors
@@ -538,7 +538,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       )
     },
     test("a name that has passed to another club is noted as club commands note it, and the club cache cleared") {
-      val command = CliCommand.CriteriaSet(FakeCcasServer.Url, Some("team-alpha"), None, None, Nil)
+      val command = CliCommand.CriteriaSet(FakeCcasServer.Url, Some("team-alpha"), None, None, None)
       for {
         _      <- TestConsole.feedLines((answers(ExcludeClubs -> "moved-name") :+ "y")*)
         f      <- fake(withDefault)
@@ -563,7 +563,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _ <- TestConsole.feedLines((answersAskedAgain(ExcludeClubs, "flaky", "team-beta", MaxClubs -> "25") :+ "y")*)
         f <- fake(withDefault)
-        _ <- set(f, Nil, None, interactive = true)
+        _ <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -575,7 +575,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _   <- TestConsole.feedLines((answersAskedAgain(ExcludeClubs, "9999", "team-beta") :+ "y")*)
         f   <- fake(withDefault)
-        _   <- set(f, Nil, None, interactive = true)
+        _   <- set(f, None, None, interactive = true)
         out <- output
       } yield assertTrue(out.contains("  couldn't look 9999 up: "), !out.contains("type #9999"))
     },
@@ -583,7 +583,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((answersAskedAgain(ExcludeClubs, "2048", "#2048") :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -595,7 +595,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((answersAskedAgain(ExcludeClubs, "moved-name, nobody", "moved-name") :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
         err   <- errors
@@ -609,7 +609,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((answersAskedAgain(ExcludeClubs, "nobody", "team-beta") :+ "y")*)
         f     <- fake(withDefault)
-        _     <- set(f, Nil, None, interactive = true)
+        _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -621,7 +621,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines(answers()*)
         f     <- fake(withDefault)
-        code  <- set(f, Nil, None, interactive = true)
+        code  <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(code == 0, posts.isEmpty, out.contains("No changes; nothing saved."), !out.contains("Save?"))
@@ -630,7 +630,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines((answers(MaxClubs -> "25") :+ "n")*)
         f     <- fake(withDefault)
-        code  <- set(f, Nil, None, interactive = true)
+        code  <- set(f, None, None, interactive = true)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(code == 0, posts.isEmpty, out.contains("Not saved."))
@@ -639,7 +639,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _   <- TestConsole.feedLines((answers(MaxClubs -> "25") :+ "n")*)
         f   <- fake(withDefault)
-        _   <- set(f, Nil, None, interactive = true)
+        _   <- set(f, None, None, interactive = true)
         out <- output
       } yield assertTrue(
         out.contains(
@@ -652,7 +652,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _   <- TestConsole.feedLines((answers(MaxClubs -> "25") :+ "y")*)
         f   <- fake(withDefault)
-        _   <- set(f, Nil, None, interactive = true)
+        _   <- set(f, None, None, interactive = true)
         out <- output
       } yield assertTrue(
         out.contains("Saved.\nteam-alpha's criteria \"default\", version 2:"),
@@ -663,7 +663,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _   <- TestConsole.feedLines((answers(DaysSinceLastInvited -> "1000") :+ "n")*)
         f   <- fake(withDefault)
-        _   <- set(f, Nil, None, interactive = true)
+        _   <- set(f, None, None, interactive = true)
         out <- output
       } yield assertTrue(
         out.contains("Capped to the 180-day lookback: daysSinceLastInvited: 1000 → 180"),
@@ -674,7 +674,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _   <- TestConsole.feedLines((answers(MaxClubs -> "25") :+ "y")*)
         f   <- fakeWith(withDefault, interloper = true)
-        _   <- set(f, Nil, None, interactive = true)
+        _   <- set(f, None, None, interactive = true)
         out <- output
       } yield assertTrue(
         out.contains(
@@ -687,7 +687,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines("y")
         f     <- fake(withDefault)
-        exit  <- withCriteriaFile(refused.toJson)(file => set(f, Nil, Some(file), interactive = true).exit)
+        exit  <- withCriteriaFile(refused.toJson)(file => set(f, None, Some(file), interactive = true).exit)
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -700,7 +700,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       for {
         _     <- TestConsole.feedLines(answers().take(NationalityExclude)*)
         f     <- fake(withDefault)
-        exit  <- set(f, Nil, None, interactive = true).exit
+        exit  <- set(f, None, None, interactive = true).exit
         posts <- f.posts.get
         out   <- output
       } yield assertTrue(
@@ -712,7 +712,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
     test("a criteria name longer than the server keeps is refused before anything is asked") {
       for {
         f        <- fake(withDefault)
-        exit     <- set(f, List("x" * 65), None, interactive = true).exit
+        exit     <- set(f, Some("x" * 65), None, interactive = true).exit
         requests <- f.requests.get
       } yield assertTrue(
         failure(exit).exists(e => e.exitCode == 2 && e.message == "criteria name must be <= 64 chars (got 65)"),
@@ -722,7 +722,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
     test("set with no terminal and no --file is a usage error that sends nothing") {
       for {
         f        <- fake(withDefault)
-        exit     <- set(f, Nil, None, interactive = false).exit
+        exit     <- set(f, None, None, interactive = false).exit
         requests <- f.requests.get
       } yield assertTrue(
         exit.causeOption.flatMap(_.failureOption).exists {
@@ -732,21 +732,14 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         requests == 0
       )
     },
-    test("a second criteria name is a usage error naming the options to move before it") {
-      for {
-        flagAfter <- CriteriaCommand.criteriaName(List("default", "--club", "team-alpha")).exit
-        twoNames  <- CriteriaCommand.criteriaName(List("default", "weekend", "--json")).exit
-        namesOnly <- CriteriaCommand.criteriaName(List("default", "weekend")).exit
-      } yield {
-        def message(exit: zio.Exit[CliError, String]) =
-          exit.causeOption.flatMap(_.failureOption).filter(_.exitCode == 2).map(_.message)
+    test("the command to paste puts -- before a criteria name that starts with a dash") {
+      val command = CriteriaCommand.setCommand(None, ClubSlug("team-alpha"), "-weekend")
+      ParsedLine.command(CliCommand.DefaultServer, command.split(' ').toList.drop(1)).map { parsed =>
         assertTrue(
-          message(flagAfter).contains(
-            "expected at most one criteria name, got 3 (default, --club, team-alpha); " +
-              "options must come before the name: move '--club team-alpha' before 'default'"
-          ),
-          message(twoNames).exists(_.endsWith("move '--json' before 'default'")),
-          message(namesOnly).contains("expected at most one criteria name, got 2 (default, weekend)")
+          command == "ccas recruitment-criteria set --club team-alpha -- -weekend",
+          parsed.contains(
+            CliCommand.CriteriaSet(CliCommand.DefaultServer, Some("team-alpha"), None, None, Some("-weekend"))
+          )
         )
       }
     }

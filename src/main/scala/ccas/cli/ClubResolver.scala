@@ -83,17 +83,12 @@ object ClubResolver {
       case (None, None)       => ZIO.none
     }
 
-  // More than one slug is usually an option written after the slug, which zio-cli swallows as another positional, so
-  // the arity is checked here rather than trusted to the parser.
-  def operand(slugs: List[String], clubIdOption: Option[Long]): IO[CliError, ClubTarget] =
-    (slugs.map(_.trim).filter(_.nonEmpty), clubIdOption) match {
-      case (Nil, None)         => ZIO.fail(CliError(NoOperandError, 2))
-      case (Nil, Some(id))     => ZIO.succeed(ClubTarget.byId(ClubId(id)))
-      case (slug :: Nil, None) => ZIO.succeed(bySlug(slug))
-      case (_ :: Nil, Some(_)) => ZIO.fail(CliError(OperandIdError, 2))
-      case (several, _) =>
-        val listed = several.mkString(", ")
-        ZIO.fail(CliError(s"expected one club slug, got ${several.size} ($listed); options go before the slug", 2))
+  def operand(slugOption: Option[String], clubIdOption: Option[Long]): IO[CliError, ClubTarget] =
+    (blankToNone(slugOption), clubIdOption) match {
+      case (None, None)       => ZIO.fail(CliError(NoOperandError, 2))
+      case (None, Some(id))   => ZIO.succeed(ClubTarget.byId(ClubId(id)))
+      case (Some(slug), None) => ZIO.succeed(bySlug(slug))
+      case (Some(_), Some(_)) => ZIO.fail(CliError(OperandIdError, 2))
     }
 
   // Labels are the normalised name rather than the text as typed, so a `--club Team-Alpha` reads back the way every

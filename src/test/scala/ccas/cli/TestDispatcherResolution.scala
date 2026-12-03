@@ -42,14 +42,14 @@ object TestDispatcherResolution extends ZIOSpecDefault {
     * to stdout and stderr.
     */
   private def show(
-    slugs: List[String],
+    slugOption: Option[String],
     clubIdOption: Option[Long],
     asked: ClubQuery,
     resolution: ClubResolution
   ): UIO[(Either[Throwable, Int], Vector[String], Vector[String])] =
     for {
       api    <- FakeCcasServer.api(Routes(FakeCcasServer.resolving(asked, resolution, "New Name Club")))
-      result <- Dispatcher.showClub(api, slugs, clubIdOption).either
+      result <- Dispatcher.showClub(api, slugOption, clubIdOption).either
       out    <- TestConsole.output
       err    <- TestConsole.outputErr
     } yield (result, out, err)
@@ -65,7 +65,12 @@ object TestDispatcherResolution extends ZIOSpecDefault {
     Dispatcher.printManagedClubs(clubs, currentClubOption) *> TestConsole.output.zip(TestConsole.outputErr)
 
   private def showing(slug: String, resolution: ClubResolution) =
-    show(slugs = List(slug), clubIdOption = None, asked = ClubQuery.BySlug(ClubSlug(slug)), resolution = resolution)
+    show(
+      slugOption = Some(slug),
+      clubIdOption = None,
+      asked = ClubQuery.BySlug(ClubSlug(slug)),
+      resolution = resolution
+    )
 
   /** A fake submit, which is all the resend loop needs: it answers with each queued resolution in turn (repeating the
     * last) and records the target it was asked about, so a test can see whether a second send happened and for whom.
@@ -237,7 +242,7 @@ object TestDispatcherResolution extends ZIOSpecDefault {
       },
       test("--club-id asks by id") {
         show(
-          slugs = Nil,
+          slugOption = None,
           clubIdOption = Some(1L),
           asked = ClubQuery.ById(ClubId(1)),
           resolution = ClubResolution.Known(club)
@@ -302,6 +307,11 @@ object TestDispatcherResolution extends ZIOSpecDefault {
       test("tells an id pointer whose club is unmanaged to add it by id") {
         listing(List(listed(1, Some("new-name"))), Some("4123:old-name")).map { (_, err) =>
           assertTrue(err.exists(_.contains("add it with 'ccas club add --club-id 4123'")))
+        }
+      },
+      test("puts -- before an unmanaged club's name that starts with a dash") {
+        listing(List(listed(1, Some("new-name"))), Some("-team-")).map { (_, err) =>
+          assertTrue(err.exists(_.contains("add it with 'ccas club add -- -team-'")))
         }
       }
     ),

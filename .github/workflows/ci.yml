@@ -54,6 +54,9 @@ jobs:
         env:
           CCAS_CONTACT_EMAIL: ci@ccas.dev
 
+      - name: Check the packaged launchers
+        run: sbt stage && python3 scripts/check-launcher.py
+
       - name: Test report
         uses: dorny/test-reporter@v3
         if: always()

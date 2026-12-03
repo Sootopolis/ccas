@@ -292,9 +292,9 @@ object Dispatcher {
     // Both change the managed set, the cache's source, so they rewrite the cache here — the post-command refresh then
     // no-ops on the fresh file — and report a failed write (#181): setting up club context is when a broken cache dir
     // should be named, and the write, not a delete, is what fails on an unwritable dir.
-    case CliCommand.ClubsAdd(_, slugs, clubIdOption) =>
+    case CliCommand.ClubsAdd(_, slugOption, clubIdOption) =>
       for {
-        target <- ClubResolver.operand(slugs, clubIdOption)
+        target <- ClubResolver.operand(slugOption, clubIdOption)
         (club, added) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.postJson[MarkManagedRequest, ClubResult[Boolean]]("/api/managed-clubs", MarkManagedRequest(chosen.query))
         }
@@ -305,9 +305,9 @@ object Dispatcher {
         _ <- writeClubsCacheReporting(wiring, api)
       } yield 0
 
-    case CliCommand.ClubsRemove(_, slugs, clubIdOption) =>
+    case CliCommand.ClubsRemove(_, slugOption, clubIdOption) =>
       for {
-        target <- ClubResolver.operand(slugs, clubIdOption)
+        target <- ClubResolver.operand(slugOption, clubIdOption)
         // No pointer refresh: it only ever rewrites a `current_club` naming this club, which the removal then clears.
         result <- settleAndNote(target, noteOutcomes(wiring, currentClubOption, _)) { chosen =>
           api.deleteJson[ClubResult[Boolean]](s"/api/managed-clubs?${ClubRequest.queryString(chosen.query)}")
@@ -327,14 +327,14 @@ object Dispatcher {
         .getJson[List[ManagedClubResponse]]("/api/managed-clubs")
         .flatMap(clubs => printManagedClubs(clubs, currentClubOption).as(0))
 
-    case CliCommand.ClubsShow(_, slugs, clubIdOption) => showClub(api, slugs, clubIdOption)
+    case CliCommand.ClubsShow(_, slugOption, clubIdOption) => showClub(api, slugOption, clubIdOption)
   }
 
   // A look, not an act: an ambiguous name is listed rather than prompted for, and `current_club` is not rewritten. A
   // name that reaches no club fails with its reason, so `club show x && …` gates on it.
-  private[cli] def showClub(api: CcasApiClient, slugs: List[String], clubIdOption: Option[Long]): Task[Int] =
+  private[cli] def showClub(api: CcasApiClient, slugOption: Option[String], clubIdOption: Option[Long]): Task[Int] =
     for {
-      target    <- ClubResolver.operand(slugs, clubIdOption)
+      target    <- ClubResolver.operand(slugOption, clubIdOption)
       result    <- api.getJson[ClubResult[ClubInfo]](ClubRoutes.resolvePath(target.query))
       (_, info) <- ZIO.fromEither(result.toEither).mapError(CliError(_, 1))
       _         <- ZIO.foreachDiscard(shownClub(result.resolution, info.name))(line => Console.printLine(line).orDie)
@@ -409,10 +409,12 @@ object Dispatcher {
   // the club the way the pointer does, since the name an id pointer shows may since have passed to another club.
   private def warnUnmanagedCurrent(clubs: List[ManagedClubResponse], pointerOption: Option[CurrentClubRef]): UIO[Unit] =
     ZIO.foreachDiscard(pointerOption.filterNot(pointer => clubs.exists(c => pointer.pointsAt(c.ref)))) { pointer =>
-      val operand = pointer.clubIdOption.fold(pointer.slug)(clubId => s"--club-id ${ClubId.unwrap(clubId)}")
+      val add = pointer.clubIdOption.fold(ClubRequest.addCommand(pointer.slug)) { clubId =>
+        s"ccas club add --club-id ${ClubId.unwrap(clubId)}"
+      }
       Console
         .printLineError(
-          s"warning: current club '${pointer.slug}' is not in this list; add it with 'ccas club add $operand' " +
+          s"warning: current club '${pointer.slug}' is not in this list; add it with '$add' " +
             "or switch with 'ccas use-club <slug>'"
         )
         .orDie

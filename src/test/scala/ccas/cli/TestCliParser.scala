@@ -1,9 +1,9 @@
 package ccas.cli
 
-import zio.cli.{BuiltInOption, CommandDirective}
+import zio.cli.CommandDirective
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
-/** Tests for the `zio-cli` command tree via `Command.parse` — no server, no DB. Asserts argv parses to the expected
+/** Tests for the `zio-cli` command tree, parsed as the binary does — no server, no DB. Asserts argv parses to the expected
   * [[CliCommand]] (a `UserDefined` directive), errors fail validation, and `--help` routes to the correct command
   * (a `BuiltIn` `ShowHelp` directive). Parsing uses [[CliCommand.config]] so behaviour matches the real binary.
   */
@@ -11,31 +11,15 @@ object TestCliParser extends ZIOSpecDefault {
 
   private val DefaultServer = "http://127.0.0.1:8080"
 
-  // Command.parse expects the top command's own name as the first token (CliApp.run injects it at runtime). The real
-  // binary passes the config-resolved default into `command`; tests use DefaultServer unless exercising resolution.
-  private def parseWith(default: String)(args: String*) =
-    CliCommand.command(default).parse(("ccas" +: args).toList, CliCommand.config)
+  // The real binary passes the config-resolved default server; tests use DefaultServer unless exercising resolution.
+  private def parse(args: String*) = ParsedLine.directive(DefaultServer, args.toList)
 
-  private def parse(args: String*) = parseWith(DefaultServer)(args*)
-
-  private def parsed(args: String*) =
-    parse(args*).map {
-      case CommandDirective.UserDefined(_, cmd) => Some(cmd)
-      case _                                    => None
-    }
+  private def parsed(args: String*) = ParsedLine.command(DefaultServer, args.toList)
 
   private def serverOf(default: String)(args: String*) =
-    parseWith(default)(args*).map {
-      case CommandDirective.UserDefined(_, cmd: CliCommand.ServerCommand) => Some(cmd.server)
-      case _                                                              => None
-    }
+    ParsedLine.command(default, args.toList).map(_.collect { case cmd: CliCommand.ServerCommand => cmd.server })
 
-  // Rendered help text when `--help` resolves to a ShowHelp directive (None for any other directive). Plain (no ANSI).
-  private def helpText(args: String*) =
-    parse(args*).map {
-      case CommandDirective.BuiltIn(BuiltInOption.ShowHelp(_, doc)) => Some(doc.toPlaintext(200, color = false))
-      case _                                                        => None
-    }
+  private def helpText(args: String*) = ParsedLine.help(DefaultServer, args.toList)
 
   override def spec: Spec[Any, Any] = suite("TestCliParser")(
     test("membership parses comma-separated --club and defaults the server") {
@@ -53,26 +37,13 @@ object TestCliParser extends ZIOSpecDefault {
       }
     },
     test("use-club parses the slug (local, no server)") {
-      parsed("use-club", "team-alpha").map(c => assertTrue(c.contains(CliCommand.Use(List("team-alpha"), false))))
+      parsed("use-club", "team-alpha").map(c => assertTrue(c.contains(CliCommand.Use(Some("team-alpha"), false))))
     },
     test("bare use-club parses with no slug (the show-current form)") {
-      parsed("use-club").map(c => assertTrue(c.contains(CliCommand.Use(Nil, false))))
+      parsed("use-club").map(c => assertTrue(c.contains(CliCommand.Use(None, false))))
     },
     test("use-club --clear parses with no slug") {
-      parsed("use-club", "--clear").map(c => assertTrue(c.contains(CliCommand.Use(Nil, true))))
-    },
-    // Every positional must survive parsing so `UseClub` can reject the arity. `atMost(1)` silently dropped the extra,
-    // which (with zio-cli swallowing a trailing option as a positional) made `use-club <slug> --clear` a silent SET of
-    // the club the user asked to clear.
-    test("use-club keeps extra positionals so the arity can be rejected downstream") {
-      parsed("use-club", "team-a", "team-b").map { c =>
-        assertTrue(c.contains(CliCommand.Use(List("team-a", "team-b"), false)))
-      }
-    },
-    test("use-club with --clear AFTER the slug keeps the flag as a positional (zio-cli ordering bug)") {
-      parsed("use-club", "team-alpha", "--clear").map { c =>
-        assertTrue(c.contains(CliCommand.Use(List("team-alpha", "--clear"), false)))
-      }
+      parsed("use-club", "--clear").map(c => assertTrue(c.contains(CliCommand.Use(None, true))))
     },
     test("config set parses key and value (local, no server)") {
       parsed("config", "set", "DB_HOST", "localhost").map { c =>
@@ -135,15 +106,15 @@ object TestCliParser extends ZIOSpecDefault {
         unmanage <- parsed("club", "remove", "--club-id", "621")
         show     <- parsed("club", "show", "--club-id", "621")
       } yield assertTrue(
-        show.contains(CliCommand.ClubsShow(DefaultServer, Nil, Some(621L))),
+        show.contains(CliCommand.ClubsShow(DefaultServer, None, Some(621L))),
         list.contains(CliCommand.BlacklistList(DefaultServer, None, Some(621L))),
         remove.contains(CliCommand.BlacklistRemove(DefaultServer, None, Some(621L), "alice")),
         schedule.exists {
           case s: CliCommand.ScheduleAdd => s.clubIdOption.contains(621L) && s.club.isEmpty
           case _                         => false
         },
-        add.contains(CliCommand.ClubsAdd(DefaultServer, Nil, Some(621L))),
-        unmanage.contains(CliCommand.ClubsRemove(DefaultServer, Nil, Some(621L)))
+        add.contains(CliCommand.ClubsAdd(DefaultServer, None, Some(621L))),
+        unmanage.contains(CliCommand.ClubsRemove(DefaultServer, None, Some(621L)))
       )
     },
     test("--club-id rejects a value that is not a positive club id") {
@@ -314,17 +285,17 @@ object TestCliParser extends ZIOSpecDefault {
       for {
         bare    <- parsed("recruitment-criteria", "show")
         named   <- parsed("recruitment-criteria", "show", "--json", "weekend")
-        unnamed <- CriteriaCommand.criteriaName(Nil)
+        unnamed <- CriteriaCommand.criteriaName(None)
       } yield assertTrue(
-        bare.contains(CliCommand.CriteriaShow(DefaultServer, None, None, json = false, names = Nil)),
-        named.contains(CliCommand.CriteriaShow(DefaultServer, None, None, json = true, names = List("weekend"))),
+        bare.contains(CliCommand.CriteriaShow(DefaultServer, None, None, json = false, nameOption = None)),
+        named.contains(CliCommand.CriteriaShow(DefaultServer, None, None, json = true, nameOption = Some("weekend"))),
         unnamed == "default"
       )
     },
     test("recruitment-criteria set takes --file and a criteria name") {
       parsed("recruitment-criteria", "set", "--club", "team-alpha", "--file", "c.json", "weekend").map { c =>
         assertTrue(
-          c.contains(CliCommand.CriteriaSet(DefaultServer, Some("team-alpha"), None, Some("c.json"), List("weekend")))
+          c.contains(CliCommand.CriteriaSet(DefaultServer, Some("team-alpha"), None, Some("c.json"), Some("weekend")))
         )
       }
     },
@@ -382,12 +353,12 @@ object TestCliParser extends ZIOSpecDefault {
     },
     test("club add parses the slug positional") {
       parsed("club", "add", "team-alpha").map { c =>
-        assertTrue(c.contains(CliCommand.ClubsAdd(DefaultServer, List("team-alpha"), None)))
+        assertTrue(c.contains(CliCommand.ClubsAdd(DefaultServer, Some("team-alpha"), None)))
       }
     },
     test("club remove parses the slug positional") {
       parsed("club", "remove", "team-alpha").map { c =>
-        assertTrue(c.contains(CliCommand.ClubsRemove(DefaultServer, List("team-alpha"), None)))
+        assertTrue(c.contains(CliCommand.ClubsRemove(DefaultServer, Some("team-alpha"), None)))
       }
     },
     test("club list parses with no slug and defaults the server") {
@@ -395,13 +366,13 @@ object TestCliParser extends ZIOSpecDefault {
     },
     test("club show parses the slug positional") {
       parsed("club", "show", "team-alpha").map { c =>
-        assertTrue(c.contains(CliCommand.ClubsShow(DefaultServer, List("team-alpha"), None)))
+        assertTrue(c.contains(CliCommand.ClubsShow(DefaultServer, Some("team-alpha"), None)))
       }
     },
     // `club add`/`remove` manage the set, so the club is a required operand — but a slug or `--club-id` can supply
     // it, so a bare `club add` parses and `ClubResolver.operand` refuses it (not a current_club fallback).
     test("club add with no slug parses, leaving the missing operand to ClubResolver") {
-      parsed("club", "add").map(c => assertTrue(c.contains(CliCommand.ClubsAdd(DefaultServer, Nil, None))))
+      parsed("club", "add").map(c => assertTrue(c.contains(CliCommand.ClubsAdd(DefaultServer, None, None))))
     },
     test("completion parses the shell argument (no server)") {
       parsed("completion", "bash").map(c => assertTrue(c.contains(CliCommand.Completion("bash"))))

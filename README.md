@@ -103,7 +103,7 @@ ccas club show team-alpha  # which club a name reaches, without acting on it
 
 The current club and the managed set are separate things: `ccas club {add,remove,list}` edits the server-side set of clubs you run CCAS for (shared by every client of that server), while `ccas use-club` is a local per-machine pointer at which of them your commands target by default. Removing the club you're currently using clears the pointer, so the next bare command asks you to pick one instead of silently running against a club you no longer manage.
 
-**Flags go before positional arguments.** `ccas use-club --clear` works; `ccas use-club team-alpha --clear` does not — the underlying CLI library swallows an option written after a positional and treats it as another argument. `use-club` detects this and fails with the working order rather than acting on a misread command, but elsewhere in the tree a trailing flag is silently ignored, so keep options first: `ccas blacklist add --club team-alpha alice bob`.
+**Options go before arguments:** `ccas blacklist add --club team-alpha alice bob`. A line `ccas` can't read whole is refused, and nothing runs: an option the command doesn't have, one after an argument, one given twice or without its value, or an argument too many. Some clubs' and players' names start with a dash; put those last, after `--`, as in `ccas blacklist add --club team-alpha -- -alice-`. `--help` after other words shows the command's help and runs nothing.
 
 The server URL resolves in order: a global `--server <url>` flag, else `api_url` from the [config file](#cli-config-file), else the built-in default `http://127.0.0.1:8080`.
 
