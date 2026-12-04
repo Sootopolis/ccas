@@ -99,7 +99,7 @@ Each table is a case class that `derives DbCodec`, with a companion holding its 
 
 Custom `DbCodec` instances (`DbCodecs`) handle `URL` and `List` (PostgreSQL arrays); Magnum's own codec maps `Instant` to `TIMESTAMPTZ`.
 
-Server tables (`JobRun`, `JobSchedule`) reference clubs by `club_id` FK; route handlers resolve the club a request names to a `ClubId` before submitting. Analysis run tables (`MembershipRun`, `RecruitmentRun`, `HistoryRun`) carry an optional `job_run_id` linking back to the server-level job.
+Server tables reference clubs by `club_id` FK: `JobRun` any club, `JobSchedule` only a managed one, whose unmanaging deletes its schedules; route handlers resolve the club a request names to a `ClubId` before submitting. Analysis run tables (`MembershipRun`, `RecruitmentRun`, `HistoryRun`) carry an optional `job_run_id` linking back to the server-level job.
 
 `app_setting (key TEXT PK, value TEXT)` is a generic per-key store for DB-owned, app-wide policy — runtime-tunable without a redeploy and consistent across every process on one database, kept orthogonal to `client_config` (per-process `ChessComClient` tuning). Typed access goes through `AppSetting.Key[A]` and the companion registry (`AppSetting.CacheRetentionDays`, `AppSetting.all`), each key carrying its default and string codec, so the stringly-typed table is confined to one place. New keys reuse the shape with no schema churn. There is no CLI or route surface yet — change values with SQL.
 

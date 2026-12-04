@@ -11,7 +11,7 @@ import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.tables.ManagedClub
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.utils.client.ChessComClient
-import ccas.utils.errors.BadRequestException
+import ccas.utils.errors.{BadRequestException, ConflictException}
 import ccas.utils.sql.PostgresClient
 
 /** What a synchronous request that names a club did with it. `club` labels it for a human, as `ClubJobResult`'s does.
@@ -99,6 +99,10 @@ object ClubRequest {
       val slug = ClubSlug.unwrap(club.slug)
       Option.when(managedOption.isEmpty)(s"Club $slug is not managed; add it with '${addCommand(slug)}'")
     }
+
+  /** Fails the request for a club this deployment doesn't manage, with [[unmanagedRefusal]]'s reason. */
+  def requireManaged(club: NamedClub): RIO[PostgresClient, Unit] =
+    unmanagedRefusal(club).flatMap(ZIO.foreachDiscard(_)(refusal => ZIO.fail(ConflictException(refusal))))
 
   /** Resolves `query` and runs `action` against the club it names, if it names one. */
   def run[R, A](query: ClubQuery)(

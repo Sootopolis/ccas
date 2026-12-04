@@ -7,7 +7,7 @@ import ccas.analysis.apps.{ClubQuery, ClubRef, ManagedClubApp}
 import ccas.analysis.tables.ManagedClubView
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.routes.RouteHelpers.*
-import ccas.server.scheduler.{JobSchedule, JobScheduler}
+import ccas.server.scheduler.JobScheduler
 import ccas.utils.client.ChessComClient
 import ccas.utils.sql.PostgresClient
 
@@ -60,15 +60,11 @@ object ManagedClubRoutes {
       } yield jsonResponse(Status.Ok, result)
     },
     Method.DELETE / "api" / "managed-clubs" -> handler { (req: Request) =>
-      // Unmanage + stop the club's per-club schedules atomically (#106), so a failure leaves neither the managed_club
-      // marker nor the job_schedule rows half-removed. Resolution may ask Chess.com, so it runs before the transaction.
-      // Both need only the id, so a club that has lost its name can still be unmanaged (#385).
+      // The club's schedules go with its marker (`JobSchedule.createTable`), hence the recheck. Unmanaging needs only the
+      // id, so a club that has lost its name can still be unmanaged (#385).
       for {
-        query <- ClubRequest.query(req)
-        result <- ClubRequest.runOnReached(query) { clubId =>
-          PostgresClient.withTransaction(ManagedClubApp.unmark(clubId) <* JobSchedule.deleteByClub(clubId)) <*
-            JobScheduler.recheck
-        }
+        query  <- ClubRequest.query(req)
+        result <- ClubRequest.runOnReached(query)(clubId => ManagedClubApp.unmark(clubId) <* JobScheduler.recheck)
       } yield jsonResponse(Status.Ok, result)
     }
   ).handleErrorRequestCauseZIO(renderError)

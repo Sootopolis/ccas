@@ -18,7 +18,7 @@ Local does not mean network-free. `server status` / `down`, and `up --detach`'s 
 
 ### `current_club` and `managed_club` are orthogonal, not hierarchical
 
-`current_club` is a *per-device local pointer* in the CLI config. `managed_club` is a *shared DB row* naming the clubs this deployment runs CCAS for. `ClubResolver.single` never consults the managed set — only `--all` expands from it, via `ClubResolver.multi` — so a `current_club` naming an unmanaged club still resolves. The server is what refuses it: a job submit and `ccas stats` need a managed club (#177), while the other synchronous commands act on any club the server knows. Because unmanaging leaves the `club` row intact, `ccas club remove` clears `current_club` when it names the removed club, so the next bare command fails loudly on `ClubResolver.NoClubError` rather than silently running against a disowned club.
+`current_club` is a *per-device local pointer* in the CLI config. `managed_club` is a *shared DB row* naming the clubs this deployment runs CCAS for. `ClubResolver.single` never consults the managed set — only `--all` expands from it, via `ClubResolver.multi` — so a `current_club` naming an unmanaged club still resolves. The server is what refuses it: a job submit, a schedule and `ccas stats` need a managed club (#177, #565), while the other synchronous commands act on any club the server knows. Because unmanaging leaves the `club` row intact, `ccas club remove` clears `current_club` when it names the removed club, so the next bare command fails loudly on `ClubResolver.NoClubError` rather than silently running against a disowned club.
 
 ### `current_club` is id-authoritative; the slug is a display label
 

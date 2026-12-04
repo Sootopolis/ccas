@@ -20,7 +20,7 @@ import ccas.server.ServerTables
 import ccas.server.jobs.*
 import ccas.server.routes.HealthRoutes.ReadyResponse
 import ccas.server.routes.JobRoutes.{ClubJobResult, ConfirmResult, InvitedUsernames, JobResult}
-import ccas.server.scheduler.{JobSchedule, JobScheduler, ScheduleSeed}
+import ccas.server.scheduler.{JobSchedule, JobScheduler, MisfirePolicy, ScheduleSeed}
 import ccas.utils.client.{ChessComClient, HttpStatusException, TestChessComClientSupport}
 import ccas.utils.errors.{ConflictException, ErrorResponse}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDatabases, TestDbCleanup}
@@ -795,7 +795,7 @@ object TestRoutes extends ZIOSpecDefault {
     _ <- Club.upsert(Club(ClubId(201), t0, ClubSlug("other-club"), "Other Club", None, None, None))
   } yield ()
 
-  // Job submission refuses a club that is not managed, so the submit tests mark both clubs.
+  // Job submission and schedules refuse a club that is not managed, so their tests mark both clubs.
   private val ensureManagedClubs = for {
     _ <- ensureClubs
     _ <- ManagedClub.markManaged(ClubId(200), t0)
@@ -941,7 +941,7 @@ object TestRoutes extends ZIOSpecDefault {
     )
   }
 
-  private val deleteAllSchedules = TestDbCleanup.clearJobSchedules *> ensureClubs
+  private val deleteAllSchedules = TestDbCleanup.clearJobSchedules *> ensureManagedClubs
 
   private def suiteScheduleRoutes = suite("ScheduleRoutes")(
     testGetSchedulesReturnsEmptyList,
@@ -974,8 +974,14 @@ object TestRoutes extends ZIOSpecDefault {
     testPutScheduleDisablesUnrunnable,
     testPutScheduleRepairsUnrunnableParams,
     testPutScheduleRefusesUnrunnableParamsWhileDisabling,
+    testPutScheduleRefusesToEnableWithoutClub,
+    testPutScheduleRefusesToEnableClublessWithClub,
+    testPutScheduleRefusesToLeaveUnreadableTriggerEnabled,
+    testPutScheduleRepairsUnreadableCron,
+    testPutScheduleDisablesMisfitOrUnreadable,
     testPostSchedulesClubKindWithoutClubReturns400,
     testPostSchedulesClublessKindWithClubReturns400,
+    testPostSchedulesUnmanagedClubReturns409,
     testPostSchedulesDuplicateClublessReturns409,
     testPostSchedulesDuplicateForClubReturns409,
     testPostSchedulesDuplicateOfDisabledReturns409,
@@ -1049,6 +1055,24 @@ object TestRoutes extends ZIOSpecDefault {
   private def testPostSchedulesClublessKindWithClubReturns400 =
     test("POST /api/schedules refuses a clubless kind given a club, before resolving it, and stores nothing") {
       postRefusedBeforeResolving(s"""{"kind":"ClubData","club":$formerName,"intervalHours":24}""")
+    }
+
+  private def testPostSchedulesUnmanagedClubReturns409 =
+    test("POST /api/schedules refuses a club that is not managed, and stores nothing") {
+      for {
+        _ <- deleteAllSchedules
+        _ <- unmanageClubs
+        response <- ScheduleRoutes.routes.runZIO(
+          jsonRequest(Method.POST, "/api/schedules", s"""{"kind":"History","club":$testClub,"intervalHours":24}""")
+        )
+        answer <- response.body.asString
+        all    <- JobSchedule.selectAll
+      } yield assertTrue(
+        response.status == Status.Conflict,
+        answer.fromJson[ErrorResponse].map(_.error) ==
+          Right("Club test-club is not managed; add it with 'ccas club add test-club'"),
+        all.isEmpty
+      )
     }
 
   // Stores `existing`, posts `body`, and expects a 409 that leaves `existing` as the only schedule. `message` builds
@@ -1152,11 +1176,14 @@ object TestRoutes extends ZIOSpecDefault {
 
   private case class PutOutcome(status: Status, answer: String, row: JobSchedule)
 
-  // Seeds an unrunnable row, sends `body` to its PUT, and reads the row back as the PUT left it.
   private def putOnUnrunnable(enabled: Boolean, body: String) =
+    putOn(every24h(JobKind.ClubData, None, enabled).copy(params = Some(unrunnableParams)), body)
+
+  // Stores `existing`, sends `body` to its PUT, and reads the row back as the PUT left it.
+  private def putOn(existing: JobSchedule, body: String) =
     for {
       _        <- deleteAllSchedules
-      id       <- JobSchedule.insert(every24h(JobKind.ClubData, None, enabled).copy(params = Some(unrunnableParams)))
+      id       <- JobSchedule.insert(existing)
       response <- ScheduleRoutes.routes.runZIO(jsonRequest(Method.PUT, s"/api/schedules/$id", body))
       answer   <- response.body.asString
       row      <- JobSchedule.selectId(id).someOrFail(new Exception(s"schedule $id vanished"))
@@ -1203,6 +1230,86 @@ object TestRoutes extends ZIOSpecDefault {
     test("PUT /api/schedules/:id refuses unrunnable params even while disabling") {
       putOnUnrunnable(enabled = true, s"""{"params":${unrunnableParams.toJson},"enabled":false}""").map { outcome =>
         assertTrue(outcome.status == Status.BadRequest, outcome.row.enabled)
+      }
+    }
+
+  // Rows only SQL can write, or a build before #551 did.
+  private def membershipWithoutClub(enabled: Boolean) = every24h(JobKind.Membership, None, enabled)
+  private def clubDataWithClub(enabled: Boolean)      = every24h(JobKind.ClubData, Some(ClubId(200)), enabled)
+
+  private def weekly(cronExpr: String, timezone: String, enabled: Boolean): JobSchedule =
+    JobSchedule.cron(
+      id = 0L,
+      kind = JobKind.ClubData,
+      clubIdOption = None,
+      params = None,
+      cronExpr = cronExpr,
+      timezone = timezone,
+      misfire = MisfirePolicy.Skip,
+      enabled = enabled,
+      lastRunAt = Some(t0)
+    )
+  private def unreadableCron(enabled: Boolean) = weekly("0 99 9 ? * MON", "UTC", enabled)
+  private def unreadableZone(enabled: Boolean) = weekly("0 0 9 ? * MON", "Mars/Phobos", enabled)
+
+  private def testPutScheduleRefusesToEnableWithoutClub =
+    test("PUT /api/schedules/:id refuses to enable a club-scoped schedule that has no club") {
+      putOn(membershipWithoutClub(enabled = false), """{"enabled":true}""").map { outcome =>
+        assertTrue(
+          outcome.status == Status.BadRequest,
+          outcome.answer.fromJson[ErrorResponse].map(_.error) == Right(
+            "a Membership schedule needs a club; an update can't change a schedule's club, so remove schedule " +
+              s"${outcome.row.id} and add it again"
+          ),
+          !outcome.row.enabled
+        )
+      }
+    }
+
+  private def testPutScheduleRefusesToEnableClublessWithClub =
+    test("PUT /api/schedules/:id refuses to enable a clubless schedule that has a club") {
+      putOn(clubDataWithClub(enabled = false), """{"enabled":true}""").map { outcome =>
+        assertTrue(
+          outcome.status == Status.BadRequest,
+          outcome.answer.contains("a ClubData schedule takes no club"),
+          !outcome.row.enabled
+        )
+      }
+    }
+
+  private def testPutScheduleRefusesToLeaveUnreadableTriggerEnabled =
+    test("PUT /api/schedules/:id refuses to leave a schedule enabled on a cron or timezone the scheduler can't read") {
+      for {
+        cron <- putOn(unreadableCron(enabled = true), """{"misfire":"catch_up"}""")
+        zone <- putOn(unreadableZone(enabled = false), """{"enabled":true}""")
+      } yield assertTrue(
+        cron.status == Status.BadRequest,
+        cron.answer.fromJson[ErrorResponse].exists(
+          _.error.endsWith("new cron or timezone, or send \"enabled\": false")
+        ),
+        !cron.answer.contains("cron4s"),
+        cron.row.misfirePolicy.contains(MisfirePolicy.Skip),
+        zone.status == Status.BadRequest,
+        zone.answer.fromJson[ErrorResponse].exists(_.error.endsWith("send a new cron or timezone")),
+        zone.answer.contains("Mars/Phobos"),
+        !zone.row.enabled
+      )
+    }
+
+  private def testPutScheduleRepairsUnreadableCron =
+    test("PUT /api/schedules/:id repairs an unreadable stored cron by replacing it") {
+      putOn(unreadableCron(enabled = false), """{"cron":"0 9 * * MON","enabled":true}""").map { outcome =>
+        assertTrue(outcome.status == Status.Ok, outcome.row.enabled, outcome.row.cronExpr.contains("0 0 9 ? * MON"))
+      }
+    }
+
+  private def testPutScheduleDisablesMisfitOrUnreadable =
+    test("PUT /api/schedules/:id disables a schedule whose stored club or trigger can't run") {
+      val stored = List(membershipWithoutClub, clubDataWithClub, unreadableCron, unreadableZone).map(_(true))
+      // New params are checked even then, and nothing else is.
+      val bodies = List("""{"enabled":false}""", """{"enabled":false,"params":"{}"}""")
+      ZIO.foreach(stored)(row => ZIO.foreach(bodies)(putOn(row, _))).map { outcomes =>
+        assertTrue(outcomes.flatten.forall(outcome => outcome.status == Status.Ok && !outcome.row.enabled))
       }
     }
 
@@ -1338,6 +1445,7 @@ object TestRoutes extends ZIOSpecDefault {
       for {
         _        <- deleteAllSchedules
         _        <- ensureRenamedClub
+        _        <- ManagedClub.markManaged(renamedClubId, t0)
         response <- ScheduleRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/schedules", body))
         all      <- JobSchedule.selectAll
       } yield assertTrue(response.status == Status.Created, all.map(_.clubIdOption) == List(Some(renamedClubId)))
@@ -1630,7 +1738,6 @@ object TestRoutes extends ZIOSpecDefault {
     test("DELETE unmanages a club that holds no name, by its id, and clears its schedules") {
       (for {
         _ <- markNamelessManaged
-        _ <- TestDbCleanup.clearJobSchedules
         _ <- JobSchedule.seedPerClubIfAbsent(
           ClubId(202),
           ScheduleSeed(kind = JobKind.Membership, intervalHours = 24, enabled = true)
@@ -1645,7 +1752,7 @@ object TestRoutes extends ZIOSpecDefault {
           Right(ClubResult("#202", ClubResolution.Nameless(ClubId(202)), Some(true))),
         list.isEmpty,
         !all.exists(_.clubIdOption.contains(ClubId(202)))
-      )).ensuring(TestDbCleanup.clearJobSchedules.orDie *> dropNameless)
+      )).ensuring(dropNameless)
     }
 
   private def testMarkUnknownClub = test("POST for a club never ingested marks nothing") {
@@ -1694,9 +1801,7 @@ object TestRoutes extends ZIOSpecDefault {
   private def testUnmarkClearsSchedules =
     test("DELETE also clears the club's per-club job_schedule rows, leaving other clubs' rows (#106)") {
       for {
-        _ <- resetManaged
-        _ <- TestDbCleanup.clearJobSchedules
-        _ <- ManagedClubRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/managed-clubs", markTestClub))
+        _ <- deleteAllSchedules
         _ <- JobSchedule.seedPerClubIfAbsent(
           ClubId(200),
           ScheduleSeed(kind = JobKind.History, intervalHours = 24, enabled = true)
@@ -1705,7 +1810,6 @@ object TestRoutes extends ZIOSpecDefault {
           ClubId(200),
           ScheduleSeed(kind = JobKind.Membership, intervalHours = 24, enabled = true)
         )
-        // club 201 is never managed — proves deleteByClub keys on club_id, not managed status (peer isolation).
         _ <- JobSchedule.seedPerClubIfAbsent(
           ClubId(201),
           ScheduleSeed(kind = JobKind.History, intervalHours = 24, enabled = true)

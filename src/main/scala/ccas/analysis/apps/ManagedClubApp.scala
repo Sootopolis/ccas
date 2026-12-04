@@ -16,9 +16,8 @@ object ManagedClubApp {
   def mark(clubId: ClubId): RIO[PostgresClient, Boolean] =
     Clock.instant.flatMap(ManagedClub.markManaged(clubId, _)).map(_ > 0)
 
-  /** Clears a club's managed marker, answering whether it had one. Stays analysis-pure (touches only `managed_club`):
-    * the caller (`ManagedClubRoutes`, #106) also clears the club's per-club `job_schedule` rows in the same
-    * transaction, since `job_schedule` is a server-layer table and `analysis` never imports `server`.
+  /** Clears a club's managed marker, answering whether it had one. The database deletes the club's schedules with it
+    * (`job_schedule.club_id`), so a running scheduler needs a recheck.
     */
   def unmark(clubId: ClubId): RIO[PostgresClient, Boolean] =
     ManagedClub.delete(clubId).map(_ > 0)
