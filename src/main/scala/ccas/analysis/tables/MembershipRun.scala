@@ -12,27 +12,32 @@ import ccas.api.misc.subtypes.ClubId
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO}
 
+/** `namesReadAt` is when this run's save read its players' names, by the database's clock as `player_name` windows are,
+  * which `completedAt` is not. A later report names the renames since (ADR 0021).
+  */
 final case class MembershipRun(
   runId: MembershipRunId,
   clubId: ClubId,
   trigger: RunTrigger,
   startedAt: Instant,
   completedAt: Option[Instant],
-  @SqlName("job_run_id") jobRunIdOption: Option[JobRunId]
+  @SqlName("job_run_id") jobRunIdOption: Option[JobRunId],
+  namesReadAt: Option[Instant]
 ) derives DbCodec
 
 object MembershipRun {
-  private val selectCols = SqlLiteral("run_id, club_id, trigger, started_at, completed_at, job_run_id")
+  private val selectCols = SqlLiteral("run_id, club_id, trigger, started_at, completed_at, job_run_id, names_read_at")
 
   def createTable: ZIO[PostgresClient, SQLException, Int] =
     transactZIO {
       sql"""CREATE TABLE IF NOT EXISTS membership_run (
-              run_id       BIGSERIAL PRIMARY KEY,
-              club_id      BIGINT NOT NULL,
-              trigger      TEXT NOT NULL,
-              started_at   TIMESTAMPTZ NOT NULL,
-              completed_at TIMESTAMPTZ,
-              job_run_id   TEXT,
+              run_id        BIGSERIAL PRIMARY KEY,
+              club_id       BIGINT NOT NULL,
+              trigger       TEXT NOT NULL,
+              started_at    TIMESTAMPTZ NOT NULL,
+              completed_at  TIMESTAMPTZ,
+              job_run_id    TEXT,
+              names_read_at TIMESTAMPTZ,
               FOREIGN KEY (club_id) REFERENCES club (club_id) ON DELETE RESTRICT
             )""".update.run()
       sql"""CREATE INDEX IF NOT EXISTS idx_membership_run_club_started
@@ -49,7 +54,7 @@ object MembershipRun {
     }
 
   /** The completed run that reported its changes last: one another job ran as a step of its own does not, so the next
-    * report still names what it moved. Last to complete rather than to start, since a run that another saved during
+    * report still names what it found. Last to complete rather than to start, since a run that another saved during
     * fetches again and saves after it (#312).
     */
   def selectLatestReported(clubId: ClubId): ZIO[PostgresClient, SQLException, Option[MembershipRun]] =
@@ -72,9 +77,16 @@ object MembershipRun {
             RETURNING run_id""".query[MembershipRunId].run().headOption
     }.someOrFail(new SQLException("INSERT RETURNING produced no rows"))
 
-  def complete(runId: MembershipRunId, completedAt: Instant): ZIO[PostgresClient, SQLException, Int] =
+  // `names_read_at` is compared with name windows, so it takes the clock `NameLock.acquire` dates those by.
+  // scalafix:off DisableSyntax.sqlClock
+  /** Completes the run and returns its `namesReadAt`. Call it once the run's own names are written and before any are
+    * read for its report, in the same transaction.
+    */
+  def complete(runId: MembershipRunId, completedAt: Instant): ZIO[PostgresClient, SQLException, Instant] =
     connectZIO {
-      sql"""UPDATE membership_run SET completed_at = $completedAt
-            WHERE run_id = $runId""".update.run()
-    }
+      sql"""UPDATE membership_run SET completed_at = $completedAt, names_read_at = clock_timestamp()
+            WHERE run_id = $runId
+            RETURNING names_read_at""".query[Instant].run().headOption
+    }.someOrFail(new SQLException(s"No membership run $runId to complete"))
+  // scalafix:on DisableSyntax.sqlClock
 }

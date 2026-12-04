@@ -323,6 +323,31 @@ private[membership] object MembershipClassify {
       }
     }
 
+  /** The renames `names` show after `since`, where the previous report read them, up to `until`, less those of
+    * `thisRun`: this run's save is among `names`, and another job may have saved the same rename first (#573).
+    */
+  def unnamedRenames(
+    names: List[PlayerName],
+    since: Instant,
+    until: Instant,
+    thisRun: Chunk[MemberChangeSummary]
+  ): Chunk[MemberChangeSummary] = {
+    val namedByThisRun = thisRun.flatMap { summary =>
+      summary.changes.collect { case rename: UsernameChange => (summary.playerId, rename.newUsername) }
+    }.toSet
+    val summaries = names.groupBy(_.playerId).toList.map { (playerId, unordered) =>
+      val playerNames = unordered.sortBy(_.since)
+      val recorded = MemberChange
+        .renames(playerNames)
+        .filter(rename => rename.timestamp.isAfter(since) && !rename.timestamp.isAfter(until))
+      // This run's is the latest to the name it gives: an earlier one to that name was undone in between.
+      val ownIndex = recorded.lastIndexWhere(rename => namedByThisRun.contains((playerId, rename.newUsername)))
+      val unnamed  = recorded.zipWithIndex.collect { case (rename, index) if index != ownIndex => rename }
+      MemberChangeSummary(playerId, MembershipReport.latestName(playerNames), Chunk.from(unnamed))
+    }
+    Chunk.from(summaries.filter(_.changes.nonEmpty))
+  }
+
   // --- Phase C: Classify disappeared members ---
 
   final case class PhaseCResult(

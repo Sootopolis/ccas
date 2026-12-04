@@ -4,7 +4,7 @@ import java.time.Instant
 
 import zio.Chunk
 
-import ccas.analysis.tables.{ClubMember, MembershipStanding, Player, PlayerSnapshot}
+import ccas.analysis.tables.{ClubMember, MembershipStanding, Player, PlayerName, PlayerSnapshot}
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 
@@ -59,6 +59,13 @@ object MembershipChange {
     /** A join at `ts` following the row `previousOption`: a rejoin if that row has ended. */
     def join(ts: Instant, previousOption: Option[ClubMember]): MemberChange =
       previousOption.flatMap(PreviousMembership.of).fold[MemberChange](JoinedClub(ts))(Rejoined(ts, _))
+
+    /** Each rename that one player's `names`, oldest first, show. */
+    def renames(names: List[PlayerName]): List[UsernameChange] =
+      names.zip(names.drop(1)).collect {
+        case (previous, name) if previous.username != name.username =>
+          UsernameChange(name.since, oldUsername = previous.username, newUsername = name.username)
+      }
   }
 
   /** The membership a rejoin follows. */

@@ -1004,6 +1004,12 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testANewPlayerAnotherJobRecordedDatedBeforeTheReportIsAJoin,
     testWhatAnotherJobRecordedIsNamedOnce,
     testEveryMoveIsNamedWhicheverReconcileRecordedIt,
+    testARenameAnotherJobRecordedIsNamed,
+    testARenameIsNamedOnce,
+    testARenameSavedElsewhereDuringARunIsNamedOnce,
+    testAMemberRenamedThenGoneIsNamedForBoth,
+    testAFormerMembersLaterRenameIsNotNamed,
+    testWithoutAMarkNoOtherJobsRenameIsNamed,
     testAClosedAccountThatMovedNothingGetsNoLine,
     testAReconcileOverlappingAnotherBuildsOnItsSave,
     testARunThatCannotCompleteSavesNothing,
@@ -1049,7 +1055,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     * knows by name.
     */
   private def clubRoutes(roster: List[(String, Instant)], profiles: Map[String, String]): Routes[Any, Response] =
-    clubRoutesRunning(roster = roster, profiles = profiles, clubLists = Map.empty, onRosterFetch = ZIO.unit)
+    clubRoutesListing(roster = roster, profiles = profiles, clubLists = Map.empty)
 
   /** [[clubRoutes]], with `clubLists` as the club lists of the players it knows by name. */
   private def clubRoutesListing(
@@ -1057,14 +1063,23 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     profiles: Map[String, String],
     clubLists: Map[String, String]
   ): Routes[Any, Response] =
-    clubRoutesRunning(roster = roster, profiles = profiles, clubLists = clubLists, onRosterFetch = ZIO.unit)
+    clubRoutesRunning(
+      roster = roster,
+      profiles = profiles,
+      clubLists = clubLists,
+      onRosterFetch = ZIO.unit,
+      onProfileFetch = ZIO.unit
+    )
 
-  /** [[clubRoutesListing]], running `onRosterFetch` before it answers each fetch of the roster. */
+  /** [[clubRoutesListing]], running `onRosterFetch` before it answers each fetch of the roster, and `onProfileFetch`
+    * before each of a player's profile.
+    */
   private def clubRoutesRunning(
     roster: List[(String, Instant)],
     profiles: Map[String, String],
     clubLists: Map[String, String],
-    onRosterFetch: UIO[Any]
+    onRosterFetch: UIO[Any],
+    onProfileFetch: UIO[Any]
   ): Routes[Any, Response] = {
     val notFound = Response.json("""{"code": 0, "message": "Resource \"\" not found."}""").status(Status.NotFound)
     Routes(
@@ -1075,7 +1090,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         Response.json(apiClubJson(ClubId.unwrap(clubId), slug))
       },
       Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
-        profiles.get(username).fold(notFound)(Response.json(_))
+        onProfileFetch.as(profiles.get(username).fold(notFound)(Response.json(_)))
       },
       Method.GET / "pub" / "player" / string("username") / "clubs" -> handler { (username: String, _: Request) =>
         clubLists.get(username).fold(notFound)(Response.json(_))
@@ -1103,7 +1118,9 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     }
 
   private def completedRun(startedAt: Instant, completedAt: Instant) =
-    MembershipRun.insert(clubId, RunTrigger.Cli, startedAt, None).flatMap(MembershipRun.complete(_, completedAt))
+    MembershipRun
+      .insert(clubId, RunTrigger.Cli, startedAt, None)
+      .flatMap(MembershipRun.complete(_, completedAt))
 
   private val deleteRuns = connectZIO(sql"DELETE FROM membership_run WHERE club_id = $clubId".update.run())
 
@@ -1443,6 +1460,129 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       )
     }
 
+  // Alice's club, its roster listing her under her new name.
+  private val aliceRenamed =
+    clubRoutes(roster = List("alice-new" -> Times.t0), profiles = Map(profileOf(pid0, "alice-new")))
+
+  private def seedAliceReported = seedAlice *> reportedAfterTheFixtures
+
+  private def lastRenameOf(playerId: PlayerId) = PlayerName.selectPlayer(playerId).map(_.last.since)
+
+  private val aliceToNew =
+    UsernameChange(_: Instant, oldUsername = Username("alice"), newUsername = Username("alice-new"))
+
+  /** `playerId` renamed to `name` by a job that refreshed them, with no reconcile of the club. */
+  private def renamedElsewhere(playerId: PlayerId, name: String) =
+    for {
+      player <- Player.selectId(playerId).someOrFailException
+      now    <- Clock.instant
+      _ <- withTransaction {
+        PlayerUpdater.updateIfDrifted(player, Username(name), player.status, player.title, now)
+      }
+    } yield ()
+
+  private def testARenameAnotherJobRecordedIsNamed =
+    test("a rename another job's reconcile recorded is named by the next membership run") {
+      for {
+        _         <- seedAliceReported
+        _         <- reconcileWith(aliceRenamed, RunTrigger.Dependency)
+        renamedAt <- lastRenameOf(pid0)
+        result    <- reconcileWith(aliceRenamed, RunTrigger.Cli)
+        output = reconciliationText(result)
+      } yield assertTrue(
+        result.changes == Chunk(MemberChangeSummary(pid0, Username("alice-new"), Chunk(aliceToNew(renamedAt)))),
+        result.rosterMovement.gains.isEmpty,
+        result.rosterMovement.losses.isEmpty,
+        output.contains(s"[USERNAME CHANGED]\n  alice → alice-new — by $renamedAt\n")
+      )
+    }
+
+  // A run dates its own renames after its `completedAt`, so a report measuring from that would repeat them (#573).
+  private def testARenameIsNamedOnce =
+    test("a rename is named by one report only, whichever reconcile recorded it") {
+      val changesInTwoReports = ZIO
+        .foreach(Chunk(1, 2))(_ => reconcileWith(aliceRenamed, RunTrigger.Cli))
+        .map(_.map(_.changes.flatMap(_.changes).size))
+      for {
+        _           <- seedAliceReported
+        ownRename   <- changesInTwoReports
+        _           <- seedAliceReported
+        _           <- reconcileWith(aliceRenamed, RunTrigger.Dependency)
+        otherRename <- changesInTwoReports
+      } yield assertTrue(ownRename == Chunk(1, 0), otherRename == Chunk(1, 0))
+    }
+
+  private def testARenameSavedElsewhereDuringARunIsNamedOnce =
+    test("a rename another job saved while this run was fetching is named once") {
+      for {
+        _           <- seedAliceReported
+        environment <- ZIO.environment[PostgresClient]
+        // The profile is fetched once the old name is loaded, so this run finds the rename for itself as well.
+        rename = renamedElsewhere(pid0, "alice-new").orDie.provideEnvironment(environment)
+        routes = clubRoutesRunning(
+          roster = List("alice-new" -> Times.t0),
+          profiles = Map(profileOf(pid0, "alice-new")),
+          clubLists = Map.empty,
+          onRosterFetch = ZIO.unit,
+          onProfileFetch = rename
+        )
+        result <- reconcileWith(routes, RunTrigger.Cli)
+        names  <- PlayerName.selectPlayer(pid0)
+      } yield assertTrue(
+        names.map(_.username) == List(Username("alice"), Username("alice-new")),
+        result.changes.flatMap(_.changes).collect { case rename: UsernameChange => rename.newUsername } ==
+          Chunk(Username("alice-new"))
+      )
+    }
+
+  private def testAMemberRenamedThenGoneIsNamedForBoth =
+    test("a member renamed and then gone, both recorded by another job, is named for both") {
+      val gone = clubRoutes(roster = Nil, profiles = Map(profileOf(pid0, "alice-new")))
+      for {
+        _      <- seedAliceReported
+        _      <- reconcileWith(aliceRenamed, RunTrigger.Dependency)
+        _      <- reconcileWith(gone, RunTrigger.Dependency)
+        result <- reconcileWith(gone, RunTrigger.Cli)
+        output = reconciliationText(result)
+      } yield assertTrue(
+        output.contains("[LEFT CLUB]\n  alice-new — by "),
+        output.contains("[USERNAME CHANGED]\n  alice → alice-new — by ")
+      )
+    }
+
+  private def testAFormerMembersLaterRenameIsNotNamed =
+    test("a player who left before the previous report is not named for a later rename") {
+      for {
+        _ <- deleteRuns
+        _ <- seedDb(
+          players = List(activePlayer(pid0, "alice"), activePlayer(pid1, "bob")),
+          members = List(openRow(pid0), endedRow(playerId = pid1, since = Times.t0, until = Times.t2))
+        )
+        _      <- reportedAfterTheFixtures
+        _      <- renamedElsewhere(pid1, "bob-new")
+        names  <- PlayerName.selectPlayer(pid1)
+        result <- reconcileWith(clubRoutes(List("alice" -> Times.t0), Map.empty), RunTrigger.Cli)
+      } yield assertTrue(names.size == 2, result.changes.isEmpty)
+    }
+
+  // A run from before the mark was recorded has none, and its own renames can't be told from later ones.
+  private def testWithoutAMarkNoOtherJobsRenameIsNamed =
+    test("a report whose previous run has no names mark names no rename another job recorded") {
+      for {
+        _     <- seedAliceReported
+        _     <- connectZIO(sql"UPDATE membership_run SET names_read_at = NULL WHERE club_id = $clubId".update.run())
+        _     <- reconcileWith(aliceRenamed, RunTrigger.Dependency)
+        first <- reconcileWith(aliceRenamed, RunTrigger.Cli)
+        _     <- renamedElsewhere(pid0, "alice-newer")
+        newer = clubRoutes(List("alice-newer" -> Times.t0), Map.empty)
+        second <- reconcileWith(newer, RunTrigger.Cli)
+      } yield assertTrue(
+        first.changes.isEmpty,
+        second.changes.flatMap(_.changes).collect { case rename: UsernameChange => rename.newUsername } ==
+          Chunk(Username("alice-newer"))
+      )
+    }
+
   private def testAClosedAccountThatMovedNothingGetsNoLine =
     test("a closed account whose row moved nothing gets no line") {
       val carol = Player(pid2, Times.t0, Username("carol"), Closed, None, Times.t0)
@@ -1485,7 +1625,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           roster = List("alice" -> Times.t0, "bob" -> Times.t1),
           profiles = Map("bob" -> apiPlayerJson(playerId = PlayerId.unwrap(pid1), username = "bob")),
           clubLists = Map.empty,
-          onRosterFetch = holdFirst
+          onRosterFetch = holdFirst,
+          onProfileFetch = ZIO.unit
         )
         first   <- reconcileWith(routes, RunTrigger.Cli).fork
         _       <- reached.await
@@ -2362,6 +2503,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testStaleCheckIgnoresAFailedRun,
     testADateRangeReportLeavesTheBaselineAlone,
     testADateRangeReportNamesTheRenameItsReconcileRecorded,
+    testARenameAfterTheRangeIsNamedByTheNextPlainReport,
     testADateRangeReportAfterAClubRenameUsesTheNewName
   ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
 
@@ -2482,17 +2624,31 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       )
     }
 
-  // No later plain report would name it: a rename moves nobody on the roster (ADR 0021).
   private def testADateRangeReportNamesTheRenameItsReconcileRecorded =
     test("a date-range report names a sitting member's rename that its own reconcile recorded") {
-      val routes = clubRoutes(roster = List("alice-new" -> Times.t0), profiles = Map(profileOf(pid0, "alice-new")))
       for {
         _         <- seedAlice
-        logged    <- reportRangeWith(routes, since = Times.t3, until = None, trustUsernames = true)
-        renamedAt <- PlayerName.selectPlayer(pid0).map(_.last.since)
+        logged    <- reportRangeWith(aliceRenamed, since = Times.t3, until = None, trustUsernames = true)
+        renamedAt <- lastRenameOf(pid0)
       } yield assertTrue(
         logged.contains("[USERNAME CHANGED]"),
         logged.contains(s"  alice → alice-new — by $renamedAt")
+      )
+    }
+
+  private def testARenameAfterTheRangeIsNamedByTheNextPlainReport =
+    test("a rename a date-range report's reconcile recorded after the range's end is named by the next plain report") {
+      for {
+        _         <- seedAlice
+        _         <- completedRun(startedAt = Times.t1, completedAt = Times.t1.plusSeconds(60))
+        seeded    <- PlayerName.selectPlayer(pid0)
+        logged    <- reportRangeWith(aliceRenamed, since = Times.t2, until = Some(Times.t3), trustUsernames = true)
+        renamedAt <- lastRenameOf(pid0)
+        plain     <- reconcileWith(aliceRenamed, RunTrigger.Api)
+      } yield assertTrue(
+        seeded.size == 1,
+        logged.contains("No changes"),
+        plain.changes.flatMap(_.changes) == Chunk(aliceToNew(renamedAt))
       )
     }
 
