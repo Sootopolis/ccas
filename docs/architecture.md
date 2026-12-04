@@ -24,7 +24,7 @@ The apps the CLI and the server run, most of them as server jobs.
 
 | App | `JobKind` | Notes |
 | --- | --- | --- |
-| `MembershipApp` | `Membership` | reconciles club membership |
+| `MembershipApp` | `Membership` | reconciles club membership and reports what changed, or with `since` reports on a range of dates |
 | `RecruitmentApp` | `Recruitment` | scouts candidates against stored criteria |
 | `RefApp` | `MatchRef` | resolves match/tournament references |
 | `HistoryApp` | `History` | BFS crawl of a club's match history |

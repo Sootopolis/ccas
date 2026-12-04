@@ -1,5 +1,7 @@
 package ccas.utils.errors
 
+import java.time.Instant
+
 import zio.{IO, ZIO}
 import zio.http.Status
 import zio.json.{DeriveJsonCodec, EncoderOps, JsonCodec, JsonEncoder}
@@ -35,6 +37,12 @@ object BadRequestException {
   def requireAtLeast(key: String, min: Int, valueOption: Option[Int]): IO[BadRequestException, Unit] =
     ZIO.foreachDiscard(valueOption.filter(_ < min)) { value =>
       ZIO.fail(BadRequestException(s"'$key' must be at least $min (got $value)"))
+    }
+
+  /** Refuses a request's `since` and `until` unless they run forwards. */
+  def requireForwards(since: Instant, until: Instant): IO[BadRequestException, Unit] =
+    ZIO.whenDiscard(!since.isBefore(until)) {
+      ZIO.fail(BadRequestException(s"'since' must be before 'until' (got $since .. $until)"))
     }
 }
 

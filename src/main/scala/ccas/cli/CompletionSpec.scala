@@ -69,6 +69,8 @@ object CompletionSpec {
       path = List("membership"),
       flags = List(
         server,
+        "--since",
+        "--until",
         "--trust-usernames",
         "--no-trust-usernames",
         clubFlag,
@@ -77,7 +79,7 @@ object CompletionSpec {
         "--no-progress",
         "--detach"
       ),
-      valueFlags = List(server, clubFlag, clubIdFlag),
+      valueFlags = List(server, "--since", "--until", clubFlag, clubIdFlag),
       positional = NoArgs
     ),
     Leaf(

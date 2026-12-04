@@ -27,26 +27,25 @@ object StatsApp {
     (since, until) match {
       case (Some(sinceString), Some(untilString)) =>
         for {
-          start <- TimeParser.parseInstantZIO(sinceString).mapError(e => BadRequestException(s"Invalid 'since': $e"))
-          end   <- TimeParser.parseInstantZIO(untilString).mapError(e => BadRequestException(s"Invalid 'until': $e"))
-          _     <- checkPeriod(start, end)
+          start <- TimeParser.parseField("since", sinceString)
+          end   <- TimeParser.parseField("until", untilString)
+          _     <- BadRequestException.requireForwards(start, end)
+          _     <- requireSettled(end)
         } yield Some(Period(start, end))
       case (None, None) => ZIO.none
       case _            => ZIO.fail(BadRequestException("Both 'since' and 'until' are required for period stats"))
     }
 
-  private def checkPeriod(since: Instant, until: Instant): IO[BadRequestException, Unit] =
+  private def requireSettled(until: Instant): IO[BadRequestException, Unit] =
     Clock.instant.flatMap { now =>
       val latestUntil = now.minus(Duration.ofHours(12))
-      if (!since.isBefore(until)) {
-        ZIO.fail(BadRequestException(s"'since' must be before 'until' (got $since .. $until)"))
-      } else if (until.isAfter(latestUntil)) {
+      ZIO.whenDiscard(until.isAfter(latestUntil)) {
         ZIO.fail(
           BadRequestException(
             s"'until' must be at least 12 hours before now to account for API data lag (latest allowed: $latestUntil)"
           )
         )
-      } else { ZIO.unit }
+      }
     }
 
   /** Everyone who has played a board for the club, over `periodOption` or all-time. */

@@ -74,6 +74,7 @@ ccas cancel <job-id>              # request cancellation of a running job
 ccas membership                   # …then commands target it with no slug
 ccas membership --club team-beta  # override for one command
 ccas membership --all             # every managed club
+ccas membership --since 2026-11-01 --until 2026-12-01   # who joined, left or changed in November
 ccas recruit --target 30 --club team-alpha
 ccas blacklist list --club team-alpha
 ccas recruitment-criteria show    # the criteria recruit judges by; 'set' edits them
@@ -84,6 +85,8 @@ ccas <command> --help    # per-command flags
 ```
 
 Commands: `server {up|down|status|list}`, `use-club`, `membership`, `history`, `recruit`, `recruitment-criteria {show|set|list}`, `stats`, `jobs`, `logs`, `cancel`, `blacklist {add|list|remove}`, `schedule {list|add|remove}`, `club {add|remove|list|show}`, `config {get|set|unset|list|show|path|init}`, `completion`.
+
+**Membership reports.** `ccas membership` updates the club's members and reports what changed since the last such report. With `--since`, and `--until` if it should end before now, it reports on those dates instead, updating first unless an earlier run already covers them. A plain date means 00:00 UTC, here and in `ccas stats`. A report on dates does not count as the last report: the next plain one still names who joined or left since the plain one before it.
 
 **Confirming invites.** An interactive `ccas recruit` asks before marking its finds as invited. While that question waits, it rings the terminal bell and shows a desktop notification, and repeats both for a while if it goes unanswered (`Attention.Every` and `Repeats` set how often and how many times): through `osascript` on macOS, where the banner is listed under Script Editor in the notification settings and may need allowing once, and through `notify-send` on a Linux desktop.
 

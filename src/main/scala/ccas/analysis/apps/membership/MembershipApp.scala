@@ -2,151 +2,48 @@ package ccas.analysis.apps.membership
 
 import java.time.Instant
 
-import scala.annotation.tailrec
+import zio.{Chunk, Clock, RIO, ZIO}
 
-import zio.{Chunk, Clock, ExitCode, IO, NonEmptyChunk, RIO, Scope, Task, ZIO, ZIOAppArgs, ZIOAppDefault}
-
-import ccas.analysis.apps.{
-  withClubSlugRenameRecovery,
-  ClubQuery,
-  ClubResolution,
-  ClubSlugRenameResolver,
-  NamedClub,
-  OutputFile,
-  ReportRoot
-}
+import ccas.analysis.apps.{withClubSlugRenameRecovery, ClubSlugRenameResolver, NamedClub}
 import ccas.analysis.apps.membership.MembershipChange.*
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.{JobRunId, MembershipRunId}
 import ccas.api.club.ApiClubMembers
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
-import ccas.utils.{ProgressDisplay, TimeParser}
-import ccas.utils.client.{BodyStore, ChessComClient, HttpClientLayer, NetworkUnavailableException}
-import ccas.utils.config.Settings
-import ccas.utils.errors.{safeMessage, BadRequestException, NotFoundException}
+import ccas.utils.ProgressDisplay
+import ccas.utils.client.ChessComClient
+import ccas.utils.errors.{safeMessage, NotFoundException}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
 
-object MembershipApp extends ZIOAppDefault {
-  private val SINCE      = "--since"
-  private val UNTIL      = "--until"
-  private val help       = s"Usage: MembershipApp <club-slug> [club-slug ...] [$SINCE <date>] [$UNTIL <date>]"
-  private val MEMBERSHIP = "membership"
+object MembershipApp {
 
-  override def run: RIO[ZIOAppArgs & Scope, Unit] =
-    ProgressDisplay.installed(showProgress = true) {
-      (for {
-        args   <- ZIOAppArgs.getArgs
-        parsed <- parseArgs(args)
-        mode   <- parseRunMode(parsed.flags)
-        _ <- ZIO.foreachDiscard(parsed.slugs) { clubName =>
-          mode match {
-            case ReconcileOnly =>
-              for {
-                (result, invitations) <- reconcileAndReport(
-                  clubSlug = clubName,
-                  expectedClubIdOption = None,
-                  trustUsernames = true,
-                  trigger = RunTrigger.Cli,
-                  jobRunIdOption = None
-                )
-                _ <- OutputFile.writeAndLog(
-                  appName = MEMBERSHIP,
-                  clubSlug = clubName,
-                  content = MembershipReport.formatReconciliation(result, invitations)
-                )
-              } yield ()
-            case SinceNow(since) =>
-              for {
-                result <- reconcile(clubSlug = clubName, expectedClubIdOption = None)
-                club   <- reconciledClub(result)
-                until  <- Clock.instant
-                rr     <- MembershipReport.report(club, since, until)
-                _      <- OutputFile.writeAndLog(MEMBERSHIP, club.slug, MembershipReport.formatReport(rr))
-              } yield ()
-            case SinceUntil(since, until) =>
-              for {
-                club <- reconcileIfStale(clubName, until)
-                rr   <- MembershipReport.report(club, since, until)
-                _    <- OutputFile.writeAndLog(MEMBERSHIP, club.slug, MembershipReport.formatReport(rr))
-              } yield ()
-          }
-        }
-      } yield ())
-        // A systemic outage aborts: an in-flight reconcile persists nothing its roster implied (one final transaction),
-        // so the residue is an incomplete `membership_run` row `selectLatestCompleted` ignores, and any club lists kept.
-        .catchSome(NetworkUnavailableException.abortRun("MembershipApp", "run left incomplete")(exit(ExitCode.failure)))
-        .provideSomeAuto(
-          ChessComClient.live(MEMBERSHIP),
-          HttpClientLayer.live,
-          BodyStore.live,
-          PostgresClient.live(onInit = Tables.ensureTablesOnInit),
-          Settings.live,
-          ReportRoot.live
-        )
-    }
-
-  private sealed trait RunMode
-  private case object ReconcileOnly                             extends RunMode
-  private case class SinceNow(since: Instant)                   extends RunMode
-  private case class SinceUntil(since: Instant, until: Instant) extends RunMode
-
-  private case class MembershipAppArgs(slugs: NonEmptyChunk[ClubSlug], flags: Map[String, String])
-
-  private def parseArgs(args: Chunk[String]): Task[MembershipAppArgs] = {
-    @tailrec
-    def loop(
-      remaining: List[String],
-      slugs: List[ClubSlug],
-      flags: Map[String, String]
-    ): Either[String, (List[ClubSlug], Map[String, String])] = remaining match {
-      case Nil                                => Right((slugs.reverse, flags))
-      case (SINCE | UNTIL) :: value :: rest   => loop(rest, slugs, flags + (remaining.head -> value))
-      case (SINCE | UNTIL) :: Nil             => Left(s"${remaining.head} requires a value")
-      case flag :: _ if flag.startsWith("--") => Left(s"Unknown flag: $flag")
-      case slug :: rest                       => loop(rest, ClubSlug.wrap(slug) :: slugs, flags)
-    }
-    ZIO.fromEither(loop(args.toList, Nil, Map.empty))
-      .mapError(BadRequestException(_))
-      .flatMap { case (slugs, flags) =>
-        NonEmptyChunk.fromChunk(Chunk.from(slugs)) match {
-          case None      => ZIO.fail(BadRequestException(help))
-          case Some(nec) => ZIO.succeed(MembershipAppArgs(nec, flags))
-        }
-      }
-  }
-
-  private def parseRunMode(flags: Map[String, String]): Task[RunMode] =
-    (flags.get(SINCE), flags.get(UNTIL)) match {
-      case (None, None)                     => ZIO.succeed(ReconcileOnly)
-      case (None, Some(_))                  => ZIO.fail(BadRequestException("--until requires --since"))
-      case (Some(sinceStr), None)           => parseDateArg(sinceStr).map(SinceNow(_))
-      case (Some(sinceStr), Some(untilStr)) => parseDateArg(sinceStr).zip(parseDateArg(untilStr)).map(SinceUntil(_, _))
-    }
-
-  private def parseDateArg(string: String): IO[BadRequestException, Instant] =
-    TimeParser.parseInstantZIO(string).mapError(BadRequestException(_))
-
-  /** The club to report on, reconciled first unless a reconcile that completed, whichever job ran it, already covers
-    * `until`. A name no club here has held is reconciled by name, which is how a club never ingested gets its first
-    * run; any other name that reaches no club fails with why, since Chess.com has already been asked about it.
+  /** Logs who joined, left or changed over `range`, reconciling first unless a completed reconcile, whichever job ran
+    * it, already covers it. Without `trustUsernames` it always reconciles, which is what checks the names. This report
+    * can leave out what that reconcile found, so Membership's next plain one still names whatever of it moved the
+    * roster (ADR 0021).
     */
-  private[membership] def reconcileIfStale(
-    clubSlug: ClubSlug,
-    until: Instant
-  ): RIO[ProgressDisplay & ChessComClient & PostgresClient, NamedClub] =
-    ZIO.serviceWithZIO[ChessComClient](ClubResolution.resolveAndAdjudicate(_, ClubQuery.BySlug(clubSlug))).flatMap {
-      case ClubResolution.NotLocal(_) =>
-        reconcile(clubSlug = clubSlug, expectedClubIdOption = None).flatMap(reconciledClub)
-      case resolution =>
-        ZIO.fromEither(resolution.runnable).mapError(NotFoundException(_)).flatMap { club =>
-          MembershipRun.selectLatestCompleted(club.clubId).flatMap {
-            case Some(run) if !until.isAfter(run.startedAt) => ZIO.succeed(club)
-            case _ =>
-              reconcile(clubSlug = club.slug, expectedClubIdOption = Some(club.clubId)).flatMap(reconciledClub)
-          }
+  def reportRange(
+    club: NamedClub,
+    range: ReportRange,
+    trustUsernames: Boolean,
+    jobRunIdOption: Option[JobRunId]
+  ): RIO[ProgressDisplay & ChessComClient & PostgresClient, Unit] =
+    for {
+      latestOption <- MembershipRun.selectLatestCompleted(club.clubId)
+      covered = trustUsernames && range.until.exists(until => latestOption.exists(run => !until.isAfter(run.startedAt)))
+      reported <-
+        if (covered) { ZIO.succeed(club) }
+        else {
+          reconcile(
+            clubSlug = club.slug,
+            expectedClubIdOption = Some(club.clubId),
+            trustUsernames = trustUsernames,
+            jobRunIdOption = jobRunIdOption
+          ).flatMap(reconciledClub)
         }
-    }
+      _ <- MembershipReport.report(reported, range)
+    } yield ()
 
   // Reconciling persists the club under the name Chess.com answered with, which is the one to report under.
   private def reconciledClub(result: ReconciliationResult): RIO[PostgresClient, NamedClub] =
@@ -157,27 +54,28 @@ object MembershipApp extends ZIOAppDefault {
 
   // --- Phase A: Gather data ---
 
-  /** `expectedClubIdOption` guards against `clubSlug` now answering as another club: see
-    * [[ClubSlugRenameResolver.fetchExpecting]]. Every reconcile is recorded as a run; another job reconciling as a
-    * step of its own passes [[RunTrigger.Dependency]], so Membership's next report still names whatever of it moved the
-    * roster (ADR 0021). It prints no report, so it warns of what it could not record (ADRs 0026, 0027).
+  /** Reconciles the club as a step of another job or report. It is recorded as a [[RunTrigger.Dependency]], so
+    * Membership's next report still names whatever of it moved the roster (ADR 0021), and it prints no report, so it
+    * warns of what it could not record (ADRs 0026, 0027).
     */
   def reconcile(
     clubSlug: ClubSlug,
     expectedClubIdOption: Option[ClubId],
     trustUsernames: Boolean = true,
-    trigger: RunTrigger = RunTrigger.Cli,
     jobRunIdOption: Option[JobRunId] = None
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, ReconciliationResult] =
     reconcileUnreported(
       clubSlug = clubSlug,
       expectedClubIdOption = expectedClubIdOption,
       trustUsernames = trustUsernames,
-      trigger = trigger,
+      trigger = RunTrigger.Dependency,
       jobRunIdOption = jobRunIdOption
     ).tap(MembershipReport.warnOfWhatWasNotRecorded)
 
-  private def reconcileUnreported(
+  /** `expectedClubIdOption` guards against `clubSlug` now answering as another club: see
+    * [[ClubSlugRenameResolver.fetchExpecting]]. Every reconcile is recorded as a run.
+    */
+  private[membership] def reconcileUnreported(
     clubSlug: ClubSlug,
     expectedClubIdOption: Option[ClubId],
     trustUsernames: Boolean,
@@ -362,23 +260,19 @@ object MembershipApp extends ZIOAppDefault {
       reportAtOption = previousOption.map(_.completedAt)
     } yield RosterMoves(movement, MembershipClassify.nameMoves(unnamed, storedRoster, states, names, reportAtOption))
 
-  // Shared by the CLI ReconcileOnly path and the server membership job (JobRoutes): reconcile, then emit the
-  // reconciliation summary via reportReconciliation so it lands in the per-job log / streams to the CLI. Returns the
-  // result and join invitations so the CLI can additionally write its report file (the server discards the tuple — its
-  // summary is already logged). Uses result.clubId rather than re-selecting by clubSlug, which would 404 a club whose
-  // slug reconcile resolved through a rename. The invitation lookup is best-effort: a DB hiccup there must not flip an
-  // already-committed reconcile to a failed job, so it logs and falls back to no invite annotations.
+  /** Reconciles the club and logs what changed since Membership's last report. The invitation lookup is best-effort: the
+    * reconcile has committed by then, so a failed lookup costs the report its invite dates rather than failing the job.
+    */
   def reconcileAndReport(
-    clubSlug: ClubSlug,
-    expectedClubIdOption: Option[ClubId],
+    club: NamedClub,
     trustUsernames: Boolean,
     trigger: RunTrigger,
     jobRunIdOption: Option[JobRunId]
-  ): RIO[ProgressDisplay & ChessComClient & PostgresClient, (ReconciliationResult, Map[PlayerId, Instant])] =
+  ): RIO[ProgressDisplay & ChessComClient & PostgresClient, Unit] =
     for {
       result <- reconcileUnreported(
-        clubSlug = clubSlug,
-        expectedClubIdOption = expectedClubIdOption,
+        clubSlug = club.slug,
+        expectedClubIdOption = Some(club.clubId),
         trustUsernames = trustUsernames,
         trigger = trigger,
         jobRunIdOption = jobRunIdOption
@@ -387,10 +281,10 @@ object MembershipApp extends ZIOAppDefault {
         .catchAll { e =>
           ZIO
             .logWarning(s"Join-invitation lookup failed for club ${result.clubId}: ${e.safeMessage}")
-            .as(Map.empty[PlayerId, Instant])
+            .as(Map.empty[PlayerId, List[Instant]])
         }
-      _ <- MembershipReport.reportReconciliation(result, invitations)
-    } yield (result, invitations)
+      _ <- MembershipReport.logReconciliation(result, invitations)
+    } yield ()
 
   // Belt-and-suspenders against a second rename since `fetchExpecting` resolved `slug`. A roster is built for each
   // request, so it describes the moment it arrived (docs/chess-com-api.md, "A member list is built for each request").

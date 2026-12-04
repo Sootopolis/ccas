@@ -21,12 +21,25 @@ object TestCliParser extends ZIOSpecDefault {
 
   private def helpText(args: String*) = ParsedLine.help(DefaultServer, args.toList)
 
+  // `ccas membership` with nothing else on the line.
+  private val membership = CliCommand.Membership(
+    server = DefaultServer,
+    clubs = Nil,
+    clubIdOption = None,
+    all = false,
+    since = None,
+    until = None,
+    trustUsernames = None,
+    noProgress = false,
+    detach = false
+  )
+
   override def spec: Spec[Any, Any] = suite("TestCliParser")(
     test("membership parses comma-separated --club and defaults the server") {
       parsed("membership", "--club", "team-alpha,team-beta").map { c =>
         assertTrue(
           c.contains(
-            CliCommand.Membership(DefaultServer, List("team-alpha", "team-beta"), None, false, None, false, false)
+            membership.copy(clubs = List("team-alpha", "team-beta"))
           )
         )
       }
@@ -51,7 +64,7 @@ object TestCliParser extends ZIOSpecDefault {
     },
     test("membership --all parses with no explicit clubs") {
       parsed("membership", "--all").map { c =>
-        assertTrue(c.contains(CliCommand.Membership(DefaultServer, Nil, None, true, None, false, false)))
+        assertTrue(c.contains(membership.copy(all = true)))
       }
     },
     test("use-club parses the slug (local, no server)") {
@@ -102,7 +115,7 @@ object TestCliParser extends ZIOSpecDefault {
     // against the config's current_club, not at parse time.
     test("membership with no club parses to empty clubs") {
       parsed("membership").map { c =>
-        assertTrue(c.contains(CliCommand.Membership(DefaultServer, Nil, None, false, None, false, false)))
+        assertTrue(c.contains(membership))
       }
     },
     // Parsing accepts an id on its own; whether it may accompany `--club` is `ClubResolver`'s rule, not zio-cli's.
@@ -111,7 +124,7 @@ object TestCliParser extends ZIOSpecDefault {
         m <- parsed("membership", "--club-id", "621")
         s <- parsed("stats", "--club-id", "621")
       } yield assertTrue(
-        m.contains(CliCommand.Membership(DefaultServer, Nil, Some(621L), false, None, false, false)),
+        m.contains(membership.copy(clubIdOption = Some(621L))),
         s.contains(CliCommand.Stats(DefaultServer, None, Some(621L), None, None, None, None, false))
       )
     },
@@ -141,13 +154,19 @@ object TestCliParser extends ZIOSpecDefault {
     test("--no-trust-usernames maps to Some(false)") {
       parsed("membership", "--no-trust-usernames", "--club", "team-alpha").map { c =>
         assertTrue(
-          c.contains(CliCommand.Membership(DefaultServer, List("team-alpha"), None, false, Some(false), false, false))
+          c.contains(
+            membership.copy(clubs = List("team-alpha"), trustUsernames = Some(false))
+          )
         )
       }
     },
     test("--no-progress sets the flag on a follow command") {
       parsed("membership", "--no-progress", "--club", "team-alpha").map { c =>
-        assertTrue(c.contains(CliCommand.Membership(DefaultServer, List("team-alpha"), None, false, None, true, false)))
+        assertTrue(
+          c.contains(
+            membership.copy(clubs = List("team-alpha"), noProgress = true)
+          )
+        )
       }
     },
     test("--detach sets the flag on membership and history (#170)") {
@@ -155,10 +174,21 @@ object TestCliParser extends ZIOSpecDefault {
         m <- parsed("membership", "--detach", "--club", "team-alpha")
         h <- parsed("history", "--detach", "--club", "team-alpha")
       } yield assertTrue(
-        m.contains(CliCommand.Membership(DefaultServer, List("team-alpha"), None, false, None, false, true)),
+        m.contains(
+          membership.copy(clubs = List("team-alpha"), detach = true)
+        ),
         h.contains(
           CliCommand.History(DefaultServer, List("team-alpha"), None, false, false, false, false, None, false, true)
         )
+      )
+    },
+    test("membership parses --since and --until") {
+      for {
+        both  <- parsed("membership", "--since", "2026-11-01", "--until", "2026-12-01", "--all")
+        since <- parsed("membership", "--since", "2026-11-01")
+        dates = List(both, since).map(_.collect { case m: CliCommand.Membership => (m.since, m.until) })
+      } yield assertTrue(
+        dates == List(Some((Some("2026-11-01"), Some("2026-12-01"))), Some((Some("2026-11-01"), None)))
       )
     },
     test("stats parses its dates, thresholds and --csv") {

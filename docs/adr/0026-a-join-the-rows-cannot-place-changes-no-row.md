@@ -18,7 +18,7 @@ Neither is known to have happened. #324's property found the gap, and on 2026-11
 
 **A join the rows contradict cannot be placed.** That is a join before the latest row's start, or one inside an ended row at or before when it was last seen: a roster normally listed the old membership then, so this is not a fresh join. A hidden row is not held to the second test, because its last sighting can be only the account's last visit, which does not show membership. A join that cannot be placed changes no row, and the player still counts as listed, so nothing later reads them as gone. This is how 0022 already treats a closed account's club list that would overlap a recorded membership. A rename or a change of status still saves, since neither depends on the join.
 
-**It is reported whichever job reconciles.** Membership's report counts the join and lists it under `[JOIN DATE CONFLICT]`. Any other reconcile logs a warning instead, because History's, Recruitment's and those `MembershipApp`'s `--since` mode runs first print no changes.
+**It is reported whichever job reconciles.** Membership's report counts the join and lists it under `[JOIN DATE CONFLICT]`. Any other reconcile logs a warning instead, because History's, Recruitment's and the one `ccas membership --since` can start with print no changes of their own.
 
 ## Alternatives rejected
 
@@ -35,5 +35,5 @@ Neither is known to have happened. #324's property found the gap, and on 2026-11
 - An open row records no last sighting, so it is not held to that test. A join after its start ends it at that join, even one before the club's previous roster, as a rejoin always has.
 - Member counts come from the rows, so a reported player whose latest row has ended is not counted, though the roster lists them, and the report's line says so. That holds at both ends of a reconcile's roster summary, read at the previous report and after this save. Chess.com's list is not kept per run, so taking one end from it would make such a player a gain on every run. Another job's reconcile between two reports can still reopen an ended row, or record an existing player's join dated before the first one ended, which the second then counts as already in, so nothing moves and no line names it. One whose latest row is hidden stays hidden, so a reconcile's roster counts them and a date-range report's total does not.
 - The last sighting is our clock's too, so a rejoin within clock drift of it would be reported rather than recorded. Reporting is the safe side of that.
-- `MembershipApp`'s `--since` mode, which `ccas membership` does not offer, reads only the database, so its report never lists such a join and can say "No changes". The warning from any reconcile it runs first is all that run shows.
+- The report `ccas membership --since` prints reads only the database, so it never lists such a join and can say "No changes". The warning from any reconcile it runs first is all that run shows.
 - Nothing stored changes, so rolling back means reverting the code.

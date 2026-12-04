@@ -158,7 +158,6 @@ object HistoryApp extends ZIOAppDefault {
       reconciled <- MembershipApp.reconcile(
         clubSlug = clubSlug,
         expectedClubIdOption = expectedClubIdOption,
-        trigger = RunTrigger.Dependency,
         jobRunIdOption = jobRunIdOption
       )
       // By id: reconcile may have followed a rename, leaving `clubSlug` stale. Everything past here uses `club.slug`.

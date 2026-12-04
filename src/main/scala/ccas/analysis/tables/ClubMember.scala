@@ -45,6 +45,9 @@ final case class ClubMember(
     */
   def hiddenAt: Option[Instant] = lastSeen.filter(_ => until.isEmpty)
 
+  /** When this membership stopped counting, as [[ClubMember.countAt]] has it: a hidden one, at its last sighting. */
+  def countedUntil: Option[Instant] = until.orElse(hiddenAt)
+
   /** `club_member_window` ties `until` to `lastSeen`, so a row lacking its sighting reads as last seen at its start. */
   def standing: MembershipStanding =
     (lastSeen, until) match {

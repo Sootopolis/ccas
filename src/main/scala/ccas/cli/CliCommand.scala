@@ -54,6 +54,8 @@ object CliCommand {
     clubs: List[String],
     clubIdOption: Option[Long],
     all: Boolean,
+    since: Option[String],
+    until: Option[String],
     trustUsernames: Option[Boolean],
     noProgress: Boolean,
     detach: Boolean
@@ -329,11 +331,28 @@ object CliCommand {
   private def membership(default: String): Command[CliCommand] =
     Command(
       name = "membership",
-      options = serverOpt(default) ++ trustOpt ++ clubsOpt ++ clubIdOpt ++ allOpt ++ noProgressOpt ++ detachOpt
+      options = serverOpt(default) ++
+        (Options.text("since").optional ??
+          "Report who joined, left or changed from this date on, instead of since the last report (ISO-8601 date or instant)") ++
+        (Options.text("until").optional ?? "End of the date window (default now; requires --since)") ++
+        trustOpt ++ clubsOpt ++ clubIdOpt ++ allOpt ++ noProgressOpt ++ detachOpt
     )
-      .withHelp("Submit a membership-sync job (current club, --club a,b, or --all managed clubs)")
-      .map { case (server, trust, clubs, clubIdOption, all, noProgress, detach) =>
-        Membership(server, clubs, clubIdOption, all, trust, noProgress, detach)
+      .withHelp(
+        "Submit a job that syncs the club's members and reports what changed (current club, --club a,b, or --all " +
+          "managed clubs)"
+      )
+      .map { case (server, since, until, trust, clubs, clubIdOption, all, noProgress, detach) =>
+        Membership(
+          server = server,
+          clubs = clubs,
+          clubIdOption = clubIdOption,
+          all = all,
+          since = since,
+          until = until,
+          trustUsernames = trust,
+          noProgress = noProgress,
+          detach = detach
+        )
       }
 
   private def history(default: String): Command[CliCommand] =

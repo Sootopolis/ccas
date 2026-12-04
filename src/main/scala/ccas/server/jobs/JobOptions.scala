@@ -5,7 +5,7 @@ import zio.json.{jsonNoExtraFields, DeriveJsonCodec, JsonCodec}
 
 import ccas.analysis.apps.clubdata.ClubDataApp
 import ccas.analysis.apps.history.HistoryApp
-import ccas.analysis.apps.membership.MembershipApp
+import ccas.analysis.apps.membership.{MembershipApp, ReportRange}
 import ccas.analysis.apps.recruitment.RecruitmentApp
 import ccas.analysis.apps.ref.RefApp
 import ccas.analysis.tables.{RecruitmentAlias, RunTrigger}
@@ -69,21 +69,33 @@ object JobOptions {
   }
 
   @jsonNoExtraFields
-  final case class MembershipOptions(trustUsernames: Option[Boolean]) {
+  final case class MembershipOptions(
+    trustUsernames: Option[Boolean],
+    since: Option[String],
+    until: Option[String]
+  ) {
 
-    def effect(trigger: RunTrigger): ClubJobEffect =
-      (club, jobRunIdOption) =>
-        MembershipApp.reconcileAndReport(
-          clubSlug = club.slug,
-          expectedClubIdOption = Some(club.clubId),
-          trustUsernames = trustUsernames.getOrElse(true),
-          trigger = trigger,
-          jobRunIdOption = jobRunIdOption
-        )
+    private def trusts: Boolean = trustUsernames.getOrElse(true)
+
+    /** A reconcile and its report, or with `since` a report on those dates. Dates that make no range are refused here,
+      * before a job is submitted.
+      */
+    def effect(trigger: RunTrigger): IO[BadRequestException, ClubJobEffect] =
+      ReportRange.parse(since, until).map {
+        case Some(range) => (club, jobRunIdOption) => MembershipApp.reportRange(club, range, trusts, jobRunIdOption)
+        case None =>
+          (club, jobRunIdOption) =>
+            MembershipApp.reconcileAndReport(
+              club = club,
+              trustUsernames = trusts,
+              trigger = trigger,
+              jobRunIdOption = jobRunIdOption
+            )
+      }
   }
   object MembershipOptions {
     given JsonCodec[MembershipOptions] = DeriveJsonCodec.gen
-    val Default: MembershipOptions     = MembershipOptions(None)
+    val Default: MembershipOptions     = MembershipOptions(None, None, None)
   }
 
   @jsonNoExtraFields

@@ -208,6 +208,8 @@ object TestRoutes extends ZIOSpecDefault {
     testRecruitmentSuccess,
     testRecruitmentRefusesUnmanagedClub,
     testMembershipRefusesUnmanagedClub,
+    testMembershipRefusesDatesThatMakeNoRange,
+    testMembershipTakesARange,
     testRecruitmentConflict,
     testRecruitmentBadJson,
     testMembershipSingleClub,
@@ -291,20 +293,62 @@ object TestRoutes extends ZIOSpecDefault {
   private def testMembershipRefusesUnmanagedClub =
     test("POST /api/jobs/membership refuses a club that is not managed") {
       for {
-        _ <- unmanageClubs
-        response <- JobRoutes.routes.runZIO(
-          jsonRequest(
-            Method.POST,
-            "/api/jobs/membership",
-            """{"clubs":[{"kind":"by_slug","slug":"test-club"}],"options":{}}"""
-          )
-        )
-        parsed <- response.body.asString.map(_.fromJson[List[ClubJobResult]])
+        _        <- unmanageClubs
+        response <- membershipOn("{}")
+        parsed   <- response.body.asString.map(_.fromJson[List[ClubJobResult]])
       } yield assertTrue(
         parsed.toOption.get.head.jobIdOption.isEmpty,
         parsed.toOption.get.head.error.exists(_.contains("is not managed"))
       )
     }
+
+  private def membershipOn(options: String) =
+    JobRoutes.routes.runZIO(
+      jsonRequest(
+        Method.POST,
+        "/api/jobs/membership",
+        s"""{"clubs":[{"kind":"by_slug","slug":"test-club"}],"options":$options}"""
+      )
+    )
+
+  private def testMembershipRefusesDatesThatMakeNoRange =
+    test("--until without --since, and a range that runs backwards, are refused before a job is submitted") {
+      val refusals = List(
+        """{"until":"2026-11-01"}"""                      -> "'until' requires 'since'",
+        """{"since":"2026-11-02","until":"2026-11-01"}""" -> "'since' must be before 'until'",
+        """{"since":"2026-11-01","until":"2026-11-01"}""" -> "'since' must be before 'until'",
+        """{"since":"2999-01-01"}"""                      -> "'since' must be in the past",
+        """{"since":"2999-01-01","until":"2999-02-01"}""" -> "'since' must be in the past",
+        """{"since":""}"""                                -> "Invalid 'since'",
+        """{"since":"2026-11-01","until":"1 December"}""" -> "Invalid 'until'"
+      )
+      for {
+        _      <- ensureManagedClubs
+        fake   <- getFakeRunner
+        _      <- fake.setNextAction(Action.Succeed)
+        before <- fake.recentJobs(Int.MaxValue)
+        answers <- ZIO.foreach(refusals) { (options, message) =>
+          membershipOn(options).flatMap(response => response.body.asString.map((response.status, _, message)))
+        }
+        after <- fake.recentJobs(Int.MaxValue)
+      } yield assertTrue(
+        answers.forall((status, body, message) => status == Status.BadRequest && body.contains(message)),
+        after.size == before.size
+      )
+    } @@ TestAspect.withLiveClock
+
+  private def testMembershipTakesARange =
+    test("POST /api/jobs/membership takes a range, or a start alone") {
+      for {
+        _    <- ensureManagedClubs
+        fake <- getFakeRunner
+        _    <- fake.setNextAction(Action.Succeed)
+        responses <- ZIO.foreach(
+          List("""{"since":"2025-11-01","until":"2025-12-01T12:00:00Z"}""", """{"since":"2025-11-01"}""")
+        )(membershipOn)
+        results <- ZIO.foreach(responses)(_.body.asString.map(_.fromJson[List[ClubJobResult]]))
+      } yield assertTrue(results.forall(_.exists(_.forall(_.jobIdOption.isDefined))))
+    } @@ TestAspect.withLiveClock
 
   private def testRecruitmentBadJson = test("POST /api/jobs/recruitment bad JSON") {
     for {
@@ -314,17 +358,11 @@ object TestRoutes extends ZIOSpecDefault {
 
   private def testMembershipSingleClub = test("POST /api/jobs/membership single club") {
     for {
-      _    <- ensureManagedClubs
-      fake <- getFakeRunner
-      _    <- fake.setNextAction(Action.Succeed)
-      response <- JobRoutes.routes.runZIO(
-        jsonRequest(
-          Method.POST,
-          "/api/jobs/membership",
-          """{"clubs":[{"kind":"by_slug","slug":"test-club"}],"options":{}}"""
-        )
-      )
-      body <- response.body.asString
+      _        <- ensureManagedClubs
+      fake     <- getFakeRunner
+      _        <- fake.setNextAction(Action.Succeed)
+      response <- membershipOn("{}")
+      body     <- response.body.asString
       parsed = body.fromJson[List[ClubJobResult]]
     } yield {
       val results = parsed.toOption.get

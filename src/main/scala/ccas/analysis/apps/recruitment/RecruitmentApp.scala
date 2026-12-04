@@ -193,7 +193,6 @@ object RecruitmentApp extends ZIOAppDefault {
       _ <- MembershipApp.reconcile(
         clubSlug = clubSlug,
         expectedClubIdOption = expectedClubIdOption,
-        trigger = RunTrigger.Dependency,
         jobRunIdOption = jobRunIdOption
       )
       client <- ZIO.service[ChessComClient]

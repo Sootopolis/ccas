@@ -23,8 +23,28 @@ object TestScheduleParams extends ZIOSpecDefault {
     testUnknownKeyFails,
     testJobNeedsAClubExactlyForClubKinds,
     testJobRefusesRecruitmentZeroTimeLimit,
-    testJobRefusesClubDataNegativeMinAge
+    testJobRefusesClubDataNegativeMinAge,
+    testJobRefusesMembershipDates
   )
+
+  private def testJobRefusesMembershipDates =
+    test("a Membership schedule with a since, an until or both is refused, and one without is not") {
+      def refusal(params: String) =
+        ScheduleParams.job(JobKind.Membership, Some(params)).either.map(_.left.toOption.map(_.getMessage))
+      for {
+        dated <- ZIO.foreach(
+          List(
+            """{"since":"1969-11-01"}""",
+            """{"until":"1969-12-01"}""",
+            """{"since":"1969-11-01","until":"1969-12-01"}"""
+          )
+        )(refusal)
+        undated <- refusal("""{"trustUsernames":false}""")
+      } yield assertTrue(
+        dated.forall(_.exists(_.startsWith("A Membership schedule takes no 'since' or 'until'"))),
+        undated.isEmpty
+      )
+    }
 
   // A schedule is the only way ClubData's options are given.
   private def testJobRefusesClubDataNegativeMinAge =
