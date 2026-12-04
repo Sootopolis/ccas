@@ -15,6 +15,7 @@ import ccas.server.jobs.JobKind
 import ccas.server.jobs.JobKind.given
 import ccas.server.scheduler.MisfirePolicy.given
 import ccas.server.scheduler.TriggerType.given
+import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO}
 
@@ -56,7 +57,8 @@ final case class JobSchedule(
         val zone = ZoneId.of(timezone.getOrElse(throw new IllegalStateException(s"Cron schedule $id has no timezone")))
         val mp   = misfirePolicy.getOrElse(throw new IllegalStateException(s"Cron schedule $id has no misfire_policy"))
         val expr = cron4s.Cron.parse(raw).fold(
-          err => throw new IllegalStateException(s"Cron schedule $id has an invalid cron_expr '$raw': $err"),
+          err =>
+            throw new IllegalStateException(s"Cron schedule $id has an invalid cron_expr '$raw': ${err.safeMessage}"),
           identity
         )
         ScheduleTrigger.Cron(expr, zone, mp)
@@ -203,12 +205,15 @@ object JobSchedule {
       lastRunAt = lastRunAt
     )
 
+  /** A club's schedules belong to its managed marker: none exists without one, and unmanaging the club deletes them
+    * (#106, #565).
+    */
   def createTable: ZIO[PostgresClient, SQLException, Int] =
     transactZIO {
       sql"""CREATE TABLE IF NOT EXISTS job_schedule (
               id              BIGSERIAL PRIMARY KEY,
               kind            TEXT NOT NULL,
-              club_id         BIGINT REFERENCES club (club_id) ON DELETE RESTRICT,
+              club_id         BIGINT REFERENCES managed_club (club_id) ON DELETE CASCADE,
               params          TEXT,
               trigger_type    TEXT NOT NULL DEFAULT 'Interval',
               interval_hours  SMALLINT,
@@ -333,14 +338,5 @@ object JobSchedule {
   def delete(id: Long): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
       sql"DELETE FROM job_schedule WHERE id = $id".update.run()
-    }
-
-  /** Deletes all per-club schedule rows for one club (any kind). Used on unmanage (#106) so a club's
-    * History/Membership — and any user-created per-club — schedules stop firing once it is no longer managed.
-    * Global rows (`club_id IS NULL`) are untouched. Returns rows deleted.
-    */
-  def deleteByClub(clubId: ClubId): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"DELETE FROM job_schedule WHERE club_id = $clubId".update.run()
     }
 }

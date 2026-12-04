@@ -3,6 +3,7 @@ package ccas.server.scheduler
 import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
 import com.augustnagro.magnum.sql
+import org.postgresql.util.PSQLState
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.tables.{Club, ManagedClub}
@@ -39,9 +40,8 @@ object TestJobScheduleSql extends ZIOSpecDefault {
     testSeedPerClubRespectsEnabled,
     testSeedPerClubPreservesExisting,
     testEnsureTablesSeedsManagedOnly,
-    testDeleteByClubRemovesAllKinds,
-    testDeleteByClubLeavesOtherClubs,
-    testDeleteByClubLeavesGlobalRows
+    testUnmanagedRefused,
+    testUnmanagingDeletesSchedules
   ).provideShared(
     FreshSchemaLayer(schema = "test_job_schedule", onInit = ServerTables.ensureTables),
     Settings.live
@@ -60,6 +60,8 @@ object TestJobScheduleSql extends ZIOSpecDefault {
     _ <- connectZIO(sql"DELETE FROM job_schedule".update.run())
     _ <- Club.upsert(Club(clubIdA, Times.t0, ClubSlug("club-a"), "Club A", None, None, None))
     _ <- Club.upsert(Club(clubIdB, Times.t0, ClubSlug("club-b"), "Club B", None, None, None))
+    _ <- ManagedClub.markManaged(clubIdA, Times.t0)
+    _ <- ManagedClub.markManaged(clubIdB, Times.t0)
   } yield ()
 
   // --- Tests ---
@@ -511,61 +513,39 @@ object TestJobScheduleSql extends ZIOSpecDefault {
       )
     }
 
-  private def testDeleteByClubRemovesAllKinds =
-    test("deleteByClub removes all per-club rows for the club (any kind)") {
+  private def testUnmanagedRefused =
+    test("a schedule for a club that is not managed is refused by the database") {
       for {
-        _ <- deleteAll
-        _ <- JobSchedule.seedPerClubIfAbsent(
-          clubIdA,
-          ScheduleSeed(kind = JobKind.History, intervalHours = 24, enabled = true)
-        )
-        _ <- JobSchedule.seedPerClubIfAbsent(
-          clubIdA,
-          ScheduleSeed(kind = JobKind.Membership, intervalHours = 24, enabled = true)
-        )
-        n   <- JobSchedule.deleteByClub(clubIdA)
-        all <- JobSchedule.selectAll
-      } yield assertTrue(n == 2, !all.exists(_.clubIdOption.contains(clubIdA)))
+        _      <- deleteAll
+        _      <- ManagedClub.delete(clubIdB)
+        result <- JobSchedule.insert(every24h(JobKind.Recruitment, Some(clubIdB))).either
+        rows   <- JobSchedule.selectAll
+      } yield assertTrue(
+        result.left.exists(_.getSQLState == PSQLState.FOREIGN_KEY_VIOLATION.getState),
+        rows.isEmpty
+      )
     }
 
-  private def testDeleteByClubLeavesOtherClubs =
-    test("deleteByClub leaves other clubs' rows untouched") {
+  private def testUnmanagingDeletesSchedules =
+    test("unmanaging a club deletes its schedules of every kind, and leaves other clubs' and clubless ones") {
       for {
-        _ <- deleteAll
-        _ <- JobSchedule.seedPerClubIfAbsent(
-          clubIdA,
-          ScheduleSeed(kind = JobKind.History, intervalHours = 24, enabled = true)
-        )
-        _ <- JobSchedule.seedPerClubIfAbsent(
-          clubIdB,
-          ScheduleSeed(kind = JobKind.History, intervalHours = 24, enabled = true)
-        )
-        n  <- JobSchedule.deleteByClub(clubIdA)
-        ra <- perClubRows(JobKind.History, clubIdA)
-        rb <- perClubRows(JobKind.History, clubIdB)
-      } yield assertTrue(n == 1, ra.isEmpty, rb.size == 1)
-    }
-
-  private def testDeleteByClubLeavesGlobalRows =
-    test("deleteByClub leaves global (club_id NULL) rows untouched") {
-      for {
-        _ <- deleteAll
-        _ <- JobSchedule.seedPerClubIfAbsent(
-          clubIdA,
-          ScheduleSeed(kind = JobKind.History, intervalHours = 24, enabled = true)
-        )
-        _  <- JobSchedule.seedGlobalIfAbsent(ScheduleSeed(kind = JobKind.MatchRef, intervalHours = 24, enabled = true))
-        n  <- JobSchedule.deleteByClub(clubIdA)
-        ra <- perClubRows(JobKind.History, clubIdA)
-        glob <- globalRows(JobKind.MatchRef)
-      } yield assertTrue(n == 1, ra.isEmpty, glob.size == 1)
+        _    <- deleteAll
+        _    <- JobSchedule.insert(every24h(JobKind.History, Some(clubIdA)))
+        _    <- JobSchedule.insert(every24h(JobKind.Recruitment, Some(clubIdA)))
+        _    <- JobSchedule.insert(every24h(JobKind.History, Some(clubIdB)))
+        _    <- JobSchedule.insert(every24h(JobKind.MatchRef, None))
+        _    <- ManagedClub.delete(clubIdA)
+        rows <- JobSchedule.selectAll
+      } yield assertTrue(
+        rows.map(s => (s.kind, s.clubIdOption)) == List((JobKind.History, Some(clubIdB)), (JobKind.MatchRef, None))
+      )
     }
 
   private def testEnsureTablesSeedsManagedOnly =
     test("ensureTables seeds History+Membership for managed clubs only") {
       for {
         _  <- deleteAll
-        _  <- ManagedClub.markManaged(clubIdA, Times.t0)
+        _  <- ManagedClub.delete(clubIdB)
         _  <- ServerTables.ensureTables
         ha <- perClubRows(JobKind.History, clubIdA)
         ma <- perClubRows(JobKind.Membership, clubIdA)

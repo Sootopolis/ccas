@@ -10,7 +10,7 @@ import ccas.analysis.apps.ClubQuery
 import ccas.analysis.apps.stats.StatsApp
 import ccas.server.routes.RouteHelpers.*
 import ccas.utils.client.ChessComClient
-import ccas.utils.errors.{BadRequestException, ConflictException}
+import ccas.utils.errors.BadRequestException
 import ccas.utils.sql.PostgresClient
 
 object StatsRoutes {
@@ -45,10 +45,7 @@ object StatsRoutes {
         until        <- dateParam(req, UntilParam)
         periodOption <- StatsApp.period(since, until)
         result <- ClubRequest.run(query) { club =>
-          ClubRequest.unmanagedRefusal(club).flatMap {
-            case Some(refusal) => ZIO.fail(ConflictException(refusal))
-            case None          => StatsApp.contributions(club.clubId, periodOption)
-          }
+          ClubRequest.requireManaged(club) *> StatsApp.contributions(club.clubId, periodOption)
         }
       } yield jsonResponse(Status.Ok, result)
     }

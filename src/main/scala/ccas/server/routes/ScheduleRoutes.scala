@@ -205,31 +205,76 @@ object ScheduleRoutes {
   ): IO[BadRequestException, ScheduledJob] =
     ScheduleParams.job(kind, params).mapError(e => BadRequestException(s"$refusal: ${e.safeMessage}"))
 
-  // Checks the params the row will hold, stored ones included: a rule tightened since they were written would fail them
-  // at every fire. A row left disabled never fires, so disabling one without new params always succeeds (#556).
-  private def checkUpdateParams(existing: JobSchedule, body: UpdateScheduleRequest): IO[BadRequestException, Unit] = {
+  /** Writes the update, then checks the row it made. A refusal rolls the write back. */
+  private def updateChecked(
+    existing: JobSchedule,
+    body: UpdateScheduleRequest,
+    args: UpdateArgs
+  ): RIO[PostgresClient, JobSchedule] =
+    PostgresClient.withTransaction {
+      for {
+        _ <- JobSchedule.update(
+          id = existing.id,
+          intervalHours = args.intervalHours,
+          cronExpr = args.cronExpr,
+          timezone = args.timezone,
+          misfirePolicy = args.misfirePolicy,
+          enabled = args.enabled,
+          params = args.params
+        )
+        updated <- JobSchedule
+          .selectId(existing.id)
+          .someOrFail(NotFoundException(s"Schedule ${existing.id} not found"))
+        _ <- checkUpdated(existing, body, updated)
+      } yield updated
+    }
+
+  // Checks the row as the update leaves it, stored fields included: a rule tightened since they were written would fail
+  // them at every fire. A row left disabled never fires, so disabling one without new params always succeeds (#556).
+  private def checkUpdated(
+    existing: JobSchedule,
+    body: UpdateScheduleRequest,
+    updated: JobSchedule
+  ): IO[BadRequestException, Unit] = {
     val stored = s"the stored ${existing.kind} params can't run"
     val refusal =
       if (body.params.isDefined) { s"invalid ${existing.kind} params" }
       else if (existing.enabled) { s"$stored (send new params, or \"enabled\": false)" }
       else { s"$stored, so it stays disabled (send new params to enable it)" }
-    ZIO.whenDiscard(body.params.isDefined || body.enabled.getOrElse(existing.enabled)) {
-      checkParams(existing.kind, body.params.orElse(existing.params), refusal)
+    val orDisable =
+      if (existing.enabled) { ", or send \"enabled\": false" }
+      else { "" }
+    ZIO.whenDiscard(body.params.isDefined || updated.enabled) {
+      for {
+        job <- checkParams(updated.kind, updated.params, refusal)
+        _   <- ZIO.whenDiscard(updated.enabled)(checkStoredClubAndTrigger(updated, job, orDisable))
+      } yield ()
     }
+  }
+
+  // The request's own cron and timezone have passed by now, so a trigger that can't be read is a stored one (#560).
+  private def checkStoredClubAndTrigger(
+    updated: JobSchedule,
+    job: ScheduledJob,
+    orDisable: String
+  ): IO[BadRequestException, Unit] = {
+    val recreate = s"an update can't change a schedule's club, so remove schedule ${updated.id} and add it again"
+    for {
+      _ <- checkClub(updated.kind, job, updated.clubIdOption.isDefined)
+        .mapError(misfit => BadRequestException(s"$misfit; $recreate$orDisable"))
+      _ <- ZIO.attempt(updated.trigger).mapError { e =>
+        BadRequestException(s"the stored trigger can't run (${e.safeMessage}): send a new cron or timezone$orDisable")
+      }
+    } yield ()
   }
 
   // A club-scoped schedule without a club would fail at every fire, and a clubless one would store a club its job
   // ignores (#551).
-  private def checkClub(
-    kind: JobKind,
-    job: ScheduledJob,
-    clubOption: Option[ClubQuery]
-  ): IO[BadRequestException, Unit] =
-    (job, clubOption) match {
-      case (_: ScheduledJob.ForClub, None) => ZIO.fail(BadRequestException(s"a $kind schedule needs a club"))
-      case (_: ScheduledJob.Clubless, Some(_)) =>
-        ZIO.fail(BadRequestException(s"a $kind schedule takes no club: it covers every club"))
-      case _ => ZIO.unit
+  private def checkClub(kind: JobKind, job: ScheduledJob, hasClub: Boolean): IO[String, Unit] =
+    job match {
+      case _: ScheduledJob.ForClub if !hasClub => ZIO.fail(s"a $kind schedule needs a club")
+      case _: ScheduledJob.Clubless if hasClub => ZIO.fail(s"a $kind schedule takes no club: it covers every club")
+      case _                                   => ZIO.unit
     }
 
   private def persist(
@@ -289,11 +334,11 @@ object ScheduleRoutes {
         now              <- Clock.instant
         clubless         <- ZIO.fromEither(buildCreate(kind, body, now)).mapError(BadRequestException(_))
         job              <- checkParams(kind, body.params, s"invalid $kind params")
-        _                <- checkClub(kind, job, body.clubOption)
+        _                <- checkClub(kind, job, body.clubOption.isDefined).mapError(BadRequestException(_))
         resolutionOption <- ZIO.foreach(body.clubOption)(ClubRequest.resolve)
         scheduleOption <- resolutionOption.map(_.runnable) match {
           case Some(Left(_))     => ZIO.none
-          case Some(Right(club)) => persist(clubless, Some(club)).asSome
+          case Some(Right(club)) => ClubRequest.requireManaged(club) *> persist(clubless, Some(club)).asSome
           case None              => persist(clubless, None).asSome
         }
         status =
@@ -306,18 +351,8 @@ object ScheduleRoutes {
         body     <- parseJsonBody[UpdateScheduleRequest](req)
         existing <- JobSchedule.selectId(id).someOrFail(NotFoundException(s"Schedule $id not found"))
         args     <- ZIO.fromEither(buildUpdate(existing, body)).mapError(BadRequestException(_))
-        _        <- checkUpdateParams(existing, body)
-        _ <- JobSchedule.update(
-          id = id,
-          intervalHours = args.intervalHours,
-          cronExpr = args.cronExpr,
-          timezone = args.timezone,
-          misfirePolicy = args.misfirePolicy,
-          enabled = args.enabled,
-          params = args.params
-        )
-        _       <- JobScheduler.recheck
-        updated <- JobSchedule.selectId(id).someOrFail(NotFoundException(s"Schedule $id not found"))
+        updated  <- updateChecked(existing, body, args)
+        _        <- JobScheduler.recheck
       } yield jsonResponse(Status.Ok, ScheduleResponse.fromSchedule(updated))
     },
     Method.DELETE / "api" / "schedules" / long("id") -> handler { (id: Long, _: Request) =>
