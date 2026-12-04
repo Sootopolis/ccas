@@ -12,6 +12,7 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 import ccas.analysis.apps.NamedClub
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
+import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, BodyStore}
@@ -362,6 +363,28 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       } yield assertTrue(
         forOtherClub.isDefined,
         forOurClub.isEmpty
+      )
+    },
+    test("RecruitmentCandidate selectInvitesByClub returns every invite each player had, and only this club's") {
+      val otherClub = Club(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club", None, None, None)
+      def invited(runId: RecruitmentRunId, playerId: PlayerId, at: Instant) =
+        RecruitmentCandidate.insert(RecruitmentCandidate(runId, playerId, at, CandidateOutcome.Invited, None, None))
+      for {
+        _          <- seedDb
+        _          <- Club.upsert(otherClub)
+        _          <- ZIO.foreachDiscard(List(pid0, pid1, pid2))(seedPlayer(_))
+        criteriaId <- seedCriteria(makeCriteria())
+        first      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        second     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t1, None, None)
+        other      <- RecruitmentRun.insert(sourceClubId, criteriaId, RunTrigger.Cli, Times.t2, None, None)
+        _       <- invited(first, pid0, Times.t0) *> invited(second, pid0, Times.t1) *> invited(first, pid1, Times.t0)
+        _       <- invited(other, pid1, Times.t2) *> invited(other, pid2, Times.t2)
+        invites <- RecruitmentCandidate.selectInvitesByClub(List(pid0, pid1, pid2), clubId)
+        none    <- RecruitmentCandidate.selectInvitesByClub(Nil, clubId)
+      } yield assertTrue(
+        invites.map(invite => invite.playerId -> invite.evaluatedAt) ==
+          List(pid0 -> Times.t0, pid0 -> Times.t1, pid1 -> Times.t0),
+        none.isEmpty
       )
     },
     test("defaultDaily round-trips through DB via insert/selectId") {

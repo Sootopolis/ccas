@@ -14,6 +14,7 @@ import ccas.analysis.apps.stats.StatsReport
 import ccas.analysis.apps.stats.StatsUtils.{MemberContribution, PlayerBoardStats}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
 import ccas.cli.config.{CliConfig, ConfigWriter, CurrentClubRef}
+import ccas.server.jobs.JobOptions.MembershipOptions
 import ccas.server.routes.{ClubRequest, ClubResult}
 import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
@@ -73,7 +74,13 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       paramsNaming(req).map(onlyFor(asked, FakeCcasServer.json(ClubResult(asked.describe, resolution, removed))))
     }
 
-  private def membershipSubmit(asked: ClubQuery, resolution: ClubResolution, jobId: String): Route[Any, Nothing] =
+  // Answers only the options it expects, as it does the club.
+  private def membershipSubmit(
+    asked: ClubQuery,
+    resolution: ClubResolution,
+    options: MembershipOptions,
+    jobId: String
+  ): Route[Any, Nothing] =
     Method.POST / "api" / "jobs" / "membership" -> handler { (req: Request) =>
       val result = ClubJobResult(
         club = asked.describe,
@@ -81,7 +88,9 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
         error = None,
         resolution = resolution
       )
-      bodyNaming[MembershipRequest](req)(_.clubs.head).map(onlyFor(asked, FakeCcasServer.json(List(result))))
+      req.body.asString.orDie
+        .map(_.fromJson[MembershipRequest].toOption.filter(_.options == options).map(_.clubs.head))
+        .map(onlyFor(asked, FakeCcasServer.json(List(result))))
     }
 
   // Answers only the dates it expects, as it does the club.
@@ -106,6 +115,18 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     }
 
   // --- Running a command ---
+
+  private val membership = CliCommand.Membership(
+    server = FakeCcasServer.Url,
+    clubs = List("team-alpha"),
+    clubIdOption = None,
+    all = false,
+    since = None,
+    until = None,
+    trustUsernames = None,
+    noProgress = false,
+    detach = true
+  )
 
   /** What a command left behind. `cachedOption` is `None` when there is no clubs cache at all. */
   private final case class Ran(
@@ -311,17 +332,18 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
         )
       }
     ),
+    test("membership sends its dates") {
+      val dated   = membership.copy(since = Some("2026-11-01"), until = Some("2026-12-01"))
+      val options = MembershipOptions(trustUsernames = None, since = dated.since, until = dated.until)
+      val submit  = membershipSubmit(byAlphaName, ClubResolution.Known(alpha), options, "job-8")
+      for {
+        wiring <- TempWiring(Routes(submit, managedClubs(Nil)))
+        ran    <- run(wiring, None, dated)
+      } yield assertTrue(ran.code == ExitCode.success, ran.recentJobs == List("job-8"))
+    },
     test("a detached submit records its job id for completion") {
-      val membership = CliCommand.Membership(
-        server = FakeCcasServer.Url,
-        clubs = List("team-alpha"),
-        clubIdOption = None,
-        all = false,
-        trustUsernames = None,
-        noProgress = false,
-        detach = true
-      )
-      val routes = Routes(membershipSubmit(byAlphaName, ClubResolution.Known(alpha), "job-7"), managedClubs(Nil))
+      val submit = membershipSubmit(byAlphaName, ClubResolution.Known(alpha), MembershipOptions.Default, "job-7")
+      val routes = Routes(submit, managedClubs(Nil))
       for {
         wiring <- TempWiring(routes)
         ran    <- run(wiring, None, membership)

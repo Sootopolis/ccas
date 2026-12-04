@@ -7,9 +7,15 @@ import com.augustnagro.magnum.sql
 import zio.{Chunk, RIO, ZIO}
 import zio.http.*
 
-import ccas.analysis.apps.TestTimes
-import ccas.analysis.apps.membership.MembershipChange.{MemberChange, MemberChangeSummary, StoredRoster}
+import ccas.analysis.apps.{NamedClub, TestTimes}
+import ccas.analysis.apps.membership.MembershipChange.{
+  MemberChange,
+  MemberChangeSummary,
+  ReconciliationResult,
+  StoredRoster
+}
 import ccas.analysis.apps.membership.MembershipClassify.{PhaseBResult, PhaseCResult}
+import ccas.analysis.apps.membership.MembershipReport.ReportResult
 import ccas.analysis.tables.{
   CandidateOutcome,
   Club,
@@ -43,6 +49,8 @@ object TestMembershipAppSupport {
   val clubId = ClubId(500)
   val club   = Club(clubId, TestTimes.t0, ClubSlug("test-club"), "Test Club", None, None, None)
 
+  val namedClub = NamedClub(clubId, club.slug)
+
   val otherClubId = ClubId(501)
   val otherClub   = Club(otherClubId, TestTimes.t0, ClubSlug("other-club"), "Other Club", None, None, None)
 
@@ -53,6 +61,14 @@ object TestMembershipAppSupport {
     Chunk.from(changes).zipWithIndex.map { case ((name, change), index) =>
       MemberChangeSummary(PlayerId(PlayerId.unwrap(pid0) + index), Username(name), Chunk(change))
     }
+
+  /** A reconcile's report as its job log reads, without each line's time. */
+  def reconciliationText(result: ReconciliationResult): String =
+    MembershipReport.reconciliationReportLines(result, invitations = Map.empty).map(_ + "\n").mkString
+
+  /** A date-range report as its job log reads, without each line's time. */
+  def rangeText(result: ReportResult): String =
+    MembershipReport.reportLines(namedClub, TestTimes.t0, TestTimes.t3, result).map(_ + "\n").mkString
 
   val emptyStoredRoster: StoredRoster = StoredRoster(
     membersByPlayerId = Map.empty,

@@ -3,7 +3,7 @@ package ccas.analysis.apps.membership
 import java.sql.SQLException
 import java.time.{Duration as JDuration, Instant}
 
-import zio.{Chunk, RIO, UIO, ZIO}
+import zio.{Chunk, Clock, RIO, UIO, ZIO}
 
 import ccas.analysis.apps.NamedClub
 import ccas.analysis.apps.membership.MembershipChange.*
@@ -25,11 +25,11 @@ private[membership] object MembershipReport {
     inferred: List[InferredMember],
     memberCountAtStart: Int,
     memberCountAtEnd: Int,
-    invitations: Map[PlayerId, Instant]
+    invitations: Map[PlayerId, List[Instant]]
   )
 
   /** Counts come from the rows alone, so each change in them has an event in `summaries` behind it. */
-  def report(club: NamedClub, since: Instant, until: Instant): RIO[PostgresClient, ReportResult] =
+  def report(club: NamedClub, range: ReportRange): RIO[PostgresClient, ReportResult] =
     for {
       members   <- ClubMember.selectClub(club.clubId)
       sightings <- ClubMatchBoard.selectSightings(club.clubId)
@@ -39,20 +39,25 @@ private[membership] object MembershipReport {
       // Only rows are classified, so only their players' states are read; an inferred membership needs just a name.
       states <- PlayerSnapshot.selectHistory(memberIds)
       names  <- PlayerName.selectPlayers((memberIds ++ inferred.map(_.playerId)).distinct)
-      summaries   = classifyFromDb(club.clubId, members, inferred, states, names, since, until)
-      overlapping = inferredOverlapping(inferred, names, since, until)
+      summaries   = classifyFromDb(club.clubId, members, inferred, states, names, range)
+      overlapping = inferredOverlapping(inferred, names, range)
       invitations  <- lookupJoinInvitations(club.clubId, summaries)
-      countAtStart <- ClubMember.countAt(club.clubId, since)
-      countAtEnd   <- ClubMember.countAt(club.clubId, until)
+      countAtStart <- ClubMember.countAt(club.clubId, range.since)
+      countAtEnd <- range.until match {
+        case Some(until) => ClubMember.countAt(club.clubId, until)
+        case None        => ZIO.succeed(members.count(_.countedUntil.isEmpty))
+      }
       result = ReportResult(summaries, overlapping, countAtStart, countAtEnd, invitations)
-      _ <- logReport(club, since, until, result)
+      now <- Clock.instant
+      _   <- logReport(club, range.since, range.until.getOrElse(now), result)
     } yield result
 
-  /** What a date-range report writes to its job log, which streams to the CLI. */
   def logReport(club: NamedClub, since: Instant, until: Instant, rr: ReportResult): UIO[Unit] =
-    logOf(List(s"=== Report for ${club.slug} from $since to $until ===", memberCount(rr)) :: rangeBlocks(rr))
+    log(reportLines(club, since, until, rr))
 
-  def formatReport(rr: ReportResult): String = fileOf(List(memberCount(rr)) :: rangeBlocks(rr))
+  /** What a date-range report writes to its job log, which streams to the CLI. */
+  def reportLines(club: NamedClub, since: Instant, until: Instant, rr: ReportResult): List[String] =
+    layout(List(s"=== Report for ${club.slug} from $since to $until ===", memberCount(rr)) :: rangeBlocks(rr))
 
   /** The rows' member count at each end of the range. A hidden row counts until its `lastSeen`, so this is not the
     * roster a reconcile counts.
@@ -69,25 +74,22 @@ private[membership] object MembershipReport {
     else { blocks }
   }
 
-  /** A report's lines, its blocks with a blank line between each, so its file and its job log are spaced alike. */
+  /** A report's lines, its blocks with a blank line between each. */
   private def layout(blocks: List[List[String]]): List[String] = blocks.flatMap("" :: _).drop(1)
 
-  private def fileOf(blocks: List[List[String]]): String = layout(blocks).map(_ + "\n").mkString
-
-  private def logOf(blocks: List[List[String]]): UIO[Unit] = ZIO.foreachDiscard(layout(blocks))(ZIO.logInfo(_))
+  private def log(lines: List[String]): UIO[Unit] = ZIO.foreachDiscard(lines)(ZIO.logInfo(_))
 
   private def signed(n: Int): String = if (n >= 0) s"+$n" else n.toString
 
-  /** Each of `inferred` that overlaps `[since, until]`, under its player's name now, earliest first. */
+  /** Each of `inferred` that overlaps `range`, under its player's name now, earliest first. */
   private def inferredOverlapping(
     inferred: List[InferredMembership],
     names: List[PlayerName],
-    since: Instant,
-    until: Instant
+    range: ReportRange
   ): List[InferredMember] = {
     val namesByPlayer = names.groupBy(_.playerId)
     inferred
-      .filter(membership => !membership.firstMatch.isAfter(until) && !membership.lastMatch.isBefore(since))
+      .filter(membership => range.overlaps(membership.firstMatch, Some(membership.lastMatch)))
       .sortBy(_.firstMatch)
       .map { membership =>
         InferredMember(
@@ -109,32 +111,20 @@ private[membership] object MembershipReport {
     Option.when(lines.nonEmpty)("[INFERRED FROM MATCHES]").toList ++ lines
   }
 
-  def reportReconciliation(
+  def logReconciliation(result: ReconciliationResult, invitations: Map[PlayerId, List[Instant]]): UIO[Unit] =
+    log(reconciliationReportLines(result, invitations))
+
+  /** What a reconcile's report writes to its job log, which streams to the CLI. */
+  def reconciliationReportLines(
     result: ReconciliationResult,
-    invitations: Map[PlayerId, Instant]
-  ): UIO[Unit] = {
+    invitations: Map[PlayerId, List[Instant]]
+  ): List[String] = {
     val duration = JDuration.between(result.startedAt, result.completedAt)
     // The log's own times have no date, and a change this run noticed carries none.
-    val times = List(s"Started:              ${result.startedAt}", s"Duration:             ${duration.display}")
-    logOf(("=== Reconciliation Complete ===" :: times ++ totals(result)) :: reconciliationBlocks(result, invitations))
+    val times  = List(s"Started:              ${result.startedAt}", s"Duration:             ${duration.display}")
+    val header = "=== Reconciliation Complete ===" :: times ++ totals(result)
+    layout(header :: sections(reconciliationLines(result, invitations)) ++ listSections(result))
   }
-
-  def formatReconciliation(result: ReconciliationResult, invitations: Map[PlayerId, Instant]): String = {
-    val duration = JDuration.between(result.startedAt, result.completedAt)
-    val times = List(
-      s"Started:   ${result.startedAt}",
-      s"Completed: ${result.completedAt}",
-      s"Duration:  ${duration.display}"
-    )
-    fileOf(times :: ("=== Reconciliation Complete ===" :: totals(result)) :: reconciliationBlocks(result, invitations))
-  }
-
-  /** A reconcile's blocks after its header. */
-  private def reconciliationBlocks(
-    result: ReconciliationResult,
-    invitations: Map[PlayerId, Instant]
-  ): List[List[String]] =
-    sections(reconciliationLines(result, invitations)) ++ listSections(result)
 
   private def totals(result: ReconciliationResult): List[String] = {
     val movement = result.rosterMovement
@@ -190,13 +180,15 @@ private[membership] object MembershipReport {
   /** The lines `summaries`' changes make, one per event. */
   private def memberLines(
     summaries: List[MemberChangeSummary],
-    invitations: Map[PlayerId, Instant],
+    invitations: Map[PlayerId, List[Instant]],
     runStartOption: Option[Instant]
   ): List[ReportLine] =
     for {
       summary <- summaries
       change  <- namedEvents(summary.changes)
-      (section, details) = changeLine(change, invitations.get(summary.playerId), runStartOption)
+      // One sent after a join did not lead to it.
+      invitedAtOption    = invitations.getOrElse(summary.playerId, Nil).filter(!_.isAfter(change.timestamp)).maxOption
+      (section, details) = changeLine(change, invitedAtOption, runStartOption)
     } yield ReportLine(
       section = section,
       subject = subjectOf(summary.username, change),
@@ -207,7 +199,7 @@ private[membership] object MembershipReport {
   /** A reconcile's changes to members, then what closed accounts' kept club lists showed, as the events they record. */
   private def reconciliationLines(
     result: ReconciliationResult,
-    invitations: Map[PlayerId, Instant]
+    invitations: Map[PlayerId, List[Instant]]
   ): List[ReportLine] = {
     val runStartOption = Some(result.startedAt)
     memberLines(result.changes.toList, invitations, runStartOption) ++
@@ -402,10 +394,11 @@ private[membership] object MembershipReport {
 
   // --- Invitation lookup ---
 
+  /** When the club invited each player who joined in `summaries`. */
   private[membership] def lookupJoinInvitations(
     clubId: ClubId,
     summaries: List[MemberChangeSummary]
-  ): ZIO[PostgresClient, SQLException, Map[PlayerId, Instant]] = {
+  ): ZIO[PostgresClient, SQLException, Map[PlayerId, List[Instant]]] = {
     val joinPlayerIds = summaries
       .filter(_.changes.exists {
         case _: NewMember | _: JoinedClub | _: Rejoined => true
@@ -413,9 +406,9 @@ private[membership] object MembershipReport {
       })
       .map(_.playerId)
       .distinct
-    ZIO.foreach(joinPlayerIds) { pid =>
-      RecruitmentCandidate.selectLatestInvitedByClub(pid, clubId).map(_.map(c => pid -> c.evaluatedAt))
-    }.map(_.flatten.toMap)
+    RecruitmentCandidate
+      .selectInvitesByClub(joinPlayerIds, clubId)
+      .map(_.groupMap(_.playerId)(_.evaluatedAt))
   }
 
   /** How `row` went off the roster, read from the states its player has been in and the names they have held, each
@@ -444,7 +437,7 @@ private[membership] object MembershipReport {
 
   // --- Report mode: DB-only ---
 
-  /** Classifies each member whose membership began or ended in `[since, until]`, from the club's memberships, those
+  /** What happened in `range` to each player who was a member during it, from the club's memberships, those
     * `inferred` from its matches, the states its players have been in (status and title) and the names they have held.
     */
   def classifyFromDb(
@@ -453,13 +446,11 @@ private[membership] object MembershipReport {
     inferred: List[InferredMembership],
     states: List[PlayerSnapshot],
     names: List[PlayerName],
-    since: Instant,
-    until: Instant
+    range: ReportRange
   ): List[MemberChangeSummary] = {
-    val statesByPlayer               = states.groupBy(_.playerId)
-    val namesByPlayer                = names.groupBy(_.playerId)
-    val inferredByPlayer             = inferred.groupBy(_.playerId)
-    def inRange(t: Instant): Boolean = t.compareTo(since) >= 0 && t.compareTo(until) <= 0
+    val statesByPlayer   = states.groupBy(_.playerId)
+    val namesByPlayer    = names.groupBy(_.playerId)
+    val inferredByPlayer = inferred.groupBy(_.playerId)
 
     /** The membership `playerId` had before the one starting at `start`, recorded or inferred, by when it started. */
     def previousTo(playerId: PlayerId, start: Instant): Option[PreviousMembership] = {
@@ -473,20 +464,16 @@ private[membership] object MembershipReport {
       (recorded ++ fromMatches).maxByOption((began, _) => began).map((_, previous) => previous)
     }
 
-    // Find membership changes in the time range
-    val changedMembers = members.filter(m => inRange(m.since) || m.until.exists(inRange) || m.hiddenAt.exists(inRange))
+    val inClub = members.filter(m => range.overlaps(m.since, m.countedUntil))
 
-    // Group by player
-    val membersByPlayer = changedMembers.groupBy(_.playerId)
-
-    membersByPlayer.toList.map { case (playerId, cms) =>
+    inClub.groupBy(_.playerId).toList.map { case (playerId, cms) =>
       val playerStates = statesByPlayer.getOrElse(playerId, Nil).sortBy(_.since)
       val playerNames  = namesByPlayer.getOrElse(playerId, Nil).sortBy(_.since)
       val changes      = Chunk.newBuilder[MemberChange]
 
       cms.foreach { cm =>
         // New membership in range
-        if (inRange(cm.since)) {
+        if (range.contains(cm.since)) {
           previousTo(playerId, cm.since) match {
             case Some(previous) => changes += Rejoined(ts = cm.since, previous = previous)
             case None           =>
@@ -496,17 +483,17 @@ private[membership] object MembershipReport {
           }
         }
 
-        if (cm.until.orElse(cm.hiddenAt).exists(inRange)) { changes ++= offRosterChange(cm, playerStates, playerNames) }
+        if (cm.countedUntil.exists(range.contains)) { changes ++= offRosterChange(cm, playerStates, playerNames) }
       }
 
       // Two histories now (#254): a status change is read from the states, a rename from the name windows.
       playerStates.zip(playerStates.drop(1)).foreach { (previous, state) =>
-        if (inRange(state.since) && previous.status != state.status) {
+        if (range.contains(state.since) && previous.status != state.status) {
           changes += StatusChange(state.since, previous.status, state.status)
         }
       }
       playerNames.zip(playerNames.drop(1)).foreach { (previous, name) =>
-        if (inRange(name.since) && previous.username != name.username) {
+        if (range.contains(name.since) && previous.username != name.username) {
           changes += UsernameChange(name.since, oldUsername = previous.username, newUsername = name.username)
         }
       }

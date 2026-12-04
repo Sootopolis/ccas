@@ -147,7 +147,14 @@ object Dispatcher {
         code <- followEachClub(wiring, follower, targets, membership.detach, currentClubOption) { target =>
           api.postJson[MembershipRequest, List[ClubJobResult]](
             path = "/api/jobs/membership",
-            body = MembershipRequest(NonEmptyChunk.single(target.query), MembershipOptions(membership.trustUsernames))
+            body = MembershipRequest(
+              NonEmptyChunk.single(target.query),
+              MembershipOptions(
+                trustUsernames = membership.trustUsernames,
+                since = membership.since,
+                until = membership.until
+              )
+            )
           )
         }
       } yield code

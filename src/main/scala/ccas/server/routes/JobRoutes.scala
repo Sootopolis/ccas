@@ -179,11 +179,10 @@ object JobRoutes {
 
   private def submitMembership(req: Request): RIO[JobRunner & ChessComClient & PostgresClient, Response] =
     for {
-      body   <- parseJsonBody[MembershipRequest](req)
-      runner <- ZIO.service[JobRunner]
-      results <- submitClubJobs(runner, JobKind.Membership, body.clubs, Some(body.toJson))(
-        body.options.effect(RunTrigger.Api)
-      )
+      body    <- parseJsonBody[MembershipRequest](req)
+      runner  <- ZIO.service[JobRunner]
+      effect  <- body.options.effect(RunTrigger.Api)
+      results <- submitClubJobs(runner, JobKind.Membership, body.clubs, Some(body.toJson))(effect)
     } yield jsonResponse(Status.Ok, results)
 
   private def submitMatchRef: RIO[JobRunner & PostgresClient, Response] =

@@ -4,7 +4,7 @@ import java.time.{Instant, LocalDate, ZoneOffset}
 
 import zio.{IO, ZIO}
 
-import ccas.utils.errors.safeMessage
+import ccas.utils.errors.{safeMessage, BadRequestException}
 
 object TimeParser {
 
@@ -23,7 +23,7 @@ object TimeParser {
       catch { case e: Exception => Left(s"Invalid date: $s (${e.safeMessage})") }
     }
 
-  /** ZIO variant of [[parseInstant]], failing with the error string. */
-  def parseInstantZIO(s: String): IO[String, Instant] =
-    ZIO.fromEither(parseInstant(s))
+  /** [[parseInstant]] for a request's field `key`. */
+  def parseField(key: String, value: String): IO[BadRequestException, Instant] =
+    ZIO.fromEither(parseInstant(value)).mapError(e => BadRequestException(s"Invalid '$key': $e"))
 }

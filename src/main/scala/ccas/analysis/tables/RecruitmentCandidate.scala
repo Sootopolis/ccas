@@ -84,6 +84,22 @@ object RecruitmentCandidate {
             ORDER BY rc.evaluated_at DESC LIMIT 1""".query[RecruitmentCandidate].run().headOption
     }
 
+  /** Every invite the club has sent any of `playerIds`. */
+  def selectInvitesByClub(
+    playerIds: Iterable[PlayerId],
+    clubId: ClubId
+  ): ZIO[PostgresClient, SQLException, List[RecruitmentCandidate]] =
+    if (playerIds.isEmpty) { ZIO.succeed(Nil) }
+    else {
+      connectZIO {
+        val ids = playerIds.toList
+        sql"""SELECT $selectColsRc FROM recruitment_candidate rc
+              JOIN recruitment_run rr ON rc.run_id = rr.run_id
+              WHERE rc.player_id = ANY($ids) AND rr.club_id = $clubId AND rc.outcome = ${CandidateOutcome.Invited}
+              ORDER BY rc.player_id, rc.evaluated_at""".query[RecruitmentCandidate].run().toList
+      }
+    }
+
   def selectLatestRejectedByAlias(
     playerId: PlayerId,
     clubId: ClubId,

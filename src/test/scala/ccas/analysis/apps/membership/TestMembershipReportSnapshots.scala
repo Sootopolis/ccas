@@ -6,7 +6,7 @@ import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
 import TestMembershipAppSupport.*
 
-import ccas.analysis.apps.{NamedClub, TestTimes}
+import ccas.analysis.apps.TestTimes
 import ccas.analysis.apps.membership.MembershipChange.*
 import ccas.analysis.apps.membership.MembershipChange.MemberChange.*
 import ccas.analysis.apps.membership.MembershipReport.{InferredMember, ReportResult}
@@ -16,23 +16,16 @@ import ccas.api.misc.subtypes.{PlayerId, Username}
 import ccas.server.jobs.JobLogFile
 import ccas.utils.ZioSnapshots
 
-/** Each membership report whole, as the operator reads it, against a checked-in file under
-  * `src/test/resources/snapshot/membership/`: a report file as written, a job log as its `.log` file holds it. A
-  * deliberate change to the wording fails here: `sbt snapshot4sPromote` rewrites the files, and their diff is the
-  * change as the operator will see it (#455).
+/** Each membership report whole, as its job's `.log` file holds it and the operator reads it, against a checked-in file
+  * under `src/test/resources/snapshot/membership/`. A deliberate change to the wording fails here: `sbt
+  * snapshot4sPromote` rewrites the files, and their diff is the change as the operator will see it (#455).
   */
 object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
 
   override def spec: Spec[Any, Throwable] = suite("TestMembershipReportSnapshots")(
-    test("the reconcile report file, with every section filled, reads as checked in") {
-      assertFileSnapshot(
-        MembershipReport.formatReconciliation(everySection, invitations),
-        "membership/reconcile-report.txt"
-      )
-    },
     test("the reconcile job log, with every section filled, reads as checked in") {
       JobLogFile
-        .of(MembershipReport.reportReconciliation(everySection, invitations))
+        .of(MembershipReport.logReconciliation(everySection, invitations))
         .map(assertFileSnapshot(_, "membership/reconcile-log.txt"))
     },
     test("the warnings a reconcile logs for what it did not record read as checked in") {
@@ -40,44 +33,28 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
         .of(MembershipReport.warnOfWhatWasNotRecorded(everySection))
         .map(assertFileSnapshot(_, "membership/reconcile-warnings.txt"))
     },
-    test("the report file of a reconcile with nothing to say reads as checked in") {
-      assertFileSnapshot(
-        MembershipReport.formatReconciliation(nothingToSay, Map.empty),
-        "membership/reconcile-report-empty.txt"
-      )
-    },
     test("the job log of a reconcile with nothing to say reads as checked in") {
       JobLogFile
-        .of(MembershipReport.reportReconciliation(nothingToSay, Map.empty))
+        .of(MembershipReport.logReconciliation(nothingToSay, Map.empty))
         .map(assertFileSnapshot(_, "membership/reconcile-log-empty.txt"))
-    },
-    test("the date-range report, with every section and inferred memberships, reads as checked in") {
-      assertFileSnapshot(MembershipReport.formatReport(everyRangeSection), "membership/date-range-report.txt")
     },
     test("the date-range job log, with every section and inferred memberships, reads as checked in") {
       JobLogFile
         .of(MembershipReport.logReport(namedClub, TestTimes.t1, TestTimes.t3, everyRangeSection))
         .map(assertFileSnapshot(_, "membership/date-range-log.txt"))
     },
-    test("a date-range report with nothing to say reads as checked in") {
-      assertFileSnapshot(MembershipReport.formatReport(emptyRange), "membership/date-range-report-empty.txt")
-    },
     test("the job log of a date-range report with nothing to say reads as checked in") {
       JobLogFile
         .of(MembershipReport.logReport(namedClub, TestTimes.t1, TestTimes.t3, emptyRange))
         .map(assertFileSnapshot(_, "membership/date-range-log-empty.txt"))
     },
-    test("no report or job log ends in a blank line when a section of member changes comes last") {
+    test("no job log ends in a blank line when a section of member changes comes last") {
       for {
-        reconcileLog <- JobLogFile.of(MembershipReport.reportReconciliation(changesOnly, invitations))
+        reconcileLog <- JobLogFile.of(MembershipReport.logReconciliation(changesOnly, invitations))
         rangeLog <- JobLogFile.of(MembershipReport.logReport(namedClub, TestTimes.t1, TestTimes.t3, changesOnlyRange))
-        outputs = List(
-          MembershipReport.formatReconciliation(changesOnly, invitations),
-          MembershipReport.formatReport(changesOnlyRange),
-          reconcileLog,
-          rangeLog
-        )
-      } yield assertTrue(outputs.forall(output => output.endsWith("\n") && !output.endsWith("\n\n")))
+      } yield assertTrue(
+        List(reconcileLog, rangeLog).forall(output => output.endsWith("\n") && !output.endsWith("\n\n"))
+      )
     }
   )
 
@@ -113,7 +90,9 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
   /** alice and carol were invited; bob joined uninvited. */
   private val invitations = {
     val invitedAt = Map("alice" -> TestTimes.t1, "carol" -> TestTimes.t0)
-    memberChanges.flatMap(summary => invitedAt.get(summary.username.value).map(summary.playerId -> _)).toMap
+    memberChanges.flatMap { summary =>
+      invitedAt.get(summary.username.value).map(at => summary.playerId -> List(at))
+    }.toMap
   }
 
   private val settlement = ClosedAccountClubs.Settlement(
@@ -218,8 +197,6 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
     InferredMember(Other.Wes.username, InferredMembership(Other.Wes.id, TestTimes.t0, TestTimes.t2, matches = 3)),
     InferredMember(Other.Xena.username, InferredMembership(Other.Xena.id, TestTimes.t1, TestTimes.t1, matches = 1))
   )
-
-  private val namedClub = NamedClub(clubId, club.slug)
 
   private val everyRangeSection = ReportResult(
     summaries = memberChanges.toList,

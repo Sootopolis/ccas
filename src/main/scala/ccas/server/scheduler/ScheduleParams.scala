@@ -1,6 +1,6 @@
 package ccas.server.scheduler
 
-import zio.{Task, ZIO}
+import zio.{IO, Task, ZIO}
 import zio.json.JsonCodec
 
 import ccas.analysis.tables.RunTrigger
@@ -12,6 +12,7 @@ import ccas.server.jobs.JobOptions.{
   MembershipOptions,
   RecruitmentOptions
 }
+import ccas.utils.errors.BadRequestException
 
 /** Reads a schedule's free-text `params` column as its kind's options (`JobOptions`), and builds the job they
   * describe.
@@ -34,7 +35,11 @@ object ScheduleParams {
           effect <- opts.effect(RunTrigger.Scheduled, autoConfirm = true, confirmedCriteriaIdOption = None)
         } yield ScheduledJob.ForClub(effect)
       case JobKind.Membership =>
-        decode(params, MembershipOptions.Default).map(opts => ScheduledJob.ForClub(opts.effect(RunTrigger.Scheduled)))
+        for {
+          opts   <- decode(params, MembershipOptions.Default)
+          _      <- refuseDates(opts)
+          effect <- opts.effect(RunTrigger.Scheduled)
+        } yield ScheduledJob.ForClub(effect)
       case JobKind.MatchRef =>
         decode(params, MatchRefOptions.Default).map(opts => ScheduledJob.Clubless(opts.effect))
       case JobKind.History =>
@@ -47,6 +52,14 @@ object ScheduleParams {
           opts   <- decode(params, ClubDataOptions.Default)
           effect <- opts.effect
         } yield ScheduledJob.Clubless(effect)
+    }
+
+  // Once a run covered a fixed `until`, every later one would report without updating the club.
+  private def refuseDates(options: MembershipOptions): IO[BadRequestException, Unit] =
+    ZIO.whenDiscard(options.since.nonEmpty || options.until.nonEmpty) {
+      ZIO.fail(
+        BadRequestException("A Membership schedule takes no 'since' or 'until': each run reports since the last report")
+      )
     }
 
   /** Decode `params` into `A`, falling back to `default` when absent or blank. */
