@@ -20,6 +20,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     suiteClassifyFromDb,
     suiteRosterMovement,
     suiteUnnamedMoves,
+    suiteUnnamedRenames,
     suiteMergeResults,
     suiteReconcileReport,
     suiteDateRangeReport,
@@ -480,6 +481,39 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         )
       assertTrue(named(ended).isEmpty, named(hidden).isEmpty)
     }
+
+  private def suiteUnnamedRenames = {
+    def held(name: String, since: Instant, until: Option[Instant]) = PlayerName(pid0, Username(name), since, until)
+    def renamed(at: Instant, from: String, to: String) =
+      UsernameChange(at, oldUsername = Username(from), newUsername = Username(to))
+    // Unordered, as no caller has to sort them.
+    val toAndFro = List(
+      held("bob", Times.t3, None),
+      held("alice", Times.t0, Some(Times.t1)),
+      held("bob", Times.t1, Some(Times.t2)),
+      held("alice", Times.t2, Some(Times.t3))
+    )
+    def renamesNamed(since: Instant, until: Instant, thisRun: Chunk[MemberChangeSummary]) =
+      MembershipClassify.unnamedRenames(toAndFro, since = since, until = until, thisRun = thisRun).flatMap(_.changes)
+    suite("unnamedRenames")(
+      test("every rename since the last report is named but this run's own, the latest to the name it gives") {
+        val first  = renamed(Times.t1, "alice", "bob")
+        val second = renamed(Times.t2, "bob", "alice")
+        val third  = renamed(Times.t3, "alice", "bob")
+        assertTrue(
+          renamesNamed(Times.t0, Times.t3, thisRun = Chunk.empty) == Chunk(first, second, third),
+          renamesNamed(Times.t0, Times.t3, thisRun = summariesOf("bob" -> third)) == Chunk(first, second),
+          // Another job renamed them again before this run saved.
+          renamesNamed(Times.t0, Times.t3, thisRun = summariesOf("alice" -> second)) == Chunk(first, third)
+        )
+      },
+      test("a rename at the previous mark is not named, and one at this report's mark is") {
+        assertTrue(
+          renamesNamed(Times.t1, Times.t2, thisRun = Chunk.empty) == Chunk(renamed(Times.t2, "bob", "alice"))
+        )
+      }
+    )
+  }
 
   // ==========================================================================
   // Suite B: mergeResults (pure)

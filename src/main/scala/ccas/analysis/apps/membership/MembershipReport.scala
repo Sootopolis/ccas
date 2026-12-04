@@ -492,11 +492,7 @@ private[membership] object MembershipReport {
           changes += StatusChange(state.since, previous.status, state.status)
         }
       }
-      playerNames.zip(playerNames.drop(1)).foreach { (previous, name) =>
-        if (range.contains(name.since) && previous.username != name.username) {
-          changes += UsernameChange(name.since, oldUsername = previous.username, newUsername = name.username)
-        }
-      }
+      changes ++= MemberChange.renames(playerNames).filter(rename => range.contains(rename.timestamp))
 
       MemberChangeSummary(playerId, latestName(playerNames), changes.result())
     }.filter(_.changes.nonEmpty)

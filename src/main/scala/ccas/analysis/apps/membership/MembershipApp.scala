@@ -20,8 +20,8 @@ object MembershipApp {
 
   /** Logs who joined, left or changed over `range`, reconciling first unless a completed reconcile, whichever job ran
     * it, already covers it. Without `trustUsernames` it always reconciles, which is what checks the names. This report
-    * can leave out what that reconcile found, so Membership's next plain one still names whatever of it moved the
-    * roster (ADR 0021).
+    * can leave out what that reconcile found, so Membership's next plain one still names its roster moves and renames
+    * (ADR 0021).
     */
   def reportRange(
     club: NamedClub,
@@ -55,8 +55,8 @@ object MembershipApp {
   // --- Phase A: Gather data ---
 
   /** Reconciles the club as a step of another job or report. It is recorded as a [[RunTrigger.Dependency]], so
-    * Membership's next report still names whatever of it moved the roster (ADR 0021), and it prints no report, so it
-    * warns of what it could not record (ADRs 0026, 0027).
+    * Membership's next report still names its roster moves and renames (ADR 0021), and it prints no report, so it warns
+    * of what it could not record (ADRs 0026, 0027).
     */
   def reconcile(
     clubSlug: ClubSlug,
@@ -105,21 +105,26 @@ object MembershipApp {
       c = saved.phaseC,
       settlement = saved.settlement,
       refused = saved.refused,
-      rosterMovement = saved.moves.rosterMovement,
+      rosterMovement = saved.sinceLast.rosterMovement,
       startedAt = startedAt,
       completedAt = saved.completedAt,
-      externalChanges = saved.moves.externalChanges
+      externalChanges = saved.sinceLast.externalChanges
     )
 
-  // When the previous reported run ended, and which of the club's members had active accounts then.
-  private final case class PreviousReport(completedAt: Instant, activeIds: Set[PlayerId])
+  // When the previous reported run ended and when it read names, if it recorded that, and which of the club's members
+  // had active accounts when it ended.
+  private final case class PreviousReport(
+    completedAt: Instant,
+    namesReadAtOption: Option[Instant],
+    activeIds: Set[PlayerId]
+  )
 
-  // How a save left the roster since the previous report, and what other jobs' reconciles recorded of that movement.
-  private final case class RosterMoves(rosterMovement: RosterMovement, externalChanges: Chunk[MemberChangeSummary])
+  // How the roster has moved since the previous report, and the moves and renames other jobs recorded since it.
+  private final case class SinceLastReport(rosterMovement: RosterMovement, externalChanges: Chunk[MemberChangeSummary])
 
   // What a saved roster implied.
   private final case class SavedRoster(
-    moves: RosterMoves,
+    sinceLast: SinceLastReport,
     phaseB: MembershipClassify.PhaseBResult,
     phaseC: MembershipClassify.PhaseCResult,
     settlement: ClosedAccountClubs.Settlement,
@@ -190,7 +195,7 @@ object MembershipApp {
       )
       checked = MembershipVerdictCheck(storedRoster, phaseB, phaseC, settlement)
       completedAt <- Clock.instant
-      movesOption <- saveUnlessSuperseded(
+      sinceLastOption <- saveUnlessSuperseded(
         clubId = clubId,
         version = version,
         runId = runId,
@@ -202,9 +207,9 @@ object MembershipApp {
         c = checked.c,
         settlement = checked.settlement
       )
-    } yield movesOption.map { moves =>
+    } yield sinceLastOption.map { sinceLast =>
       SavedRoster(
-        moves = moves,
+        sinceLast = sinceLast,
         phaseB = checked.b,
         phaseC = checked.c,
         settlement = checked.settlement,
@@ -214,8 +219,8 @@ object MembershipApp {
     }
 
   // A run is complete exactly when what its roster implied is saved, less any verdict refused (ADR 0027), so the stale
-  // check and the report's baseline agree with the rows and `club_roster_coverage`. Answers how the save moved the
-  // roster, or nothing if another save came after `version`.
+  // check and the report's baseline agree with the rows and `club_roster_coverage`. Answers what changed since the
+  // previous report, or nothing if another save came after `version`.
   private def saveUnlessSuperseded(
     clubId: ClubId,
     version: Option[Long],
@@ -227,38 +232,52 @@ object MembershipApp {
     b: MembershipClassify.PhaseBResult,
     c: MembershipClassify.PhaseCResult,
     settlement: ClosedAccountClubs.Settlement
-  ): RIO[PostgresClient, Option[RosterMoves]] =
+  ): RIO[PostgresClient, Option[SinceLastReport]] =
     withTransaction {
       for {
         current <- ClubRosterCoverage.lockVersion(clubId)
-        movesOption <- ZIO.when(current == version) {
+        sinceLastOption <- ZIO.when(current == version) {
           for {
-            _     <- persist(clubId, observedAt, b, c, settlement)
-            _     <- MembershipRun.complete(runId, completedAt)
-            moves <- rosterMoves(clubId, completedAt, previousOption, storedRoster, b.changes ++ c.changes, settlement)
-          } yield moves
+            _ <- persist(clubId, observedAt, b, c, settlement)
+            // After the save, whose renames the mark has to cover, and before the names are read.
+            namesReadAt <- MembershipRun.complete(runId, completedAt)
+            sinceLast <- sinceLastReport(
+              clubId = clubId,
+              at = completedAt,
+              namesReadAt = namesReadAt,
+              previousOption = previousOption,
+              storedRoster = storedRoster,
+              thisRun = b.changes ++ c.changes,
+              settlement = settlement
+            )
+          } yield sinceLast
         }
-      } yield movesOption
+      } yield sinceLastOption
     }
 
   // Read before the save commits: this run becomes the next one's baseline, so failing after it would lose this report
-  // for good. A move `thisRun` doesn't name was recorded elsewhere: by a reconcile another job ran, or a status refresh.
-  private def rosterMoves(
+  // for good. What `thisRun` doesn't name was recorded elsewhere: by a reconcile another job ran, or a player refresh.
+  private def sinceLastReport(
     clubId: ClubId,
     at: Instant,
+    namesReadAt: Instant,
     previousOption: Option[PreviousReport],
     storedRoster: StoredRoster,
     thisRun: Chunk[MemberChangeSummary],
     settlement: ClosedAccountClubs.Settlement
-  ): RIO[PostgresClient, RosterMoves] =
+  ): RIO[PostgresClient, SinceLastReport] =
     for {
       activeAfter <- activeRosterAt(clubId, at)
       movement = RosterMovement(before = previousOption.fold(Set.empty[PlayerId])(_.activeIds), after = activeAfter)
       unnamed  = MembershipClassify.unnamedMoves(movement, thisRun, settlement)
       states <- PlayerSnapshot.selectHistory(unnamed.playerIds)
-      names  <- PlayerName.selectPlayers(unnamed.playerIds)
+      names  <- PlayerName.selectPlayers(movement.before ++ movement.after)
       reportAtOption = previousOption.map(_.completedAt)
-    } yield RosterMoves(movement, MembershipClassify.nameMoves(unnamed, storedRoster, states, names, reportAtOption))
+      moves          = MembershipClassify.nameMoves(unnamed, storedRoster, states, names, reportAtOption)
+      renames = previousOption.flatMap(_.namesReadAtOption).fold(Chunk.empty[MemberChangeSummary]) { since =>
+        MembershipClassify.unnamedRenames(names, since = since, until = namesReadAt, thisRun = thisRun)
+      }
+    } yield SinceLastReport(movement, moves ++ renames)
 
   /** Reconciles the club and logs what changed since Membership's last report. The invitation lookup is best-effort: the
     * reconcile has committed by then, so a failed lookup costs the report its invite dates rather than failing the job.
@@ -325,8 +344,10 @@ object MembershipApp {
     }
 
   private def loadPreviousReport(clubId: ClubId): RIO[PostgresClient, Option[PreviousReport]] =
-    MembershipRun.selectLatestReported(clubId).map(_.flatMap(_.completedAt)).flatMap { completedAtOption =>
-      ZIO.foreach(completedAtOption)(at => activeRosterAt(clubId, at).map(PreviousReport(at, _)))
+    MembershipRun.selectLatestReported(clubId).flatMap { runOption =>
+      ZIO.foreach(runOption.flatMap(run => run.completedAt.map(_ -> run.namesReadAt))) { (at, namesReadAtOption) =>
+        activeRosterAt(clubId, at).map(PreviousReport(at, namesReadAtOption, _))
+      }
     }
 
   // Who was in `clubId` at `at` by the rows, with an active account then.
