@@ -1,13 +1,14 @@
 package ccas.analysis.apps.ref
 
 import com.augustnagro.magnum.sql
-import zio.{Exit, Scope}
+import zio.{Exit, Scope, ZIO}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import TestRefAppSupport.*
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
-import ccas.analysis.tables.{ClubRefSkip, PlayerMatchRef, PlayerRefSkip, Tables}
+import ccas.analysis.tables.{ClubRefSkip, PlayerMatchRef, PlayerRefSkip, PlayerTournamentRef, Tables}
+import ccas.api.misc.subtypes.TournamentSlug
 import ccas.utils.client.NetworkUnavailableException
 import ccas.utils.sql.FreshSchemaLayer
 import ccas.utils.sql.PostgresClient.connectZIO
@@ -21,7 +22,8 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
   override def spec: Spec[Any, Throwable] = suite("TestRefAppNetworkOutage")(
     testOutageAbortsAndRecordsNoSkips,
     testOutageInDeeperFetchAbortsWithoutSkip,
-    testNextRunRetriesAfterOutage
+    testNextRunRetriesAfterOutage,
+    testOutageWhileUpgradingAbortsTheRun
   ).provideShared(
     FreshSchemaLayer(schema = "test_ref_app_network_outage", onInit = Tables.ensureTables),
     Scope.default
@@ -87,6 +89,28 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
         ref.isEmpty,  // never resolved (aborted)
         skip0.isEmpty // and crucially never skipped
       )
+    }
+
+  // alice has only a tournament ref, so only the upgrade phase fetches her listings; each URL is one place it may fail.
+  private def testOutageWhileUpgradingAbortsTheRun =
+    test("an outage at any fetch while upgrading refs aborts the run and keeps the tournament ref") {
+      val responses = Map(
+        s"player/alice/tournaments"   -> apiPlayerTournamentsJson(List(("tourney-small", 4), ("tourney-big", 50))),
+        s"tournament/tourney-small/1" -> apiTournamentRoundJson(List("someone", "alice"))
+      )
+      val downPaths = List("/player/alice/matches", "/player/alice/tournaments", "/tournament/tourney-small/1")
+      ZIO.foreach(downPaths) { path =>
+        for {
+          _      <- seedDb
+          _      <- PlayerTournamentRef.insert(PlayerTournamentRef(pid0, TournamentSlug("tourney-big"), 0))
+          client <- chessComClientWithOutage(responses, isDown = _.url.encode.contains(path))
+          exit   <- runPopulate(client, forceSkipped = false, upgradeRefs = true).exit
+          ref    <- PlayerTournamentRef.selectId(pid0)
+        } yield assertTrue(
+          isNetworkUnavailable(exit),
+          ref.map(_.tournamentSlug).contains(TournamentSlug("tourney-big"))
+        ).label(path)
+      }.map(_.reduce(_ && _))
     }
 
   private def testNextRunRetriesAfterOutage =

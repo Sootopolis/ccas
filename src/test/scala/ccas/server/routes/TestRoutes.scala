@@ -9,7 +9,7 @@ import zio.json.{DecoderOps, EncoderOps}
 import zio.stream.ZStream
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
-import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
+import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub, TestReports}
 import ccas.analysis.apps.recruitment.CriteriaSpec
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, fakeChessComClient}
 import ccas.analysis.tables.*
@@ -21,6 +21,7 @@ import ccas.server.jobs.*
 import ccas.server.routes.HealthRoutes.ReadyResponse
 import ccas.server.routes.JobRoutes.{ClubJobResult, ConfirmResult, InvitedUsernames, JobResult}
 import ccas.server.scheduler.{JobSchedule, JobScheduler, MisfirePolicy, ScheduleSeed}
+import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ChessComClient, HttpStatusException, TestChessComClientSupport}
 import ccas.utils.errors.{ConflictException, ErrorResponse}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDatabases, TestDbCleanup}
@@ -55,7 +56,8 @@ object TestRoutes extends ZIOSpecDefault {
   private class FakeJobRunner(
     jobs: Ref[Map[JobRunId, JobRun]],
     nextAction: Ref[Action],
-    sweptLogs: Ref[Set[JobRunId]]
+    sweptLogs: Ref[Set[JobRunId]],
+    effects: Ref[Map[JobRunId, JobEffect]]
   ) extends JobRunner {
 
     override def submit(
@@ -70,7 +72,7 @@ object TestRoutes extends ZIOSpecDefault {
           val id  = JobRunId.generate()
           val now = Instant.now()
           val job = JobRun(id, kind, clubIdOption, trigger, JobRunStatus.Running, params, now, None, None)
-          jobs.update(_ + (id -> job)).as(id)
+          (jobs.update(_ + (id -> job)) *> effects.update(_ + (id -> effect))).as(id)
         case Action.Conflict =>
           ZIO.fail(ConflictException(s"A $kind job is already running"))
         case Action.Fail(msg) =>
@@ -118,6 +120,9 @@ object TestRoutes extends ZIOSpecDefault {
 
     def prePopulate(jobRun: JobRun): UIO[Unit] = jobs.update(_ + (jobRun.id -> jobRun))
 
+    /** Runs what was submitted as `id`, which `submit` only records. */
+    def runSubmitted(id: JobRunId): RIO[JobEnv, Any] = effects.get.flatMap(_(id)(Some(id)))
+
     def markLogSwept(id: JobRunId): UIO[Unit] = sweptLogs.update(_ + id)
   }
 
@@ -127,7 +132,8 @@ object TestRoutes extends ZIOSpecDefault {
         jobs       <- Ref.make(Map.empty[JobRunId, JobRun])
         nextAction <- Ref.make[Action](Action.Succeed)
         sweptLogs  <- Ref.make(Set.empty[JobRunId])
-      } yield new FakeJobRunner(jobs, nextAction, sweptLogs)
+        effects    <- Ref.make(Map.empty[JobRunId, JobEffect])
+      } yield new FakeJobRunner(jobs, nextAction, sweptLogs, effects)
     }
 
   // --- Recording JobScheduler ---
@@ -219,7 +225,12 @@ object TestRoutes extends ZIOSpecDefault {
     testMembershipWithUnknownClub,
     testMembershipByFormerSlug,
     testHistorySingleClub,
-    testMatchrefSuccess,
+    testMatchrefPassesItsOptions,
+    testMatchrefWithoutABodyIsRefused,
+    testMatchrefConflict,
+    testClubDataNamesClubs,
+    testClubDataEmptyClubsIsRefused,
+    testClubDataNullClubsIsRefused,
     testGetJobsReturnsList,
     testGetJobByIdReturns200,
     testGetJobByIdReturns404,
@@ -530,20 +541,95 @@ object TestRoutes extends ZIOSpecDefault {
     }
   }
 
-  private def testMatchrefSuccess = test("POST /api/jobs/matchref success") {
+  private def submitClubless(path: String, body: String) =
     for {
-      fake     <- getFakeRunner
-      _        <- fake.setNextAction(Action.Succeed)
-      response <- JobRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/jobs/matchref"))
-      body     <- response.body.asString
-      parsed = body.fromJson[JobResult]
+      response <- JobRoutes.routes.runZIO(jsonRequest(Method.POST, path, body))
+      result   <- response.body.asString.map(_.fromJson[JobResult])
+    } yield (response.status, result.toOption)
+
+  // The fake runner only records a submission, so what the options do is seen by running it.
+  private def runClubless(path: String, body: String, client: ChessComClient) =
+    for {
+      fake        <- getFakeRunner
+      _           <- fake.setNextAction(Action.Succeed)
+      (_, result) <- submitClubless(path, body)
+      id = JobRunId.wrap(result.flatMap(_.jobIdOption).get)
+      _ <- fake
+        .runSubmitted(id)
+        .provideSomeLayer[PostgresClient](
+          ZLayer.succeed(client) ++ ZLayer.succeed(ProgressDisplay.make(enabled = false)) ++
+            TestReports.root
+        )
+      job <- fake.status(id)
+    } yield job
+
+  private def testMatchrefPassesItsOptions =
+    test("POST /api/jobs/matchref passes forceSkipped and upgradeRefs on") {
+      val body = """{"options":{"forceSkipped":true,"upgradeRefs":true}}"""
+      for {
+        _       <- ensureClubs
+        now     <- Clock.instant
+        _       <- ClubRefSkip.upsert(ClubRefSkip(ClubId(200), RefSkipReason.IdMismatch, None, now))
+        client  <- fakeChessComClient(Map.empty)
+        job     <- runClubless("/api/jobs/matchref", body, client)
+        retried <- ClubRefSkip.selectId(ClubId(200))
+        logged  <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        job.exists(j => j.kind == JobKind.MatchRef && j.clubIdOption.isEmpty && j.params.contains(body)),
+        !retried.exists(_.reason == RefSkipReason.IdMismatch),
+        logged.exists(_.startsWith("Tournament-only players eligible for upgrade"))
+      )
+    } @@ TestAspect.withLiveClock
+
+  // An empty body must not read as no options: a client that dropped its options would run a plain sweep unawares.
+  private def testMatchrefWithoutABodyIsRefused = test("POST /api/jobs/matchref without a body is refused") {
+    submitClubless("/api/jobs/matchref", "").map((status, _) => assertTrue(status == Status.BadRequest))
+  }
+
+  private def testMatchrefConflict = test("POST /api/jobs/matchref conflict") {
+    for {
+      fake             <- getFakeRunner
+      _                <- fake.setNextAction(Action.Conflict)
+      (status, result) <- submitClubless("/api/jobs/matchref", """{"options":{}}""")
     } yield assertTrue(
-      response.status == Status.Ok,
-      parsed.isRight,
-      parsed.toOption.get.jobIdOption.isDefined,
-      parsed.toOption.get.error.isEmpty
+      status == Status.Ok,
+      result.exists(r => r.jobIdOption.isEmpty && r.error.exists(_.contains("already running")))
     )
   }
+
+  private def testClubDataNamesClubs = test("POST /api/jobs/clubdata refreshes only the clubs it names") {
+    val body = s"""{"options":{"clubs":[$testClub]}}"""
+    val responses =
+      Map("club/test-club" -> apiClubJson(200L, "test-club"), "club/other-club" -> apiClubJson(201L, "other-club"))
+    def fetchedAt(id: Long) = Club.selectId(ClubId(id)).map(_.flatMap(_.fetchedAt))
+    for {
+      _          <- ensureClubs
+      client     <- fakeChessComClient(responses)
+      otherThen  <- fetchedAt(201L)
+      job        <- runClubless("/api/jobs/clubdata", body, client)
+      named      <- fetchedAt(200L)
+      otherAfter <- fetchedAt(201L)
+    } yield assertTrue(
+      job.exists(j => j.kind == JobKind.ClubData && j.clubIdOption.isEmpty && j.params.contains(body)),
+      named.isDefined,
+      otherAfter == otherThen
+    )
+  } @@ TestAspect.withLiveClock
+
+  private def testClubDataEmptyClubsIsRefused =
+    test("POST /api/jobs/clubdata with an empty clubs list is refused") {
+      submitClubless("/api/jobs/clubdata", """{"options":{"clubs":[]}}""")
+        .map((status, _) => assertTrue(status == Status.BadRequest))
+    }
+
+  // #568's rule at the API: an empty answer never means every club.
+  private def testClubDataNullClubsIsRefused =
+    test("POST /api/jobs/clubdata with a null clubs is refused, and one without clubs is not") {
+      for {
+        nulled  <- submitClubless("/api/jobs/clubdata", """{"options":{"clubs":null}}""")
+        omitted <- submitClubless("/api/jobs/clubdata", """{"options":{}}""")
+      } yield assertTrue(nulled._1 == Status.BadRequest, omitted._1 == Status.Ok)
+    }
 
   private def testGetJobsReturnsList = test("GET /api/jobs returns list") {
     val t0 = LocalDateTime.of(2025, 6, 1, 0, 0).toInstant(ZoneOffset.UTC)

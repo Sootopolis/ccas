@@ -12,7 +12,13 @@ import ccas.analysis.tables.{PlayerName, RecruitmentCandidate, RecruitmentRun, R
 import ccas.analysis.tables.subtypes.{JobRunId, RecruitmentRunId}
 import ccas.api.misc.subtypes.{ClubId, Username}
 import ccas.server.jobs.*
-import ccas.server.jobs.JobOptions.{HistoryOptions, MatchRefOptions, MembershipOptions, RecruitmentOptions}
+import ccas.server.jobs.JobOptions.{
+  ClubDataOptions,
+  HistoryOptions,
+  MatchRefOptions,
+  MembershipOptions,
+  RecruitmentOptions
+}
 import ccas.server.routes.RouteHelpers.*
 import ccas.utils.client.ChessComClient
 import ccas.utils.errors.{ConflictException, ErrorResponse, NotFoundException}
@@ -57,9 +63,22 @@ object JobRoutes {
     given JsonCodec[HistoryRequest] = DeriveJsonCodec.gen
   }
 
+  @jsonNoExtraFields
+  private[ccas] case class MatchRefRequest(options: MatchRefOptions)
+  object MatchRefRequest {
+    given JsonCodec[MatchRefRequest] = DeriveJsonCodec.gen
+  }
+
+  // The clubs a run is for are among its options, since it is one job however many it names.
+  @jsonNoExtraFields
+  private[ccas] case class ClubDataRequest(options: ClubDataOptions)
+  object ClubDataRequest {
+    given JsonCodec[ClubDataRequest] = DeriveJsonCodec.gen
+  }
+
   // --- Response types ---
 
-  /** Result of submitting the club-less matchref job. */
+  /** Result of submitting a job that has no club of its own (matchref, clubdata). */
   private[ccas] case class JobResult(@jsonField("jobId") jobIdOption: Option[String], error: Option[String])
   object JobResult {
     given JsonCodec[JobResult] = DeriveJsonCodec.gen
@@ -142,7 +161,9 @@ object JobRoutes {
     Method.POST / "api" / "jobs" / "membership" ->
       handler((req: Request) => submitMembership(req)),
     Method.POST / "api" / "jobs" / "matchref" ->
-      handler(submitMatchRef),
+      handler((req: Request) => submitMatchRef(req)),
+    Method.POST / "api" / "jobs" / "clubdata" ->
+      handler((req: Request) => submitClubData(req)),
     Method.POST / "api" / "jobs" / "history" ->
       handler((req: Request) => submitHistory(req)),
     Method.GET / "api" / "jobs" ->
@@ -185,19 +206,18 @@ object JobRoutes {
       results <- submitClubJobs(runner, JobKind.Membership, body.clubs, Some(body.toJson))(effect)
     } yield jsonResponse(Status.Ok, results)
 
-  private def submitMatchRef: RIO[JobRunner & PostgresClient, Response] =
+  private def submitMatchRef(req: Request): RIO[JobRunner & PostgresClient, Response] =
     for {
-      runner <- ZIO.service[JobRunner]
-      submitted <- jobIdOrConflict(
-        runner.submit(
-          kind = JobKind.MatchRef,
-          clubIdOption = None,
-          params = None,
-          trigger = RunTrigger.Api,
-          effect = MatchRefOptions.Default.effect
-        )
-      )
-    } yield jsonResponse(Status.Ok, JobResult(jobIdOption = submitted.toOption, error = submitted.left.toOption))
+      body   <- parseJsonBody[MatchRefRequest](req)
+      result <- submitClublessJob(JobKind.MatchRef, body.toJson, body.options.effect)
+    } yield jsonResponse(Status.Ok, result)
+
+  private def submitClubData(req: Request): RIO[JobRunner & PostgresClient, Response] =
+    for {
+      body   <- parseJsonBody[ClubDataRequest](req)
+      effect <- body.options.effect
+      result <- submitClublessJob(JobKind.ClubData, body.toJson, effect)
+    } yield jsonResponse(Status.Ok, result)
 
   private def submitHistory(req: Request): RIO[JobRunner & ChessComClient & PostgresClient, Response] =
     for {
@@ -408,6 +428,16 @@ object JobRoutes {
                 .map(submitted => unsubmitted.copy(jobIdOption = submitted.toOption, error = submitted.left.toOption))
           }
       }
+    }
+
+  private def submitClublessJob(
+    kind: JobKind,
+    params: String,
+    effect: JobEffect
+  ): RIO[JobRunner & PostgresClient, JobResult] =
+    ZIO.serviceWithZIO[JobRunner] { runner =>
+      jobIdOrConflict(runner.submit(kind, clubIdOption = None, Some(params), RunTrigger.Api, effect))
+        .map(submitted => JobResult(jobIdOption = submitted.toOption, error = submitted.left.toOption))
     }
 
   // A job already running is an answer for the caller, not a failed request, so its message goes in the result.

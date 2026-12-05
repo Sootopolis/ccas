@@ -104,7 +104,7 @@ private[ref] object RefResolution {
           tryMatches(ctx, player, candidates.toList, countResolved)
         }
       }
-      unchangedGate(result, PlayerRefSkip.selectId(player.playerId))(
+      unchangedGate(ctx, result, PlayerRefSkip.selectId(player.playerId))(
         for {
           _ <- ctx.playerMatchesUnchanged.update(_ + 1)
           _ <- ZIO.logDebug(s"  ${player.username}: player-matches unchanged, skipping candidate iteration")
@@ -143,10 +143,10 @@ private[ref] object RefResolution {
             fetchMatch(ctx, parsed.matchId, parsed.isLive).foldZIO(
               error =>
                 NetworkUnavailableException.recoverUnless(error)(
-                  ctx.recordFailedUrl(parsed.matchUrl, error, "player").as(ResolveResult.NotFound)
+                  ctx.recordFailedUrl(parsed.matchUrl, error).as(ResolveResult.NotFound)
                 ),
               result =>
-                onTeamMatchTeams(ctx, parsed.matchUrl, "player", result, ResolveResult.NotFound) { teams =>
+                onTeamMatchTeams(ctx, parsed.matchUrl, result, ResolveResult.NotFound) { teams =>
                   teams.findPlayerIsTeam1(player.username) match {
                     case None => ZIO.succeed(ResolveResult.NotFound)
                     case Some(isTeam1) =>
@@ -180,7 +180,7 @@ private[ref] object RefResolution {
           tryTournaments(ctx, player, eligible.toList)
         }
       }
-      unchangedGate(result, PlayerRefSkip.selectId(player.playerId))(
+      unchangedGate(ctx, result, PlayerRefSkip.selectId(player.playerId))(
         for {
           _ <- ctx.playerTournamentsUnchanged.update(_ + 1)
           _ <- ZIO.logDebug(s"  ${player.username}: player-tournaments unchanged, skipping candidate iteration")
@@ -213,7 +213,7 @@ private[ref] object RefResolution {
         ctx.client.get[ApiTournamentRound](roundUrl).foldZIO(
           error =>
             NetworkUnavailableException.recoverUnless(error)(
-              ctx.recordFailedUrl(roundUrl, error, "player").as(ResolveResult.NotFound)
+              ctx.recordFailedUrl(roundUrl, error).as(ResolveResult.NotFound)
             ),
           round => {
             val playerIdx = round.players.indexWhere(rp => rp.username == player.username)
@@ -264,7 +264,7 @@ private[ref] object RefResolution {
                   case false => skipClub(ctx, club, RefSkipReason.ResolutionFailed).as(false)
                 }
               }
-            unchangedGate(result, ClubRefSkip.selectId(club.clubId))(
+            unchangedGate(ctx, result, ClubRefSkip.selectId(club.clubId))(
               for {
                 _ <- ctx.clubMatchesUnchanged.update(_ + 1)
                 _ <- ZIO.logDebug(s"  ${club.slug}: club-matches unchanged, skipping candidate iteration")
@@ -324,10 +324,10 @@ private[ref] object RefResolution {
         fetchMatch(ctx, parsed.matchId, parsed.isLive).foldZIO(
           error =>
             NetworkUnavailableException.recoverUnless(error)(
-              ctx.recordFailedUrl(parsed.matchUrl, error, "club").as(false)
+              ctx.recordFailedUrl(parsed.matchUrl, error).as(false)
             ),
           result =>
-            onTeamMatchTeams(ctx, parsed.matchUrl, "club", result, false) { teams =>
+            onTeamMatchTeams(ctx, parsed.matchUrl, result, false) { teams =>
               teams.findClubIsTeam1(club.slug) match {
                 case None => ZIO.succeed(false)
                 case Some(isTeam1) =>
@@ -355,9 +355,11 @@ private[ref] object RefResolution {
     * that *we* have tried and failed before. Only pool members carrying an expired skip row are safe to
     * short-circuit.
     *
-    * A missing subject is raised as the reported 404 the callers' rename recovery keys on.
+    * A forced run (`forceSkipped`) skips the check: a candidate that failed before, such as a match Chess.com could
+    * not serve then, may load now. A missing subject is raised as the reported 404 the callers' rename recovery keys on.
     */
   private def unchangedGate[T, A](
+    ctx: RefContext,
     result: FetchResult[T],
     priorSkip: RIO[PostgresClient, Option[?]]
   )(ifSkipped: RIO[ProgressDisplay & PostgresClient, A])(
@@ -366,9 +368,12 @@ private[ref] object RefResolution {
     result.foldZIO(
       ifMissing = missing => ZIO.fail(missing.cause),
       ifUnchanged = unchanged =>
-        priorSkip.flatMap {
-          case Some(_) => ifSkipped
-          case None    => unchanged.getValue.flatMap(onBody)
+        if (ctx.forceSkipped) { unchanged.getValue.flatMap(onBody) }
+        else {
+          priorSkip.flatMap {
+            case Some(_) => ifSkipped
+            case None    => unchanged.getValue.flatMap(onBody)
+          }
         },
       ifChanged = changed => onBody(changed.value)
     )
@@ -420,12 +425,11 @@ private[ref] object RefResolution {
   private def onTeamMatchTeams[R, A](
     ctx: RefContext,
     matchUrl: URL,
-    source: String,
     result: Either[ReportedNotFound, TeamMatchTeams],
     ifMissing: A
   )(onTeams: TeamMatchTeams => RIO[R, A]): RIO[R, A] =
     result match {
-      case Left(cause)  => ctx.recordFailedUrl(matchUrl, cause, source).as(ifMissing)
+      case Left(cause)  => ctx.recordFailedUrl(matchUrl, cause).as(ifMissing)
       case Right(teams) => onTeams(teams)
     }
 
@@ -456,7 +460,7 @@ private[ref] object RefResolution {
             _ <- ZIO.logWarning(
               s"  ${player.username}: player_id mismatch (expected ${player.playerId}, actual $actualId), skipping"
             )
-            _ <- ctx.skippedPlayers.update(_ :+ SkippedPlayer(player.playerId, player.username))
+            _ <- ctx.playersMismatched.update(_ + 1)
           } yield ResolveResult.SkipPlayer
         case Right(()) => onVerified
       }
@@ -504,7 +508,7 @@ private[ref] object RefResolution {
             case _                      => false
           }
       }
-    } yield resolved).catchAll(_ => ZIO.succeed(false))
+    } yield resolved).catchAll(NetworkUnavailableException.recoverUnless(_)(ZIO.succeed(false)))
 
   // --- Upgrade: tournament ref → smaller tournament ref ---
 
@@ -522,7 +526,7 @@ private[ref] object RefResolution {
       result <-
         if (eligible.isEmpty) ZIO.succeed(false)
         else tryBetterTournaments(ctx, trp, eligible.toList)
-    } yield result).catchAll(_ => ZIO.succeed(false))
+    } yield result).catchAll(NetworkUnavailableException.recoverUnless(_)(ZIO.succeed(false)))
 
   private def tryBetterTournaments(
     ctx: RefContext,
@@ -549,7 +553,7 @@ private[ref] object RefResolution {
         case true => ZIO.none
         case false =>
           ctx.client.get[ApiTournamentRound](roundUrl).foldZIO(
-            error => ctx.recordFailedUrl(roundUrl, error, "player").as(None),
+            error => NetworkUnavailableException.recoverUnless(error)(ctx.recordFailedUrl(roundUrl, error).as(None)),
             round => {
               val playerIdx = round.players.indexWhere(rp => rp.username == trp.username)
               ZIO.when(playerIdx >= 0) {

@@ -33,6 +33,11 @@ object CliCommand {
     def server: String
   }
 
+  /** A server command that can follow a job, drawing its progress bars unless told not to. */
+  sealed trait FollowingCommand extends ServerCommand {
+    def noProgress: Boolean
+  }
+
   // Local commands — handled in `Main`, no client HTTP, no `--server`.
   final case class Serve(detach: Boolean, readyTimeoutSeconds: Option[Int]) extends CliCommand
   final case class Stop(portOption: Option[Int])                            extends CliCommand
@@ -59,7 +64,7 @@ object CliCommand {
     trustUsernames: Option[Boolean],
     noProgress: Boolean,
     detach: Boolean
-  ) extends ServerCommand
+  ) extends FollowingCommand
   final case class History(
     server: String,
     clubs: List[String],
@@ -71,7 +76,7 @@ object CliCommand {
     refreshMinHours: Option[Int],
     noProgress: Boolean,
     detach: Boolean
-  ) extends ServerCommand
+  ) extends FollowingCommand
   final case class Recruit(
     server: String,
     club: Option[String],
@@ -86,7 +91,7 @@ object CliCommand {
     report: Boolean,
     runId: Option[Int],
     noProgress: Boolean
-  ) extends ServerCommand
+  ) extends FollowingCommand
   final case class CriteriaList(server: String, club: Option[String], clubIdOption: Option[Long]) extends ServerCommand
   final case class CriteriaShow(
     server: String,
@@ -113,7 +118,7 @@ object CliCommand {
     csv: Boolean
   ) extends ServerCommand
   final case class Jobs(server: String, limit: Option[Int])                 extends ServerCommand
-  final case class Logs(server: String, jobId: String, noProgress: Boolean) extends ServerCommand
+  final case class Logs(server: String, jobId: String, noProgress: Boolean) extends FollowingCommand
   final case class Cancel(server: String, jobId: String)                    extends ServerCommand
   final case class BlacklistAdd(
     server: String,
@@ -150,6 +155,22 @@ object CliCommand {
   final case class ClubsList(server: String) extends ServerCommand
   final case class ClubsShow(server: String, slugOption: Option[String], clubIdOption: Option[Long])
       extends ServerCommand
+
+  final case class AdminClubData(
+    server: String,
+    clubs: List[String],
+    clubIdOption: Option[Long],
+    minAgeHours: Option[Int],
+    noProgress: Boolean,
+    detach: Boolean
+  ) extends FollowingCommand
+  final case class AdminMatchRef(
+    server: String,
+    forceSkipped: Boolean,
+    upgradeRefs: Boolean,
+    noProgress: Boolean,
+    detach: Boolean
+  ) extends FollowingCommand
 
   // --- Shared options ---
 
@@ -646,6 +667,52 @@ object CliCommand {
       .withHelp("Manage the set of clubs you run CCAS for (pick the one commands target with 'ccas use-club')")
       .subcommands(clubsAdd(default), clubsRemove(default), clubsList(default), clubsShow(default))
 
+  // Not `clubsOpt`: left out, this one means every known club, never the current one.
+  private val knownClubsOpt: Options[List[String]] =
+    (Options.text("club").optional ?? "Comma-separated club slugs to refresh (default: every known club)").map(slugs)
+
+  private def adminClubData(default: String): Command[CliCommand] =
+    Command(
+      name = "club-data",
+      options = serverOpt(default) ++ knownClubsOpt ++ clubIdOpt ++
+        (intOptAtLeast("min-age-hours", 0) ?? "Skip clubs refreshed within the last N hours") ++
+        noProgressOpt ++ detachOpt
+    ).withHelp("Submit a job that refreshes the profile and admins of every known club, or of those named")
+      .map { case (server, clubs, clubIdOption, minAgeHours, noProgress, detach) =>
+        AdminClubData(
+          server = server,
+          clubs = clubs,
+          clubIdOption = clubIdOption,
+          minAgeHours = minAgeHours,
+          noProgress = noProgress,
+          detach = detach
+        )
+      }
+
+  private def adminMatchRef(default: String): Command[CliCommand] =
+    Command(
+      name = "match-ref",
+      options = serverOpt(default) ++
+        (Options.boolean("force-skipped") ?? "Also retry the clubs and players earlier runs found nothing for") ++
+        (Options.boolean("upgrade-refs") ??
+          "Also look for a match, or a smaller tournament, for players with only a tournament") ++
+        noProgressOpt ++ detachOpt
+    ).withHelp("Submit a job that finds each club and player a match or tournament to trace a rename by")
+      .map { case (server, forceSkipped, upgradeRefs, noProgress, detach) =>
+        AdminMatchRef(
+          server = server,
+          forceSkipped = forceSkipped,
+          upgradeRefs = upgradeRefs,
+          noProgress = noProgress,
+          detach = detach
+        )
+      }
+
+  private def admin(default: String): Command[CliCommand] =
+    Command("admin")
+      .withHelp("Run the jobs that keep the server's club and player data current, which it also runs on a schedule")
+      .subcommands(adminClubData(default), adminMatchRef(default))
+
   private val completion: Command[CliCommand] =
     Command("completion", Args.text("shell") ?? "Shell to emit completions for: bash, zsh, or fish")
       .withHelp("Emit a shell completion script (bash, zsh, or fish)")
@@ -725,6 +792,7 @@ object CliCommand {
       blacklist(defaultServer),
       schedule(defaultServer),
       clubs(defaultServer),
+      admin(defaultServer),
       configCmd,
       completion
     )

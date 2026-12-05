@@ -50,7 +50,7 @@ object HistoryApp extends ZIOAppDefault {
         // A systemic outage aborts rather than marking matches `ApiError`, building dataless boards, or persisting
         // misleading run counters. Committed per-match work stays; pending matches re-process next run; the
         // `history_run` row stays incomplete (a failure doesn't run the interrupt-finalizer).
-        .catchSome(NetworkUnavailableException.abortRun("HistoryApp", "run left incomplete")(exit(ExitCode.failure)))
+        .catchSome(NetworkUnavailableException.abortRun("HistoryApp")(exit(ExitCode.failure)))
         .provideSomeAuto(
           ChessComClient.live("history"),
           HttpClientLayer.live,

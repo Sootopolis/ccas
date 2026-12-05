@@ -1,8 +1,10 @@
 package ccas.server.jobs
 
-import zio.IO
+import zio.{IO, NonEmptyChunk}
 import zio.json.{jsonNoExtraFields, DeriveJsonCodec, JsonCodec}
+import zio.json.ast.Json
 
+import ccas.analysis.apps.ClubQuery
 import ccas.analysis.apps.clubdata.ClubDataApp
 import ccas.analysis.apps.history.HistoryApp
 import ccas.analysis.apps.membership.{MembershipApp, ReportRange}
@@ -142,14 +144,29 @@ object JobOptions {
   }
 
   @jsonNoExtraFields
-  final case class ClubDataOptions(minAgeHours: Option[Int]) {
+  final case class ClubDataOptions(minAgeHours: Option[Int], clubs: Option[NonEmptyChunk[ClubQuery]]) {
 
-    /** A negative `minAgeHours` is refused: like 0, it would skip no club (#555). */
+    /** Every known club, or only `clubs`. A negative `minAgeHours` is refused: like 0, it would skip no club (#555). */
     def effect: IO[BadRequestException, JobEffect] =
-      requireAtLeast("minAgeHours", 0, minAgeHours).as(_ => ClubDataApp.refresh(minAgeHours))
+      requireAtLeast("minAgeHours", 0, minAgeHours).as { _ =>
+        clubs match {
+          case Some(queries) => ClubDataApp.refreshNamed(queries, minAgeHours)
+          case None          => ClubDataApp.refresh(minAgeHours)
+        }
+      }
   }
   object ClubDataOptions {
-    given JsonCodec[ClubDataOptions] = DeriveJsonCodec.gen
-    val Default: ClubDataOptions     = ClubDataOptions(None)
+    // A `null` would decode as no list, which means every club: refused, as an empty list is.
+    given JsonCodec[ClubDataOptions] = {
+      val derived = DeriveJsonCodec.gen[ClubDataOptions]
+      JsonCodec(
+        derived.encoder,
+        Json.Obj.decoder.mapOrFail { obj =>
+          if (obj.get("clubs").contains(Json.Null)) { Left("'clubs' names no club; leave it out for every club") }
+          else { derived.decoder.fromJsonAST(obj) }
+        }
+      )
+    }
+    val Default: ClubDataOptions = ClubDataOptions(None, None)
   }
 }

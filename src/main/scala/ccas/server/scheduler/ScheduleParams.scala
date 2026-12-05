@@ -50,6 +50,7 @@ object ScheduleParams {
       case JobKind.ClubData =>
         for {
           opts   <- decode(params, ClubDataOptions.Default)
+          _      <- refuseClubs(opts)
           effect <- opts.effect
         } yield ScheduledJob.Clubless(effect)
     }
@@ -60,6 +61,12 @@ object ScheduleParams {
       ZIO.fail(
         BadRequestException("A Membership schedule takes no 'since' or 'until': each run reports since the last report")
       )
+    }
+
+  // A kind without a club has one schedule, so one that named clubs would stop the sweep of every other.
+  private def refuseClubs(options: ClubDataOptions): IO[BadRequestException, Unit] =
+    ZIO.whenDiscard(options.clubs.nonEmpty) {
+      ZIO.fail(BadRequestException("A ClubData schedule takes no 'clubs': it refreshes every known club"))
     }
 
   /** Decode `params` into `A`, falling back to `default` when absent or blank. */

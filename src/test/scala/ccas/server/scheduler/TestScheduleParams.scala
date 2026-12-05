@@ -24,7 +24,8 @@ object TestScheduleParams extends ZIOSpecDefault {
     testJobNeedsAClubExactlyForClubKinds,
     testJobRefusesRecruitmentZeroTimeLimit,
     testJobRefusesClubDataNegativeMinAge,
-    testJobRefusesMembershipDates
+    testJobRefusesMembershipDates,
+    testJobRefusesClubDataClubs
   )
 
   private def testJobRefusesMembershipDates =
@@ -46,7 +47,14 @@ object TestScheduleParams extends ZIOSpecDefault {
       )
     }
 
-  // A schedule is the only way ClubData's options are given.
+  private def testJobRefusesClubDataClubs = test("a ClubData schedule that names clubs is refused") {
+    ScheduleParams.job(JobKind.ClubData, Some("""{"clubs":[{"kind":"by_id","clubId":42}]}""")).either.map { result =>
+      assertTrue(
+        result.left.exists(_.getMessage == "A ClubData schedule takes no 'clubs': it refreshes every known club")
+      )
+    }
+  }
+
   private def testJobRefusesClubDataNegativeMinAge =
     test("job fails for ClubData params with a negative minAgeHours") {
       ScheduleParams.job(JobKind.ClubData, Some("""{"minAgeHours":-1}""")).either.map { result =>

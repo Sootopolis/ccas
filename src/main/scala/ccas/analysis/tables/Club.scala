@@ -71,8 +71,8 @@ object Club {
       sql"UPDATE club SET latest_match_at = $latestMatchAt WHERE club_id = $clubId".update.run()
     }
 
-  /** Stamps a club as successfully refreshed by ClubDataApp. Used by the `--min-age [hours]` filter on subsequent runs
-    * to decide whether to skip this club.
+  /** Stamps a club as successfully refreshed by ClubDataApp, whose `minAgeHours` later reads it to decide whether to
+    * skip this club.
     */
   def updateFetchedAt(clubId: ClubId, at: Instant): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {

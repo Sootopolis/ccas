@@ -30,14 +30,13 @@ object NetworkUnavailableException {
     }
 
   /** `catchSome` arm for a top-level app `run`: on a systemic outage, log one clean line and exit non-zero. Shared by
-    * every `ZIOApp` that aborts on an outage (RefApp, Membership, History, Recruitment) so the message template and
-    * exit handling live in one place. `detail` is the per-app consequence (e.g. "no skips recorded", "run left
-    * incomplete"); `onAbort` is the app's own `exit(ExitCode.failure)` (kept at the callsite since it resolves against
-    * the `ZIOApp` instance). `ZIO.fail` would double-report through `ZIOAppDefault`'s default handler, hence `exit`.
+    * every `ZIOApp` that aborts on an outage (History, Recruitment) so the message template and exit handling live in
+    * one place. `onAbort` is the app's own `exit(ExitCode.failure)`, kept at the call site since it resolves against
+    * the `ZIOApp` instance. `ZIO.fail` would double-report through `ZIOAppDefault`'s default handler, hence `exit`.
     */
-  def abortRun(app: String, detail: String)(onAbort: UIO[Unit]): PartialFunction[Throwable, UIO[Unit]] = {
+  def abortRun(app: String)(onAbort: UIO[Unit]): PartialFunction[Throwable, UIO[Unit]] = {
     case e: NetworkUnavailableException =>
-      ZIO.logError(s"$app aborted — network unavailable; $detail: ${e.safeMessage}") *> onAbort
+      ZIO.logError(s"$app aborted — network unavailable; run left incomplete: ${e.safeMessage}") *> onAbort
   }
 }
 

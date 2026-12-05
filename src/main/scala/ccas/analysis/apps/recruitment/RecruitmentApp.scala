@@ -153,7 +153,7 @@ object RecruitmentApp extends ZIOAppDefault {
           // A systemic outage aborts instead of mass-marking candidates `Error`; the in-flight `recruitment_run` row
           // stays incomplete (ignored downstream) and the next run retries.
           .catchSome(
-            NetworkUnavailableException.abortRun("RecruitmentApp", "run left incomplete")(exit(ExitCode.failure))
+            NetworkUnavailableException.abortRun("RecruitmentApp")(exit(ExitCode.failure))
           )
           .provideSome[ProgressDisplay](
             ChessComClient.live("recruitment"),

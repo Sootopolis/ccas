@@ -29,10 +29,8 @@ object ReportRoot {
 }
 
 /** Where an app writes a report. Each write first moves the app's earlier output in that directory into `archive/`.
-  * Club-scoped output (`write`, `writeAndLog`) goes to `<Root>/{clubSlug}/{timestamp}-{appName}.{ext}`, so one club's
-  * history reads in order; output with no single club (`writeGlobal`, `writeAndLogGlobal`) goes to
-  * `<Root>/{subDir}/{timestamp}-{appName}.{ext}`. A name already taken, there or in `archive/`, gains a counter
-  * (`{timestamp}.1-{appName}.{ext}`) rather than replacing the file there.
+  * Output goes to `<Root>/{clubSlug}/{timestamp}-{appName}.{ext}`, so one club's history reads in order. A name already
+  * taken, there or in `archive/`, gains a counter (`{timestamp}.1-{appName}.{ext}`) rather than replacing the file there.
   */
 object OutputFile {
 
@@ -46,29 +44,20 @@ object OutputFile {
 
   private val dateTimeFormat = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 
-  def write(appName: String, clubSlug: ClubSlug, content: String, ext: String = "txt"): RIO[ReportRoot, Path] =
-    writeInternal(ClubSlug.unwrap(clubSlug), appName, content, ext)
-
   def writeAndLog(appName: String, clubSlug: ClubSlug, content: String, ext: String = "txt"): RIO[ReportRoot, Unit] =
     write(appName, clubSlug, content, ext).flatMap(path => ZIO.logInfo(s"Output written to $path"))
 
-  def writeGlobal(appName: String, content: String, subDir: String, ext: String = "txt"): RIO[ReportRoot, Path] =
-    writeInternal(subDir, appName, content, ext)
-
-  // No warning for a relative root, unlike the job-log directory: the `writeAndLog` variants log each absolute path.
-  private def writeInternal(subDir: String, appName: String, content: String, ext: String): RIO[ReportRoot, Path] =
+  // No warning for a relative root, unlike the job-log directory: `writeAndLog` logs each absolute path.
+  def write(appName: String, clubSlug: ClubSlug, content: String, ext: String = "txt"): RIO[ReportRoot, Path] =
     for {
       root  <- ZIO.serviceWithZIO[ReportRoot](r => ZIO.fromEither(r.resolved).mapError(new IllegalArgumentException(_)))
       stamp <- Clock.localDateTime.map(_.format(dateTimeFormat))
-      dir    = root.toAbsolutePath.resolve(subDir)
+      dir    = root.toAbsolutePath.resolve(ClubSlug.unwrap(clubSlug))
       suffix = s"-$appName.$ext"
       _    <- ZIO.attemptBlocking(Files.createDirectories(dir))
       _    <- archiveExisting(dir, suffix)
       path <- ZIO.attemptBlocking(claimFreeName(dir, stamp, suffix)(Files.writeString(_, content, CREATE_NEW)))
     } yield path
-
-  def writeAndLogGlobal(appName: String, content: String, subDir: String, ext: String = "txt"): RIO[ReportRoot, Unit] =
-    writeGlobal(appName, content, subDir, ext).flatMap(path => ZIO.logInfo(s"Output written to $path"))
 
   // A report that can't be archived is left in place with a warning: the write that follows takes a free name.
   private def archiveExisting(dir: Path, suffix: String): UIO[Unit] =

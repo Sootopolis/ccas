@@ -336,8 +336,64 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
 
   private def suiteForceSkipped = suite("forceSkipped")(
     testForceSkippedReProcessesPlayersWithActiveSkipRecords,
-    testForceSkippedReProcessesClubsWithActiveSkipRecords
+    testForceSkippedReProcessesClubsWithActiveSkipRecords,
+    testForceSkippedRetriesAClubWhoseListingIsUnchanged,
+    testForceSkippedRetriesAPlayerWhoseListingIsUnchanged
   )
+
+  // Run 1 can't load the match, so it skips the subject; run 2 finds the same listing, an unchanged body, and the match
+  // now loads. Only a forced run looks past the unchanged listing to it.
+  private def testForceSkippedRetriesAClubWhoseListingIsUnchanged =
+    test("forceSkipped retries a skipped club whose match listing is unchanged since") {
+      val matchJson = apiDailyMatchJson(
+        matchId = matchId1,
+        team1Club = "our-club",
+        team2Club = "other-club",
+        team1Players = List(("player1", 1)),
+        team2Players = List(("player2", 2))
+      )
+      val listings = Map(s"club/our-club/matches" -> apiClubMatchesJson(List(matchId1)))
+      for {
+        _         <- seedDb
+        before    <- fakeChessComClient(listings)
+        _         <- runPopulate(before, forceSkipped = false, upgradeRefs = false)
+        skipped   <- ClubRefSkip.selectId(clubId0)
+        after     <- fakeChessComClient(listings + (s"match/$matchId1" -> matchJson))
+        _         <- runPopulate(after, forceSkipped = true, upgradeRefs = false)
+        ref       <- ClubMatchRef.selectId(clubId0)
+        skipAfter <- ClubRefSkip.selectId(clubId0)
+      } yield assertTrue(
+        skipped.map(_.reason).contains(RefSkipReason.ResolutionFailed),
+        ref.map(_.matchId).contains(ClubMatchId.wrap(matchId1)),
+        skipAfter.isEmpty
+      )
+    }
+
+  private def testForceSkippedRetriesAPlayerWhoseListingIsUnchanged =
+    test("forceSkipped retries a skipped player whose match listing is unchanged since") {
+      val matchJson = apiDailyMatchJson(
+        matchId = matchId2,
+        team1Club = "our-club",
+        team2Club = "other-club",
+        team1Players = List(("alice", 3)),
+        team2Players = List(("opponent1", 1))
+      )
+      val listings = Map(s"player/alice/matches" -> apiPlayerMatchesJson(List((matchId2, Some(3)))))
+      for {
+        _         <- seedDb
+        before    <- fakeChessComClient(listings)
+        _         <- runPopulate(before, forceSkipped = false, upgradeRefs = false)
+        skipped   <- PlayerRefSkip.selectId(pid0)
+        after     <- fakeChessComClient(listings + (s"match/$matchId2" -> matchJson))
+        _         <- runPopulate(after, forceSkipped = true, upgradeRefs = false)
+        ref       <- PlayerMatchRef.selectId(pid0)
+        skipAfter <- PlayerRefSkip.selectId(pid0)
+      } yield assertTrue(
+        skipped.map(_.reason).contains(RefSkipReason.ResolutionFailed),
+        ref.map(_.boardIdx).contains(3),
+        skipAfter.isEmpty
+      )
+    }
 
   private def testForceSkippedReProcessesPlayersWithActiveSkipRecords =
     test("forceSkipped re-processes players with active skip records") {

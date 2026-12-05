@@ -7,7 +7,7 @@ import scala.util.Try
 import zio.*
 
 import ccas.server.jobs.JobRunStatus
-import ccas.server.routes.JobRoutes.{CancelResult, ClubJobResult, JobStatusResponse}
+import ccas.server.routes.JobRoutes.{CancelResult, ClubJobResult, JobResult, JobStatusResponse}
 
 /** Drives a submitted job to completion by **following its log stream** (`GET /api/jobs/{id}/logs`), printing each
   * line as it arrives. The server holds the response open until the job is terminal and the tail reaches EOF, so the
@@ -237,7 +237,20 @@ final class JobFollower(
     * can fetch and render what the job produced; it is skipped on failure/timeout/no-id.
     */
   def handleClub(result: ClubJobResult, logsToStderr: Boolean, onComplete: String => Task[Unit]): Task[Int] =
-    JobFollower.whenSubmitted(result.club, result.failure, result.jobIdOption) { id =>
+    handle(result.club, result.failure, result.jobIdOption, logsToStderr, onComplete)
+
+  /** Submit result of a job that has no club; `label` says what was submitted. */
+  def handleClubless(label: String, result: JobResult): Task[Int] =
+    handle(label, result.error, result.jobIdOption, logsToStderr = false, _ => ZIO.unit)
+
+  private def handle(
+    label: String,
+    failure: Option[String],
+    jobIdOption: Option[String],
+    logsToStderr: Boolean,
+    onComplete: String => Task[Unit]
+  ): Task[Int] =
+    JobFollower.whenSubmitted(label, failure, jobIdOption) { id =>
       val printLine: String => UIO[Unit] =
         if (logsToStderr) { line => Console.printLineError(line).orDie }
         else { line => Console.printLine(line).orDie }
@@ -245,7 +258,7 @@ final class JobFollower(
       // gets bars when the terminal supports them.
       for {
         _    <- CompletionCache.appendJob(recentJobsFile, id)
-        _    <- printLine(s"${result.club} submitted: $id")
+        _    <- printLine(s"$label submitted: $id")
         code <- followWith(jobId = id, sink = printLine, bars = showProgress && !logsToStderr)
         _    <- ZIO.whenDiscard(code == 0)(onComplete(id))
       } yield code

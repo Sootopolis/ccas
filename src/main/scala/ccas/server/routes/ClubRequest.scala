@@ -47,8 +47,8 @@ object ClubResult {
 
 /** The server half of naming a club. Every route that takes one reads it as a [[ClubQuery]] and resolves it the way a
   * job submit does — local reach, then Chess.com for a name only history knows — so a name means the same club
-  * whichever command it is typed into (ADR 0016, #254). A body carries the query as JSON; a URL carries it as exactly
-  * one of two query parameters.
+  * whichever command it is typed into (ADR 0016, #254). A ClubData submission's are resolved the same way, but by its
+  * job, which takes several. A body carries the query as JSON; a URL carries it as exactly one of two query parameters.
   */
 object ClubRequest {
   private val ClubIdParam = "clubId"

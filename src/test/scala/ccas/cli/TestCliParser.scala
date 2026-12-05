@@ -456,6 +456,54 @@ object TestCliParser extends ZIOSpecDefault {
     test("club add with no slug parses, leaving the missing operand to ClubResolver") {
       parsed("club", "add").map(c => assertTrue(c.contains(CliCommand.ClubsAdd(DefaultServer, None, None))))
     },
+    test("admin club-data parses its clubs, --club-id, age and follow flags, all absent by default") {
+      val bare = CliCommand.AdminClubData(
+        server = DefaultServer,
+        clubs = Nil,
+        clubIdOption = None,
+        minAgeHours = None,
+        noProgress = false,
+        detach = false
+      )
+      for {
+        none  <- parsed("admin", "club-data")
+        named <- parsed("admin", "club-data", "--club", "team-alpha,team-beta", "--min-age-hours", "24", "--detach")
+        byId  <- parsed("admin", "club-data", "--club-id", "621", "--no-progress")
+        blank <- parsed("admin", "club-data", "--club=")
+      } yield assertTrue(
+        none.contains(bare),
+        named.contains(bare.copy(clubs = List("team-alpha", "team-beta"), minAgeHours = Some(24), detach = true)),
+        byId.contains(bare.copy(clubIdOption = Some(621L), noProgress = true)),
+        blank.contains(bare.copy(clubs = List(""))) // kept, for ClubResolver to refuse
+      )
+    },
+    test("admin club-data --min-age-hours takes 0 or more, and a negative is rejected") {
+      for {
+        zero     <- parsed("admin", "club-data", "--min-age-hours", "0")
+        negative <- parse("admin", "club-data", "--min-age-hours=-1").exit.map(_.isFailure)
+      } yield assertTrue(
+        zero.collect { case c: CliCommand.AdminClubData => c.minAgeHours }.contains(Some(0)),
+        negative
+      )
+    },
+    test("admin match-ref parses its switches, each off by default") {
+      val bare = CliCommand.AdminMatchRef(
+        server = DefaultServer,
+        forceSkipped = false,
+        upgradeRefs = false,
+        noProgress = false,
+        detach = false
+      )
+      for {
+        none    <- parsed("admin", "match-ref")
+        force   <- parsed("admin", "match-ref", "--force-skipped", "--no-progress")
+        upgrade <- parsed("admin", "match-ref", "--upgrade-refs", "--detach")
+      } yield assertTrue(
+        none.contains(bare),
+        force.contains(bare.copy(forceSkipped = true, noProgress = true)),
+        upgrade.contains(bare.copy(upgradeRefs = true, detach = true))
+      )
+    },
     test("completion parses the shell argument (no server)") {
       parsed("completion", "bash").map(c => assertTrue(c.contains(CliCommand.Completion("bash"))))
     },
