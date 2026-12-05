@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 
 import scala.jdk.CollectionConverters.*
 
-import zio.{ExitCode, Task, UIO, ZIO}
+import zio.{ExitCode, NonEmptyChunk, Ref, Task, UIO, ZIO}
 import zio.http.{handler, Method, Request, Response, Route, Routes, Status}
 import zio.json.{DecoderOps, JsonDecoder}
 import zio.test.{assertTrue, Spec, TestAspect, TestConsole, ZIOSpecDefault}
@@ -14,11 +14,11 @@ import ccas.analysis.apps.stats.StatsReport
 import ccas.analysis.apps.stats.StatsUtils.{MemberContribution, PlayerBoardStats}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
 import ccas.cli.config.{CliConfig, ConfigWriter, CurrentClubRef}
-import ccas.server.jobs.JobOptions.MembershipOptions
+import ccas.server.jobs.JobOptions.{ClubDataOptions, MatchRefOptions, MembershipOptions}
 import ccas.server.routes.{ClubRequest, ClubResult}
 import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
-import ccas.server.routes.JobRoutes.{ClubJobResult, MembershipRequest}
+import ccas.server.routes.JobRoutes.{ClubDataRequest, ClubJobResult, JobResult, MatchRefRequest, MembershipRequest}
 import ccas.server.routes.ManagedClubRoutes.{ManagedClubResponse, MarkManagedRequest}
 
 /** Runs whole commands through [[Dispatcher.dispatch]] against a [[FakeCcasServer]] and a [[TempWiring]], and pins what
@@ -93,6 +93,15 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
         .map(onlyFor(asked, FakeCcasServer.json(List(result))))
     }
 
+  // Records each body it can read, and answers with `jobId`.
+  private def clublessSubmit[A: JsonDecoder](kind: String, bodies: Ref[List[A]], jobId: String): Route[Any, Nothing] =
+    Method.POST / "api" / "jobs" / kind -> handler { (req: Request) =>
+      req.body.asString.orDie.map(_.fromJson[A]).flatMap {
+        case Right(body) => bodies.update(_ :+ body).as(FakeCcasServer.json(JobResult(Some(jobId), None)))
+        case Left(_)     => ZIO.succeed(Response.status(Status.BadRequest))
+      }
+    }
+
   // Answers only the dates it expects, as it does the club.
   private def stats(
     asked: ClubQuery,
@@ -124,6 +133,23 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     since = None,
     until = None,
     trustUsernames = None,
+    noProgress = false,
+    detach = true
+  )
+
+  private val clubData = CliCommand.AdminClubData(
+    server = FakeCcasServer.Url,
+    clubs = Nil,
+    clubIdOption = None,
+    minAgeHours = None,
+    noProgress = false,
+    detach = true
+  )
+
+  private val matchRef = CliCommand.AdminMatchRef(
+    server = FakeCcasServer.Url,
+    forceSkipped = false,
+    upgradeRefs = false,
     noProgress = false,
     detach = true
   )
@@ -353,6 +379,58 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
         ran.recentJobs == List("job-7")
       )
     },
+    suite("admin")(
+      test("admin club-data without --club ignores the current club and refreshes every club") {
+        for {
+          bodies <- Ref.make(List.empty[ClubDataRequest])
+          wiring <- TempWiring(Routes(clublessSubmit("clubdata", bodies, "job-9"), managedClubs(Nil)))
+          ran    <- run(wiring, Some("1:team-alpha"), clubData)
+          sent   <- bodies.get
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          sent == List(ClubDataRequest(ClubDataOptions(minAgeHours = None, clubs = None))),
+          ran.out.exists(_.startsWith("club-data for every known club submitted (detached): job-9")),
+          ran.pointerOption.contains("1:team-alpha")
+        )
+      },
+      test("admin club-data sends the clubs it names and --min-age-hours") {
+        val named = clubData.copy(clubs = List("team-alpha", "team-beta"), minAgeHours = Some(24))
+        val clubs = NonEmptyChunk(byAlphaName, ClubQuery.BySlug(beta.slug))
+        for {
+          bodies <- Ref.make(List.empty[ClubDataRequest])
+          wiring <- TempWiring(Routes(clublessSubmit("clubdata", bodies, "job-9"), managedClubs(Nil)))
+          ran    <- run(wiring, None, named)
+          sent   <- bodies.get
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          sent == List(ClubDataRequest(ClubDataOptions(minAgeHours = Some(24), clubs = Some(clubs)))),
+          ran.out.exists(_.startsWith("club-data for team-alpha, team-beta submitted (detached): job-9"))
+        )
+      },
+      // #568: the mistake would be costliest here, since no club at all means all of them.
+      test("admin club-data with a blank --club is refused rather than refreshing every club") {
+        for {
+          bodies <- Ref.make(List.empty[ClubDataRequest])
+          wiring <- TempWiring(Routes(clublessSubmit("clubdata", bodies, "job-9"), managedClubs(Nil)))
+          ran    <- run(wiring, None, clubData.copy(clubs = List("")))
+          sent   <- bodies.get
+        } yield assertTrue(ran.code == ExitCode(2), sent.isEmpty)
+      },
+      test("admin match-ref sends its switches, and --detach records the job id for completion") {
+        for {
+          bodies  <- Ref.make(List.empty[MatchRefRequest])
+          wiring  <- TempWiring(Routes(clublessSubmit("matchref", bodies, "job-10"), managedClubs(Nil)))
+          _       <- run(wiring, None, matchRef.copy(forceSkipped = true))
+          ran     <- run(wiring, None, matchRef.copy(upgradeRefs = true))
+          options <- bodies.get.map(_.map(_.options))
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          options == List(MatchRefOptions(Some(true), None), MatchRefOptions(None, Some(true))),
+          ran.out.exists(_.startsWith("match-ref submitted (detached): job-10")),
+          ran.recentJobs.contains("job-10")
+        )
+      }
+    ),
     suite("stats")(
       test("stats prints the first 20 players, the total and how many more there are") {
         for {

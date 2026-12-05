@@ -2,63 +2,30 @@ package ccas.analysis.apps.clubdata
 
 import java.time.Instant
 
-import zio.{Chunk, RIO, ZEnvironment, ZIO, ZLayer}
+import zio.{LogLevel, NonEmptyChunk, RIO, UIO, ZEnvironment, ZIO, ZLayer}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
+import ccas.analysis.apps.ClubQuery
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiDailyMatchJson, apiPlayerJson}
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
+import ccas.utils.errors.NotFoundException
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDbCleanup}
 
 object TestClubDataApp extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestClubDataApp")(
-    suiteParseArgs,
     suiteRefreshClub,
+    suiteRefreshNamed,
     suiteResolveAndPersistAdmins
   ).provideShared(
     FreshSchemaLayer(schema = "test_club_data_app", onInit = Tables.ensureTables),
     ZLayer.succeed(ProgressDisplay.make(enabled = false))
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
-
-  // ==========================================================================
-  // Suite: parseArgs (pure)
-  // ==========================================================================
-
-  private def suiteParseArgs = suite("parseArgs")(
-    test("no --min-age flag returns None and parsed slugs") {
-      val result = ClubDataApp.parseArgs(Chunk("club-a", "club-b"))
-      assertTrue(result == Right(ClubDataApp.ClubDataAppArgs(None, List(ClubSlug("club-a"), ClubSlug("club-b")))))
-    },
-    test("--min-age with hours returns Some(hours) and strips both") {
-      val result = ClubDataApp.parseArgs(Chunk("club-a", "--min-age", "24"))
-      assertTrue(result == Right(ClubDataApp.ClubDataAppArgs(Some(24), List(ClubSlug("club-a")))))
-    },
-    test("--min-age at end of args is an error") {
-      val result = ClubDataApp.parseArgs(Chunk("club-a", "--min-age"))
-      assertTrue(result.isLeft, result.left.exists(_.contains("--min-age requires")))
-    },
-    test("--min-age followed by non-integer is an error") {
-      val result = ClubDataApp.parseArgs(Chunk("--min-age", "club-a"))
-      assertTrue(result.isLeft, result.left.exists(_.contains("--min-age requires")))
-    },
-    test("--min-age with zero hours is allowed") {
-      val result = ClubDataApp.parseArgs(Chunk("--min-age", "0"))
-      assertTrue(result == Right(ClubDataApp.ClubDataAppArgs(Some(0), Nil)))
-    },
-    test("--min-age in middle of slug list strips cleanly") {
-      val result = ClubDataApp.parseArgs(Chunk("club-a", "--min-age", "12", "club-b"))
-      assertTrue(result == Right(ClubDataApp.ClubDataAppArgs(Some(12), List(ClubSlug("club-a"), ClubSlug("club-b")))))
-    },
-    test("unknown -- flags are dropped") {
-      val result = ClubDataApp.parseArgs(Chunk("club-a", "--unknown", "club-b"))
-      assertTrue(result == Right(ClubDataApp.ClubDataAppArgs(None, List(ClubSlug("club-a"), ClubSlug("club-b")))))
-    }
-  )
 
   // ==========================================================================
   // Suite: refreshClub rename-404 recovery
@@ -156,11 +123,13 @@ object TestClubDataApp extends ZIOSpecDefault {
     TestChessComClientSupport.fakeClient(routes)
   }
 
+  // Every club, counted as it went, without the job's verdict on a run that refreshed none.
   private def runRefresh(client: ChessComClient): RIO[ProgressDisplay & PostgresClient, ClubDataApp.RefreshResult] =
     for {
       xa     <- ZIO.service[PostgresClient]
       logger <- ZIO.service[ProgressDisplay]
-      result <- ClubDataApp.refresh(None).provideEnvironment(ZEnvironment(client, xa, logger))
+      clubs  <- Club.selectAll
+      result <- ClubDataApp.refreshClubs(clubs).provideEnvironment(ZEnvironment(client, xa, logger))
     } yield result
 
   private def suiteRefreshClub = suite("refreshClub rename-404 recovery")(
@@ -455,19 +424,164 @@ object TestClubDataApp extends ZIOSpecDefault {
         logged.exists(_.startsWith(s"[ClubData] Match fetch failed for ${oldSlug.value}"))
       )
     },
-    test("the report counts clubs not found apart from failed ones") {
-      val report = ClubDataApp.formatReport(
-        ClubDataApp.RefreshResult(
-          clubsProcessed = 10,
-          clubsFailed = 1,
-          clubsNotFound = 4,
-          clubsAdminChanged = 2,
-          totalAdmins = 30
-        )
-      )
-      assertTrue(report.contains("Clubs failed: 1\n"), report.contains("Clubs not found: 4\n"))
+    test("the log's summary counts clubs not found apart from failed ones") {
+      for {
+        _      <- clearTables
+        _      <- seedClub(stuckClubId, oldSlug)
+        _      <- seedClub(otherClubId, otherSlug)
+        client <- fakeClient(Map(s"club/${otherSlug.value}" -> "not a club"))
+        _      <- runRefresh(client)
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(logged.exists(_.startsWith("[ClubData] Done: 2/2 clubs, 1 failed, 1 not found,")))
     }
     // Built afresh for each test, so a test reading the log sees only its own lines.
+  ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
+
+  // ==========================================================================
+  // Suite: refreshNamed
+  // ==========================================================================
+
+  private val otherClubId = ClubId(9010)
+  private val otherSlug   = ClubSlug("other-club")
+
+  private def seedClub(clubId: ClubId, slug: ClubSlug): RIO[PostgresClient, Unit] =
+    seedStaleClub(clubId = clubId, slug = slug, withInferredRef = false, withExplicitRef = false)
+
+  private def profileOf(clubId: ClubId, slug: ClubSlug): (String, String) =
+    s"club/${slug.value}" -> apiClubJson(ClubId.unwrap(clubId), slug.value)
+
+  private def runNamed(client: ChessComClient, minAgeHours: Option[Int])(
+    query: ClubQuery,
+    more: ClubQuery*
+  ): RIO[ProgressDisplay & PostgresClient, ClubDataApp.RefreshResult] =
+    ClubDataApp
+      .refreshNamed(NonEmptyChunk(query, more*), minAgeHours)
+      .provideSomeEnvironment[ProgressDisplay & PostgresClient](_.add(client))
+
+  private val isRefreshed: ClubId => RIO[PostgresClient, Boolean] =
+    Club.selectId(_).map(_.exists(_.fetchedAt.isDefined))
+
+  private val loggedWarnings: UIO[List[String]] =
+    ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message()).toList)
+
+  private def suiteRefreshNamed = suite("refreshNamed")(
+    test("a ClubData job for named clubs refreshes only those, and warns about a name that reaches none") {
+      for {
+        _        <- clearTables
+        _        <- seedClub(stuckClubId, oldSlug)
+        _        <- seedClub(otherClubId, otherSlug)
+        client   <- fakeClient(Map(profileOf(stuckClubId, oldSlug), profileOf(otherClubId, otherSlug)))
+        result   <- runNamed(client, None)(ClubQuery.BySlug(oldSlug), ClubQuery.BySlug(ClubSlug("no-such-club")))
+        named    <- isRefreshed(stuckClubId)
+        unnamed  <- isRefreshed(otherClubId)
+        warnings <- loggedWarnings
+      } yield assertTrue(
+        result.clubsProcessed == 1,
+        named,
+        !unnamed,
+        warnings == List("[ClubData] Club not found: no-such-club")
+      )
+    },
+    test("a ClubData job whose names all reach no club fails") {
+      for {
+        _       <- clearTables
+        _       <- seedClub(otherClubId, otherSlug)
+        client  <- fakeClient(Map(profileOf(otherClubId, otherSlug)))
+        result  <- runNamed(client, None)(ClubQuery.BySlug(ClubSlug("no-such-club")), ClubQuery.ById(ClubId(1))).either
+        unnamed <- isRefreshed(otherClubId)
+      } yield assertTrue(
+        result.left.exists {
+          case e: NotFoundException => e.getMessage == "Club not found: no-such-club; Club not found: #1"
+          case _                    => false
+        },
+        !unnamed
+      )
+    },
+    test("a ClubData job refreshes a club that holds no name, given its id") {
+      val matchJson = apiDailyMatchJson(
+        matchId = ClubMatchId.unwrap(refMatchId),
+        team1Club = newSlug.value,
+        team2Club = "opponent-club",
+        team1Players = List(("alice", 1)),
+        team2Players = List(("bob", 1))
+      )
+      val responses = Map(profileOf(stuckClubId, newSlug), s"match/${ClubMatchId.unwrap(refMatchId)}" -> matchJson)
+      for {
+        _        <- clearTables
+        _        <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = true, withExplicitRef = false)
+        _        <- seedClub(otherClubId, oldSlug) // takes the name
+        nameless <- ClubName.selectCurrentName(stuckClubId)
+        client   <- fakeClient(responses)
+        _        <- runNamed(client, None)(ClubQuery.ById(stuckClubId))
+        name     <- ClubName.selectCurrentName(stuckClubId)
+        named    <- isRefreshed(stuckClubId)
+      } yield assertTrue(nameless.isEmpty, name.contains(newSlug), named)
+    },
+    test("two names for one club refresh it once, and the log says which is a former one") {
+      for {
+        _      <- clearTables
+        _      <- seedClub(stuckClubId, oldSlug)
+        _      <- seedClub(stuckClubId, newSlug)
+        client <- fakeClient(Map(profileOf(stuckClubId, newSlug)))
+        result <- runNamed(client, None)(
+          ClubQuery.BySlug(newSlug),
+          ClubQuery.BySlug(oldSlug),
+          ClubQuery.ById(stuckClubId)
+        )
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        result.clubsProcessed == 1,
+        result.clubsRefreshed == 1,
+        logged.count(_ == "[ClubData] 'old-slug' is a former name of 'new-slug'; using 'new-slug'") == 1
+      )
+    },
+    test("a ClubData job that refreshes none of its named clubs fails, and one that refreshes some completes") {
+      val failing = ClubQuery.BySlug(oldSlug)
+      for {
+        _ <- clearTables
+        _ <- seedClub(stuckClubId, oldSlug)
+        _ <- seedClub(otherClubId, otherSlug)
+        client <- fakeClient(
+          responses = Map(profileOf(otherClubId, otherSlug)),
+          profileFailureBody = transientNotFoundBody
+        )
+        none <- runNamed(client, None)(failing).either
+        some <- runNamed(client, None)(failing, ClubQuery.BySlug(otherSlug))
+      } yield assertTrue(
+        none.left.exists(_.getMessage == "No club was refreshed: 1 failed, 0 not found"),
+        some.clubsFailed == 1,
+        some.clubsRefreshed == 1
+      )
+    },
+    test("a ClubData job over every club that refreshes none fails, and one that refreshes some completes") {
+      def runEvery(client: ChessComClient) =
+        ClubDataApp.refresh(None).provideSomeEnvironment[ProgressDisplay & PostgresClient](_.add(client))
+      for {
+        _       <- clearTables
+        _       <- seedClub(stuckClubId, oldSlug)
+        failing <- fakeClient(responses = Map.empty, profileFailureBody = transientNotFoundBody)
+        none    <- runEvery(failing).either
+        _       <- seedClub(otherClubId, otherSlug)
+        mixed <- fakeClient(
+          responses = Map(profileOf(otherClubId, otherSlug)),
+          profileFailureBody = transientNotFoundBody
+        )
+        some <- runEvery(mixed)
+      } yield assertTrue(
+        none.left.exists(_.getMessage == "No club was refreshed: 1 failed, 0 not found"),
+        some.clubsFailed == 1,
+        some.clubsRefreshed == 1
+      )
+    },
+    test("a ClubData job whose named clubs were all refreshed recently completes") {
+      for {
+        _      <- clearTables
+        _      <- seedClub(stuckClubId, oldSlug)
+        client <- fakeClient(Map(profileOf(stuckClubId, oldSlug)))
+        _      <- runNamed(client, None)(ClubQuery.BySlug(oldSlug))
+        again  <- runNamed(client, Some(24))(ClubQuery.BySlug(oldSlug))
+      } yield assertTrue(again.clubsProcessed == 0)
+    }
   ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
 
   // ==========================================================================

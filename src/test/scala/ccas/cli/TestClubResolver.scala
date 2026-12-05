@@ -296,6 +296,23 @@ object TestClubResolver extends ZIOSpecDefault {
         assertTrue(r.left.exists(refuses(BlankClub)))
       }
     },
+    // `admin club-data`, where no club means every known one.
+    test("named: takes several slugs or one --club-id, and nothing at all is no club rather than current_club") {
+      for {
+        bySlug  <- ClubResolver.named(explicit = List("team-a", "Team-B"), clubIdOption = None)
+        byId    <- ClubResolver.named(explicit = Nil, clubIdOption = Some(621L))
+        neither <- ClubResolver.named(explicit = Nil, clubIdOption = None)
+        both    <- ClubResolver.named(explicit = List("team-a"), clubIdOption = Some(621L)).either
+        blank   <- ClubResolver.named(explicit = List(""), clubIdOption = None).either
+      } yield assertTrue(
+        bySlug.map(_.map(_.query).toList)
+          .contains(List(ClubQuery.BySlug(ClubSlug("team-a")), ClubQuery.BySlug(ClubSlug("team-b")))),
+        byId.map(_.map(_.query).toList).contains(List(ClubQuery.ById(ClubId(621L)))),
+        neither.isEmpty,
+        both.left.exists(refuses(ClubResolver.ClubIdError)),
+        blank.left.exists(refuses(BlankClub))
+      )
+    },
     test("operand: club add/remove/show take exactly one slug or --club-id, never current_club") {
       for {
         bySlug <- ClubResolver.operand(slugOption = Some("team-a"), clubIdOption = None)

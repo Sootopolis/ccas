@@ -181,7 +181,7 @@ private[cli] object CriteriaCommand {
           s"no club holds ${ClubSlug.unwrap(requested)} now, and it was held by " +
             s"${holders.map(_.display).mkString(", ")}; give the one you mean as #<id>"
         )
-      case other => other.reachedOption.map(_.clubId).toRight(other.runnable.swap.getOrElse("no club reached"))
+      case other => other.reached.map(_.clubId)
     }
 
   private val NeedsTerminal = "set asks for each setting, so it needs a terminal; or pass --file <criteria.json>"

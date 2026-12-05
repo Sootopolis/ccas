@@ -171,6 +171,18 @@ object CompletionSpec {
     Leaf(List("club", "remove"), List(server, clubIdFlag), List(server, clubIdFlag), Slug),
     Leaf(List("club", "list"), List(server), List(server), NoArgs),
     Leaf(List("club", "show"), List(server, clubIdFlag), List(server, clubIdFlag), Slug),
+    Leaf(
+      path = List("admin", "club-data"),
+      flags = List(server, clubFlag, clubIdFlag, "--min-age-hours", "--no-progress", "--detach"),
+      valueFlags = List(server, clubFlag, clubIdFlag, "--min-age-hours"),
+      positional = NoArgs
+    ),
+    Leaf(
+      path = List("admin", "match-ref"),
+      flags = List(server, "--force-skipped", "--upgrade-refs", "--no-progress", "--detach"),
+      valueFlags = List(server),
+      positional = NoArgs
+    ),
     // `config` is local (no --server): it edits the local ccas.env file. get/set/unset take an env-var-name positional
     // we complete from ServerEnvKeys.all, and set a value after it; --show-secrets is a boolean (not a value flag), so
     // list/show keep empty valueFlags.
@@ -190,6 +202,7 @@ object CompletionSpec {
     Group("blacklist", List("add", "list", "remove")),
     Group("schedule", List("list", "add", "remove")),
     Group("club", List("add", "remove", "list", "show")),
+    Group("admin", List("club-data", "match-ref")),
     Group("config", List("get", "set", "unset", "list", "show", "path", "init"))
   )
 
@@ -209,6 +222,7 @@ object CompletionSpec {
       "blacklist",
       "schedule",
       "club",
+      "admin",
       "config",
       "completion"
     )

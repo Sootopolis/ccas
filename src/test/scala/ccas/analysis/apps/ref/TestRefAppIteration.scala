@@ -1,16 +1,15 @@
 package ccas.analysis.apps.ref
 
-import zio.Scope
-import zio.http.URL
-import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
+import zio.{Clock, LogLevel, Scope}
+import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import TestRefAppSupport.*
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
-import ccas.analysis.apps.ref.RefUtils.RefContext
-import ccas.analysis.tables.{ClubMatchRef, PlayerMatchRef, PlayerTournamentRef, Tables}
+import ccas.analysis.tables.{ClubMatchRef, PlayerMatchRef, PlayerRefSkip, PlayerTournamentRef, RefSkipReason, Tables}
 import ccas.api.misc.subtypes.{ClubMatchId, TournamentSlug}
-import ccas.utils.sql.FreshSchemaLayer
+import ccas.utils.client.BodyStore
+import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 object TestRefAppIteration extends ZIOSpecDefault {
 
@@ -33,7 +32,8 @@ object TestRefAppIteration extends ZIOSpecDefault {
     testFallsBackToTournamentWhenAllMatchesFail,
     testFallsBackToSecondTournamentWhenFirstTournamentRound404s,
     testFailedTournamentUrlIsNotRetriedForAnotherPlayer,
-    testRecordedFailedUrlReadsAsFailed,
+    testFailedFetchIsLoggedOnce,
+    testSkipTotalsAreLogged,
     testClubResolutionIteratesPastFailedMatch
   )
 
@@ -146,18 +146,41 @@ object TestRefAppIteration extends ZIOSpecDefault {
       )
     }
 
-  private def testRecordedFailedUrlReadsAsFailed =
-    test("a URL recorded as failed reads as failed, under the source it failed for") {
-      val url = URL.decode("https://api.chess.com/pub/tournament/bad-tourney/1").toOption.get
+  private def testFailedFetchIsLoggedOnce =
+    test("a match or round MatchRef can't fetch is logged once a run, with its URL and error") {
+      val sharedMatch          = apiPlayerMatchesJson(List((matchId1, Some(3))))
+      val sharedTournament     = apiPlayerTournamentsJson(List(("bad-tourney", 5)))
+      val matchUrl             = s"https://api.chess.com/pub/match/$matchId1"
+      val roundUrl             = "https://api.chess.com/pub/tournament/bad-tourney/1"
+      def warning(url: String) = s"  Could not fetch $url: HTTP 404 for: $url"
       for {
-        client  <- fakeChessComClient(Map.empty)
-        ctx     <- RefContext.make(client)
-        before  <- ctx.isFailedUrl(url)
-        _       <- ctx.recordFailedUrl(url, new RuntimeException("not found"), "player")
-        after   <- ctx.isFailedUrl(url)
-        sources <- ctx.failedUrlSource.get
-      } yield assertTrue(!before, after, sources.get(url.encode).contains("player"))
-    }
+        _ <- seedDb
+        client <- fakeChessComClient(
+          Map(
+            s"player/alice/matches"     -> sharedMatch,
+            s"player/bob/matches"       -> sharedMatch,
+            s"player/alice/tournaments" -> sharedTournament,
+            s"player/bob/tournaments"   -> sharedTournament
+          )
+        )
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        logged <- ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message()))
+      } yield assertTrue(logged.sorted == List(warning(matchUrl), warning(roundUrl)).sorted)
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
+
+  private def testSkipTotalsAreLogged = test("MatchRef's log gives the skip totals by reason") {
+    for {
+      _      <- seedDb
+      now    <- Clock.instant
+      _      <- PlayerRefSkip.upsert(PlayerRefSkip(pid0, RefSkipReason.NotFound, None, now)) // an earlier run's
+      client <- fakeChessComClient(Map.empty)
+      _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+      logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+    } yield assertTrue(
+      logged.contains("All clubs on record as skipped: 2 (NoData 2)"),
+      logged.contains("All players on record as skipped: 3 (NoData 2, NotFound 1)")
+    )
+  }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
 
   private def testClubResolutionIteratesPastFailedMatch = test("club resolution iterates past failed match") {
     val matchJson3 = apiDailyMatchJson(

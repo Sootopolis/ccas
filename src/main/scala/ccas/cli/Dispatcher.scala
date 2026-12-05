@@ -13,17 +13,26 @@ import ccas.analysis.tables.RecruitmentAlias
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
 import ccas.api.player.ApiPlayer
 import ccas.cli.config.{ConfigWriter, CurrentClubRef}
-import ccas.server.jobs.JobOptions.{HistoryOptions, MembershipOptions, RecruitmentOptions}
+import ccas.server.jobs.JobOptions.{
+  ClubDataOptions,
+  HistoryOptions,
+  MatchRefOptions,
+  MembershipOptions,
+  RecruitmentOptions
+}
 import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes, StatsRoutes}
 import ccas.server.routes.BlacklistRoutes.{BlacklistEntryResponse, CreateBlacklistRequest}
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{
   CancelResult,
+  ClubDataRequest,
   ClubJobResult,
   ConfirmResult,
   HistoryRequest,
   InvitedUsernames,
+  JobResult,
   JobStatusResponse,
+  MatchRefRequest,
   MembershipRequest,
   RecruitmentRequest
 }
@@ -39,7 +48,8 @@ import ccas.utils.errors.safeMessage
   */
 object Dispatcher {
 
-  private val MaxJobWait: Duration = 60.minutes
+  // A full MatchRef or ClubData run can pass an hour, and what `admin match-ref`'s switches add is on top of that.
+  private val MaxJobWait: Duration = 4.hours
   // Auto-reconnect tuning for a dropped log follow (#161): the server reaps the connection at its 60s read-idle
   // timeout during a silent job phase, so we re-follow. `MaxJobWait` is the real wall-clock bound; `MaxReconnects` is
   // only a busy-loop backstop for a stream that redrops instantly, sized well above any real job's silent-phase count.
@@ -88,11 +98,8 @@ object Dispatcher {
 
   // Whether `--no-progress` was set — only the job-following commands carry the flag; the rest never draw bars.
   private def noProgressFor(cmd: CliCommand.ServerCommand): Boolean = cmd match {
-    case c: CliCommand.Membership => c.noProgress
-    case c: CliCommand.History    => c.noProgress
-    case c: CliCommand.Recruit    => c.noProgress
-    case c: CliCommand.Logs       => c.noProgress
-    case _                        => false
+    case c: CliCommand.FollowingCommand => c.noProgress
+    case _                              => false
   }
 
   // Best-effort, staleness-gated refresh of the completion club-slug cache after a successful command. Fully ignored:
@@ -176,6 +183,30 @@ object Dispatcher {
             )
           )
         }
+      } yield code
+
+    case clubData: CliCommand.AdminClubData =>
+      for {
+        targetsOption <- ClubResolver.named(clubData.clubs, clubData.clubIdOption)
+        clubs = targetsOption.fold("every known club")(_.map(_.label).mkString(", "))
+        result <- api.postJson[ClubDataRequest, JobResult](
+          path = "/api/jobs/clubdata",
+          body = ClubDataRequest(
+            ClubDataOptions(minAgeHours = clubData.minAgeHours, clubs = targetsOption.map(_.map(_.query)))
+          )
+        )
+        code <- followClubless(wiring, follower, s"club-data for $clubs", result, clubData.detach)
+      } yield code
+
+    case matchRef: CliCommand.AdminMatchRef =>
+      for {
+        result <- api.postJson[MatchRefRequest, JobResult](
+          path = "/api/jobs/matchref",
+          body = MatchRefRequest(
+            MatchRefOptions(forceSkipped = flag(matchRef.forceSkipped), upgradeRefs = flag(matchRef.upgradeRefs))
+          )
+        )
+        code <- followClubless(wiring, follower, "match-ref", result, matchRef.detach)
       } yield code
 
     case recruit: CliCommand.Recruit =>
@@ -444,8 +475,11 @@ object Dispatcher {
     submitOne: ClubTarget => Task[List[ClubJobResult]]
   ): Task[Int] = {
     val handle: List[ClubJobResult] => Task[Int] =
-      if (detach) { results => ZIO.foreach(results)(reportDetachedClub(wiring, _)).map(JobFollower.overallExitCode) }
-      else { follower.handleBatch }
+      if (detach) {
+        ZIO
+          .foreach(_)(result => reportDetached(wiring, result.club, result.failure, result.jobIdOption))
+          .map(JobFollower.overallExitCode)
+      } else { follower.handleBatch }
     ZIO
       .foreach(targets.toChunk.toList) { target =>
         (for {
@@ -458,13 +492,28 @@ object Dispatcher {
       .map(JobFollower.overallExitCode)
   }
 
-  // Detached submit of a single club-scoped job (#170): print its id (or its submit error) and DON'T follow. Cache the
-  // id for `ccas logs`/`ccas cancel` completion, and note the reattach command. Exit 1 for a per-club submit failure so
-  // a partial `--all --detach` batch still scores as failed overall (mirrors `handleClub`'s error scoring).
-  private def reportDetachedClub(wiring: CliWiring, result: ClubJobResult): UIO[Int] =
-    JobFollower.whenSubmitted(result.club, result.failure, result.jobIdOption) { id =>
+  private def followClubless(
+    wiring: CliWiring,
+    follower: JobFollower,
+    label: String,
+    result: JobResult,
+    detach: Boolean
+  ): Task[Int] =
+    if (detach) { reportDetached(wiring, label, result.error, result.jobIdOption) }
+    else { follower.handleClubless(label, result) }
+
+  // Detached submit of a single job (#170): print its id (or its submit error) and DON'T follow. Cache the id for
+  // `ccas logs`/`ccas cancel` completion, and note the reattach command. Exit 1 for a submit failure so a partial
+  // `--all --detach` batch still scores as failed overall (mirrors `handleClub`'s error scoring).
+  private def reportDetached(
+    wiring: CliWiring,
+    label: String,
+    failure: Option[String],
+    jobIdOption: Option[String]
+  ): UIO[Int] =
+    JobFollower.whenSubmitted(label, failure, jobIdOption) { id =>
       CompletionCache.appendJob(wiring.recentJobsFile, id) *>
-        Console.printLine(s"${result.club} submitted (detached): $id — follow with 'ccas logs $id'").orDie.as(0)
+        Console.printLine(s"$label submitted (detached): $id — follow with 'ccas logs $id'").orDie.as(0)
     }
 
   /** How a request that named a club was answered: the resolution, and whether the server then acted on the club —
@@ -671,23 +720,7 @@ object Dispatcher {
 
   /** The note for acting on a club reached by a name it does not hold, or none when the name was its own. */
   private[cli] def nameChangeNote(resolution: ClubResolution): Option[String] =
-    resolution match {
-      case ClubResolution.Renamed(club, requested) =>
-        val current = ClubSlug.unwrap(club.slug)
-        Some(s"note: '${ClubSlug.unwrap(requested)}' is a former name of '$current'; using '$current'")
-      // Chess.com's answer wins, so say whose name this was here before acting on another club entirely (#254).
-      case ClubResolution.Moved(club, requested, previous) =>
-        Some(
-          s"note: '${ClubSlug.unwrap(requested)}' now belongs to club ${club.display} on Chess.com, not to " +
-            s"${previous.map(_.display).mkString(", ")}; using the club that holds it"
-        )
-      // Only `club remove` can act on it (#385), and it names the club by id, which the operator did not type.
-      case ClubResolution.RenamedNameless(clubId, requested) =>
-        Some(
-          s"note: '${ClubSlug.unwrap(requested)}' is a former name of club #${ClubId.unwrap(clubId)}, which holds none now"
-        )
-      case _ => None
-    }
+    resolution.nameChange.map(change => s"note: $change")
 
   // A name that reached the server attached to a different club than it names now means the completion cache may still
   // be offering the old one, so drop the cache alongside the note.

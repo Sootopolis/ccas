@@ -97,17 +97,35 @@ enum ClubResolution {
     */
   case Moved(club: NamedClub, requested: ClubSlug, previous: List[ClubRef])
 
-  /** The one club this reached, whether or not it holds a name: enough for an action that needs only its id, such as
-    * unmanaging it, where [[runnable]] needs a name to fetch under.
+  /** The one club this reached, whether or not it holds a name, or why it reached none: enough for an action that needs
+    * only its id, such as unmanaging it, where [[runnable]] needs a name to fetch under.
     */
-  def reachedOption: Option[ClubRef] = this match {
-    case Known(club)                => Some(ClubRef.of(club))
-    case Renamed(club, _)           => Some(ClubRef.of(club))
-    case Moved(club, _, _)          => Some(ClubRef.of(club))
-    case Nameless(clubId)           => Some(ClubRef(clubId, None))
-    case RenamedNameless(clubId, _) => Some(ClubRef(clubId, None))
-    case NotLocal(_)                => None
-    case Ambiguous(_, _)            => None
+  def reached: Either[String, ClubRef] = this match {
+    case Nameless(clubId)           => Right(ClubRef(clubId, None))
+    case RenamedNameless(clubId, _) => Right(ClubRef(clubId, None))
+    case _                          => runnable.map(ClubRef.of)
+  }
+
+  def reachedOption: Option[ClubRef] = reached.toOption
+
+  /** That the club was reached by a name it does not hold, or none when the name was its own. */
+  def nameChange: Option[String] = this match {
+    case Renamed(club, requested) =>
+      val current = ClubSlug.unwrap(club.slug)
+      Some(s"'${ClubSlug.unwrap(requested)}' is a former name of '$current'; using '$current'")
+    // Chess.com's answer wins, so say whose name this was here before acting on another club entirely (#254).
+    case Moved(club, requested, previous) =>
+      Some(
+        s"'${ClubSlug.unwrap(requested)}' now belongs to club ${club.display} on Chess.com, not to " +
+          s"${previous.map(_.display).mkString(", ")}; using the club that holds it"
+      )
+    // Only what needs no name acts on it, such as `club remove` (#385), and it names the club by id, which the
+    // operator did not type.
+    case RenamedNameless(clubId, requested) =>
+      Some(
+        s"'${ClubSlug.unwrap(requested)}' is a former name of club #${ClubId.unwrap(clubId)}, which holds none now"
+      )
+    case _ => None
   }
 
   /** The club a job should run against, or why the job must not run. */
@@ -197,8 +215,8 @@ object ClubResolution {
     }
 
   /** The answer a request that names a club acts on: local reach first, then Chess.com for a name only local history
-    * knows. The two halves are separable — `ClubDataApp` resolves without asking upstream — but every such request
-    * wants both, so the pairing lives here rather than being re-composed at each gate.
+    * knows. A schedule needs only the first half, its club being an id; every request wants both, so the pairing
+    * lives here rather than being re-composed at each gate.
     */
   def resolveAndAdjudicate(client: ChessComClient, query: ClubQuery): RIO[PostgresClient, ClubResolution] =
     resolve(query).flatMap(adjudicate(client, _))

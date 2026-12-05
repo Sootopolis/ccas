@@ -245,6 +245,5 @@ object TestRefAppSupport {
   ): RIO[Scope & PostgresClient, Unit] =
     RefApp
       .populate(forceSkipped = forceSkipped, upgradeRefs = upgradeRefs)
-      .unit
       .provideSomeLayer(ZLayer.succeed(client) ++ ZLayer.succeed(ProgressDisplay.make(enabled = false)))
 }

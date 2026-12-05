@@ -8,7 +8,7 @@ import zio.test.{assertTrue, Spec, TestAspect, TestConsole, ZIOSpecDefault}
 
 import ccas.analysis.apps.{ClubQuery, ClubResolution, NamedClub}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
-import ccas.server.routes.JobRoutes.{ClubJobResult, JobStatusResponse}
+import ccas.server.routes.JobRoutes.{ClubJobResult, JobResult, JobStatusResponse}
 import ccas.utils.ProgressSnapshot
 
 /** Exercises log-stream following and submit-result handling against a scripted stub client — no socket, no DB. */
@@ -242,6 +242,21 @@ object TestJobFollower extends ZIOSpecDefault {
         code <- barsFollower(new StubApi(ref, Hang, ZIO.unit), 30.millis).followJob("job-1")
         err  <- TestConsole.outputErr
       } yield assertTrue(code == 1, err.exists(_.contains("still running")))
+    },
+    test("following a job that has no club prints what was submitted and exits by its outcome") {
+      for {
+        completing <- followerWith("Completed", None, List("log line"))
+        completed  <- completing.handleClubless("match-ref", JobResult(Some("job-1"), None))
+        out        <- TestConsole.output
+        failing    <- followerWith("Failed", Some("boom"), Nil)
+        failed     <- failing.handleClubless("match-ref", JobResult(Some("job-1"), None))
+        refused    <- failing.handleClubless("match-ref", JobResult(None, Some("already running")))
+        err        <- TestConsole.outputErr
+      } yield assertTrue(
+        (completed, failed, refused) == (0, 1, 1),
+        out.map(_.stripLineEnd) == Vector("match-ref submitted: job-1", "log line"),
+        err.exists(line => line.contains("match-ref") && line.contains("already running"))
+      )
     },
     test("followJob times out when the log stream never ends") {
       for {

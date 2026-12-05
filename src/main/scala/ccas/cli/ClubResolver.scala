@@ -38,7 +38,8 @@ object ClubTarget {
   * left out, it would act on a club the operator did not name (#568).
   *
   * Some commands name a club without falling back to `current_club`: `schedule add`, whose job kinds don't all take a
-  * club ([[optional]]), and `club add` / `remove` / `show`, whose club is the operand ([[operand]]).
+  * club ([[optional]]), `admin club-data`, which takes none to mean every known club ([[named]]), and `club add` /
+  * `remove` / `show`, whose club is the operand ([[operand]]).
   */
 object ClubResolver {
 
@@ -63,12 +64,15 @@ object ClubResolver {
     }
 
   def optional(explicit: Option[String], clubIdOption: Option[Long]): IO[CliError, Option[ClubTarget]] =
-    refuseBlank("--club", explicit.toList) *> {
-      (explicit, clubIdOption) match {
-        case (Some(_), Some(_)) => ZIO.fail(CliError(ClubIdError, 2))
-        case (Some(slug), None) => ZIO.some(bySlug(slug))
-        case (None, Some(id))   => ZIO.some(ClubTarget.byId(ClubId(id)))
-        case (None, None)       => ZIO.none
+    named(explicit.toList, clubIdOption).map(_.map(_.head))
+
+  def named(explicit: List[String], clubIdOption: Option[Long]): IO[CliError, Option[NonEmptyChunk[ClubTarget]]] =
+    refuseBlank("--club", explicit) *> {
+      (NonEmptyChunk.fromIterableOption(explicit), clubIdOption) match {
+        case (Some(_), Some(_))  => ZIO.fail(CliError(ClubIdError, 2))
+        case (Some(slugs), None) => ZIO.some(slugs.map(bySlug))
+        case (None, Some(id))    => ZIO.some(NonEmptyChunk.single(ClubTarget.byId(ClubId(id))))
+        case (None, None)        => ZIO.none
       }
     }
 

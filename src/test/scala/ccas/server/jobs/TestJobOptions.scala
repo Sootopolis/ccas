@@ -59,7 +59,7 @@ object TestJobOptions extends ZIOSpecDefault {
     // 0 means something for each: refresh every settled match, skip no club.
     test("a history refreshMinHours or ClubData minAgeHours below 0 is refused, and 0 is accepted") {
       def history(n: Int)  = HistoryOptions(None, None, None, Some(n)).effect(RunTrigger.Api)
-      def clubData(n: Int) = ClubDataOptions(Some(n)).effect
+      def clubData(n: Int) = ClubDataOptions(Some(n), None).effect
       for {
         refresh <- history(-1).flip
         minAge  <- clubData(-1).flip

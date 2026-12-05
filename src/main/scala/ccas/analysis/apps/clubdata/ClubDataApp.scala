@@ -2,69 +2,20 @@ package ccas.analysis.apps.clubdata
 
 import java.time.{Duration, Instant}
 
-import zio.{Chunk, Clock, Ref, RIO, Scope, Task, URIO, ZIO, ZIOAppArgs, ZIOAppDefault}
+import zio.{Clock, NonEmptyChunk, Ref, RIO, Task, URIO, ZIO}
 
-import ccas.analysis.apps.{
-  withClubSlugRenameRecovery,
-  ClubQuery,
-  ClubResolution,
-  ClubSlugRenameResolver,
-  OutputFile,
-  ReportRoot
-}
+import ccas.analysis.apps.{withClubSlugRenameRecovery, ClubQuery, ClubResolution, ClubSlugRenameResolver}
 import ccas.analysis.apps.ClubSlugRenameResolver.ResolvedClub
 import ccas.analysis.apps.ref.RefHelpers
-import ccas.analysis.tables.{Club, ClubAdmin, ClubMatch, ClubMatchRef, ClubName, Player, Tables}
+import ccas.analysis.tables.{Club, ClubAdmin, ClubMatch, ClubMatchRef, ClubName, Player}
 import ccas.api.club.{ApiClub, ApiClubMatches}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
 import ccas.utils.{ApiConcurrency, ProgressDisplay}
-import ccas.utils.client.{BodyStore, ChessComClient, HttpClientLayer, ReportedNotFound}
-import ccas.utils.config.Settings
+import ccas.utils.client.{ChessComClient, ReportedNotFound}
 import ccas.utils.errors.{safeMessage, NotFoundException}
 import ccas.utils.sql.PostgresClient
 
-object ClubDataApp extends ZIOAppDefault {
-
-  override def run: RIO[ZIOAppArgs & Scope, Unit] =
-    ProgressDisplay.installed(showProgress = true) {
-      (for {
-        rawArgs <- ZIOAppArgs.getArgs
-        parsed  <- ZIO.fromEither(parseArgs(rawArgs)).mapError(new IllegalArgumentException(_))
-        data <- parsed.slugs match {
-          case Nil   => refresh(parsed.minAgeHours)
-          case slugs => refreshSlugs(slugs, parsed.minAgeHours)
-        }
-        _ <- OutputFile.writeAndLogGlobal("clubdata", formatReport(data), "_ccas")
-      } yield ()).provideSome[ZIOAppArgs & ProgressDisplay](
-        ChessComClient.live("clubdata"),
-        HttpClientLayer.live,
-        BodyStore.live,
-        PostgresClient.live(onInit = Tables.ensureTablesOnInit),
-        Settings.live,
-        ReportRoot.live
-      )
-    }
-
-  /** @param slugs empty list means "refresh all known clubs" — see `run`'s `Nil` branch. */
-  private[clubdata] case class ClubDataAppArgs(minAgeHours: Option[Int], slugs: List[ClubSlug])
-
-  /** Parses CLI args into `ClubDataAppArgs`. Strips `--min-age <hours>` (bare `--min-age` is an error because, unlike
-    * HistoryApp's `--refresh`, ClubDataApp's default behaviour already refreshes everything, so bare `--min-age` would
-    * silently do nothing); drops any other `--`-prefixed tokens (unknown flags); wraps remaining positional tokens as
-    * `ClubSlug`s.
-    */
-  private[clubdata] def parseArgs(args: Chunk[String]): Either[String, ClubDataAppArgs] = {
-    def slugsFrom(rest: Chunk[String]): List[ClubSlug] =
-      rest.iterator.filterNot(_.startsWith("--")).map(ClubSlug.wrap).toList
-    val idx = args.indexOf("--min-age")
-    if (idx < 0) { Right(ClubDataAppArgs(None, slugsFrom(args))) }
-    else {
-      args.lift(idx + 1).flatMap(_.toIntOption) match {
-        case Some(hours) => Right(ClubDataAppArgs(Some(hours), slugsFrom(args.patch(idx, Chunk.empty, 2))))
-        case None        => Left("--min-age requires an integer hours argument, e.g. --min-age 24")
-      }
-    }
-  }
+object ClubDataApp {
 
   case class RefreshResult(
     clubsProcessed: Int,
@@ -72,7 +23,9 @@ object ClubDataApp extends ZIOAppDefault {
     clubsNotFound: Int,
     clubsAdminChanged: Int,
     totalAdmins: Int
-  )
+  ) {
+    def clubsRefreshed: Int = clubsProcessed - clubsFailed - clubsNotFound
+  }
 
   private case class ClubResult(adminCount: Int, failed: Boolean, notFound: Boolean, adminChanged: Boolean)
   private val ClubFailed   = ClubResult(adminCount = 0, failed = true, notFound = false, adminChanged = false)
@@ -80,25 +33,28 @@ object ClubDataApp extends ZIOAppDefault {
 
   /** Refreshes club profile data (admins, member count, slug, latest_match_at, fetched_at) for all known clubs. When
     * `minAgeHours` is set, clubs refreshed within the last N hours are skipped; clubs with a null `fetched_at` (never
-    * refreshed by ClubDataApp) are always eligible.
+    * refreshed by ClubDataApp) are always eligible. Fails if it tried any club and refreshed none, as in an outage; a run
+    * that tried none, since `minAgeHours` left them all out, did what was asked.
     */
   def refresh(minAgeHours: Option[Int]): RIO[ProgressDisplay & ChessComClient & PostgresClient, RefreshResult] =
     Club.selectAll.flatMap(refreshEligible(_, minAgeHours))
 
-  /** Refreshes only the clubs whose slugs resolve; the rest are logged with the reason and skipped. When `minAgeHours`
-    * is set, the age filter is applied to the resolved clubs (its skips logged separately).
+  /** [[refresh]] for the clubs `queries` names, once each however many of them reach the same one. A club that holds no
+    * name can be refreshed by its id, which is how its new name is found. A query that reaches no club is warned about,
+    * and the run fails if none reaches one, besides failing as [[refresh]] does.
     */
-  private def refreshSlugs(
-    slugs: List[ClubSlug],
+  def refreshNamed(
+    queries: NonEmptyChunk[ClubQuery],
     minAgeHours: Option[Int]
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, RefreshResult] =
     for {
-      resolutions <- ZIO.foreach(slugs)(slug => ClubResolution.resolve(ClubQuery.BySlug(slug)))
-      (skipped, found) = resolutions.partitionMap(_.runnable)
-      renamed = resolutions.collect { case ClubResolution.Renamed(club, former) => s"$former is now ${club.slug}" }
-      _      <- ZIO.whenDiscard(skipped.nonEmpty)(ZIO.logInfo(s"[ClubData] Skipped: ${skipped.mkString("; ")}"))
-      _      <- ZIO.whenDiscard(renamed.nonEmpty)(ZIO.logInfo(s"[ClubData] Former names: ${renamed.mkString("; ")}"))
-      clubs  <- ZIO.foreach(found)(club => Club.selectId(club.clubId)).map(_.flatten)
+      client      <- ZIO.service[ChessComClient]
+      resolutions <- ZIO.foreach(queries.toList)(ClubResolution.resolveAndAdjudicate(client, _))
+      (unreached, reached) = resolutions.partitionMap(_.reached)
+      _      <- ZIO.whenDiscard(reached.isEmpty)(ZIO.fail(NotFoundException(unreached.mkString("; "))))
+      _      <- ZIO.foreachDiscard(unreached)(reason => ZIO.logWarning(s"[ClubData] $reason"))
+      _      <- ZIO.foreachDiscard(resolutions.flatMap(_.nameChange))(note => ZIO.logInfo(s"[ClubData] $note"))
+      clubs  <- ZIO.foreach(reached.map(_.clubId).distinct)(Club.selectId).map(_.flatten)
       result <- refreshEligible(clubs, minAgeHours)
     } yield result
 
@@ -106,20 +62,33 @@ object ClubDataApp extends ZIOAppDefault {
     clubs: List[Club],
     minAgeHours: Option[Int]
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, RefreshResult] =
-    Clock.instant.flatMap { now =>
-      val eligible = minAgeHours match {
-        case None => clubs
+    for {
+      eligible <- minAgeHours match {
+        case None => ZIO.succeed(clubs)
         case Some(hours) =>
-          val cutoff = now.minus(Duration.ofHours(hours.toLong))
-          clubs.filter(_.fetchedAt.forall(_.isBefore(cutoff)))
+          for {
+            now <- Clock.instant
+            cutoff   = now.minus(Duration.ofHours(hours.toLong))
+            eligible = clubs.filter(_.fetchedAt.forall(_.isBefore(cutoff)))
+            skipped  = clubs.size - eligible.size
+            _ <- ZIO.whenDiscard(skipped > 0) {
+              ZIO.logInfo(s"[ClubData] Skipping $skipped clubs refreshed in the last $hours hours")
+            }
+          } yield eligible
       }
-      val skipped = clubs.size - eligible.size
-      ZIO.whenDiscard(skipped > 0) {
-        ZIO.logInfo(s"[ClubData] --min-age filter: skipping $skipped recently-refreshed clubs")
-      } *> refreshClubs(eligible)
-    }
+      result <- refreshClubs(eligible)
+      _ <- ZIO.whenDiscard(result.clubsProcessed > 0 && result.clubsRefreshed == 0) {
+        ZIO.fail(
+          IllegalStateException(
+            s"No club was refreshed: ${result.clubsFailed} failed, ${result.clubsNotFound} not found"
+          )
+        )
+      }
+    } yield result
 
-  private def refreshClubs(clubs: List[Club]): RIO[ProgressDisplay & ChessComClient & PostgresClient, RefreshResult] =
+  private[clubdata] def refreshClubs(
+    clubs: List[Club]
+  ): RIO[ProgressDisplay & ChessComClient & PostgresClient, RefreshResult] =
     ZIO.scoped {
       for {
         client <- ZIO.service[ChessComClient]
@@ -189,7 +158,7 @@ object ClubDataApp extends ZIOAppDefault {
       existingAdminIds <- ClubAdmin.selectPlayerIdsByClub(club.clubId)
       allAdminIds <- ClubAdminResolver.resolveAndPersistAdmins(client, club.clubId, adminUsernames, existingAdminIds)
       _           <- logAdminDiff(club, existingAdminIds, allAdminIds)
-      // Must remain the last step: --min-age relies on fetched_at being stamped only on full success.
+      // Must remain the last step: `minAgeHours` relies on fetched_at being stamped only on full success.
       fetchedAt <- Clock.instant
       _         <- Club.updateFetchedAt(club.clubId, fetchedAt)
     } yield ClubResult(
@@ -366,11 +335,4 @@ object ClubDataApp extends ZIOAppDefault {
       ZIO.logDebug(s"[ClubData] Opportunistic ref failed for $slug: ${error.safeMessage}")
     }
 
-  private[clubdata] def formatReport(data: RefreshResult): String =
-    s"""Clubs processed: ${data.clubsProcessed}
-       |Clubs failed: ${data.clubsFailed}
-       |Clubs not found: ${data.clubsNotFound}
-       |Clubs with admin changes: ${data.clubsAdminChanged}
-       |Total admins stored: ${data.totalAdmins}
-       |""".stripMargin
 }

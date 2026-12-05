@@ -4,7 +4,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 import com.augustnagro.magnum.DbCodec
-import zio.{Promise, Ref, UIO}
+import zio.{Promise, Ref, UIO, ZIO}
 import zio.http.URL
 
 import ccas.analysis.tables.{MatchKey, RefSkipReason}
@@ -19,7 +19,6 @@ private[ref] object RefUtils {
   final case class UnresolvedClub(clubId: ClubId, slug: ClubSlug) derives DbCodec
   final case class TournamentRefPlayer(playerId: PlayerId, username: Username, tournamentSlug: TournamentSlug)
       derives DbCodec
-  case class SkippedPlayer(playerId: PlayerId, username: Username)
 
   enum ResolveResult {
     case Resolved
@@ -63,16 +62,17 @@ private[ref] object RefUtils {
     )
   }
 
+  /** `forceSkipped` retries a subject skipped before even when its listing is unchanged since. */
   class RefContext(
     val client: ChessComClient,
+    val forceSkipped: Boolean,
     val cache: Ref[Map[MatchKey, Promise[Throwable, Either[ReportedNotFound, TeamMatchTeams]]]],
-    val failedUrls: Ref[Map[String, String]],
-    val failedUrlSource: Ref[Map[String, String]],
+    val failedUrls: Ref[Set[String]],
     val clubsResolvedDb: Ref[Int],
     val clubsResolvedApi: Ref[Int],
     val playersResolvedDb: Ref[Int],
     val playersResolvedApi: Ref[Int],
-    val skippedPlayers: Ref[List[SkippedPlayer]],
+    val playersMismatched: Ref[Int],
     val playersSkippedNew: Ref[Int],
     val clubsSkippedNew: Ref[Int],
     val newTournamentRefPlayerIds: Ref[Set[PlayerId]],
@@ -82,21 +82,23 @@ private[ref] object RefUtils {
   ) {
     def isFailedUrl(url: URL): UIO[Boolean] = failedUrls.get.map(_.contains(url.encode))
 
-    def recordFailedUrl(url: URL, error: Throwable, source: String): UIO[Unit] =
-      failedUrls.update(_ + (url.encode -> error.safeMessage)) *> failedUrlSource.update(_ + (url.encode -> source))
+    /** Logs the first failure of `url` only: players who share a match all wait on the one fetch of it. */
+    def recordFailedUrl(url: URL, error: Throwable): UIO[Unit] =
+      ZIO.whenZIODiscard(failedUrls.modify(urls => (!urls.contains(url.encode), urls + url.encode))) {
+        ZIO.logWarning(s"  Could not fetch ${url.encode}: ${error.safeMessage}")
+      }
   }
 
   object RefContext {
-    def make(client: ChessComClient): UIO[RefContext] =
+    def make(client: ChessComClient, forceSkipped: Boolean): UIO[RefContext] =
       for {
         cache             <- Ref.make(Map.empty[MatchKey, Promise[Throwable, Either[ReportedNotFound, TeamMatchTeams]]])
-        failedUrls        <- Ref.make(Map.empty[String, String])
-        failedUrlSource   <- Ref.make(Map.empty[String, String])
+        failedUrls        <- Ref.make(Set.empty[String])
         clubsResolvedDb   <- Ref.make(0)
         clubsResolvedApi  <- Ref.make(0)
         playersResolvedDb <- Ref.make(0)
         playersResolvedApi         <- Ref.make(0)
-        skippedPlayers             <- Ref.make(List.empty[SkippedPlayer])
+        playersMismatched          <- Ref.make(0)
         playersSkippedNew          <- Ref.make(0)
         clubsSkippedNew            <- Ref.make(0)
         newTournamentRefPlayerIds  <- Ref.make(Set.empty[PlayerId])
@@ -105,14 +107,14 @@ private[ref] object RefUtils {
         clubMatchesUnchanged       <- Ref.make(0)
       } yield new RefContext(
         client = client,
+        forceSkipped = forceSkipped,
         cache = cache,
         failedUrls = failedUrls,
-        failedUrlSource = failedUrlSource,
         clubsResolvedDb = clubsResolvedDb,
         clubsResolvedApi = clubsResolvedApi,
         playersResolvedDb = playersResolvedDb,
         playersResolvedApi = playersResolvedApi,
-        skippedPlayers = skippedPlayers,
+        playersMismatched = playersMismatched,
         playersSkippedNew = playersSkippedNew,
         clubsSkippedNew = clubsSkippedNew,
         newTournamentRefPlayerIds = newTournamentRefPlayerIds,
