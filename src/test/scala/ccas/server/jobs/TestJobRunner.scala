@@ -13,7 +13,6 @@ import com.typesafe.config.ConfigFactory
 import zio.{durationInt, Duration, Executor, Promise, Ref, UIO, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.apps.TestReports
 import ccas.analysis.tables.{AppSetting, Club, RunTrigger}
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
@@ -69,7 +68,6 @@ object TestJobRunner extends ZIOSpecDefault {
         ConfigFactory.parseString(s"job-logs.directory = \"$logDir\"").withFallback(ConfigFactory.load())
       )
     ),
-    TestReports.root,
     // #132 regression seam: provide ProgressDisplay as a plain *service* with NO ambient ZLogger. `ProgressDisplay.live`
     // would install `asZLogger` into `currentLoggers` for the whole suite fiber tree, so every `submit` would inherit it
     // and fill the per-job file even on the unfixed code — masking the bug. `make` installs no logger, so each `submit`

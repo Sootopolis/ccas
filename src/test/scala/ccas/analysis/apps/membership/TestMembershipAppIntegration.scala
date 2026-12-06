@@ -1103,8 +1103,9 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     TestChessComClientSupport.fakeClient(routes).flatMap { client =>
       val slug = ClubSlug("test-club")
       val reconciled =
-        if (trigger == RunTrigger.Dependency) { MembershipApp.reconcile(slug, expectedClubIdOption = None) }
-        else {
+        if (trigger == RunTrigger.Dependency) {
+          MembershipApp.reconcile(slug, None, trustUsernames = true, jobRunIdOption = None)
+        } else {
           MembershipApp.reconcileUnreported(
             clubSlug = slug,
             expectedClubIdOption = None,
@@ -1686,7 +1687,12 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       for {
         client     <- TestChessComClientSupport.fakeClient(routes)
         runsBefore <- connectZIO(sql"SELECT COUNT(*)::INT FROM membership_run".query[Int].run().head)
-        exit <- MembershipApp.reconcile(clubSlug = ClubSlug("test-club"), expectedClubIdOption = Some(expected))
+        exit <- MembershipApp.reconcile(
+          clubSlug = ClubSlug("test-club"),
+          expectedClubIdOption = Some(expected),
+          trustUsernames = true,
+          jobRunIdOption = None
+        )
           .provideSomeLayer[ProgressDisplay & PostgresClient](ZLayer.succeed(client))
           .exit
         runsAfter <- connectZIO(sql"SELECT COUNT(*)::INT FROM membership_run".query[Int].run().head)

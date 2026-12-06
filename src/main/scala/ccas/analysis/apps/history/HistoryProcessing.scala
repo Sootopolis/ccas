@@ -29,17 +29,17 @@ private[history] object HistoryProcessing {
     */
   def processWaves(
     ctx: ProcessingContext,
-    excludeMatchIds: Set[ClubMatchId],
-    shared: Option[SharedContext] = None
+    excludeMatchIds: Set[ClubMatchId]
   ): RIO[ProgressDisplay & PostgresClient, RunStats] = {
-    def waveLoop(waveCount: Int, waveDetails: List[WaveDetail]): RIO[ProgressDisplay & PostgresClient, RunStats] =
+    def waveLoop(waveCount: Int): RIO[ProgressDisplay & PostgresClient, RunStats] =
       for {
         pendingCount <- HistoryPendingMatch.countNew(ctx.clubId)
         result <-
-          if (pendingCount == 0) { readStats(ctx, waveCount, waveDetails) }
+          if (pendingCount == 0) { readStats(ctx) }
           else {
             val wave = waveCount + 1
             for {
+              _           <- ctx.wavesStarted.set(wave)
               _           <- ZIO.logInfo(s"  Wave $wave: $pendingCount matches to process")
               _           <- ctx.newPlayers.set(Set.empty)
               beforeCount <- ctx.matchesProcessed.get
@@ -47,7 +47,7 @@ private[history] object HistoryProcessing {
               waveCounter <- Ref.make(0)
               _ <- ZIO.scoped {
                 ProgressDisplay.progressBar.flatMap { waveBar =>
-                  processAllPending(ctx, waveBar, waveCounter, pendingCount, shared)
+                  processAllPending(ctx, waveBar, waveCounter, pendingCount)
                 }
               }
 
@@ -56,7 +56,7 @@ private[history] object HistoryProcessing {
               waveProcessed = afterCount - beforeCount
               _ <- ZIO.logInfo(s"  Wave $wave complete: $waveProcessed processed, $failedCount failed total")
 
-              // Seed matches for newly discovered players (track in shared context so later clubs don't re-query)
+              // Seed matches for newly discovered players
               newPlayers <- ctx.newPlayers.get
               _ <- ZIO.whenDiscard(newPlayers.nonEmpty) {
                 ZIO.logInfo(s"  Querying match lists for ${newPlayers.size} discovered players...") *>
@@ -71,7 +71,6 @@ private[history] object HistoryProcessing {
                         excludeMatchIds = excludeMatchIds,
                         unchangedCounter = ctx.seedPlayerMatchesUnchanged
                       )
-                      .zipLeft(ZIO.foreachDiscard(shared)(_.queriedPlayers.update(_ + dp.playerId)))
                       .catchAll { error =>
                         NetworkUnavailableException.recoverUnless(error)(
                           ZIO.logWarning(s"  ${dp.username}: failed to seed — ${error.safeMessage}")
@@ -81,34 +80,32 @@ private[history] object HistoryProcessing {
               }
 
               newPendingNew <- HistoryPendingMatch.countNew(ctx.clubId)
-              updatedDetails = waveDetails :+ WaveDetail(wave, waveProcessed)
               r <-
-                if (newPendingNew > 0 && newPlayers.nonEmpty) { waveLoop(wave, updatedDetails) }
+                if (newPendingNew > 0 && newPlayers.nonEmpty) { waveLoop(wave) }
                 else {
                   for {
                     pendingTotal <- HistoryPendingMatch.count(ctx.clubId)
-                    stats        <- readStats(ctx, wave, updatedDetails)
+                    stats        <- readStats(ctx)
                   } yield stats.copy(pendingRemaining = pendingTotal.toInt)
                 }
             } yield r
           }
       } yield result
 
-    waveLoop(0, Nil)
+    waveLoop(0)
   }
 
   private def processAllPending(
     ctx: ProcessingContext,
     bar: ProgressBar,
     counter: Ref[Int],
-    waveTotal: Long,
-    shared: Option[SharedContext]
+    waveTotal: Long
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
     for {
       batch <- HistoryPendingMatch.selectClubBatch(ctx.clubId, BatchSize)
       _ <- ZIO.whenDiscard(batch.nonEmpty) {
-        processMatchBatch(ctx, batch, bar, counter, waveTotal, shared) *>
-          processAllPending(ctx, bar, counter, waveTotal, shared)
+        processMatchBatch(ctx, batch, bar, counter, waveTotal) *>
+          processAllPending(ctx, bar, counter, waveTotal)
       }
     } yield ()
 
@@ -117,12 +114,11 @@ private[history] object HistoryProcessing {
     pending: List[HistoryPendingMatch],
     bar: ProgressBar,
     counter: Ref[Int],
-    waveTotal: Long,
-    shared: Option[SharedContext]
+    waveTotal: Long
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
     ZIO.foreachParDiscard(pending) { pm =>
       for {
-        _ <- processMatch(ctx, pm.matchId, pm.isLive, shared).catchAll {
+        _ <- processMatch(ctx, pm.matchId, pm.isLive).catchAll {
           // Systemic outage — re-raise so the wave aborts instead of marking this match `ApiError` (a bogus skip).
           case e: NetworkUnavailableException => ZIO.fail(e)
           case _: ReportedNotFound =>
@@ -142,7 +138,6 @@ private[history] object HistoryProcessing {
           case error =>
             for {
               _ <- ctx.matchesFailed.update(_ + 1)
-              _ <- ctx.failedMatches.update(_ :+ FailedMatch(MatchKey(pm.matchId, pm.isLive), error.safeMessage))
               _ <- HistoryPendingMatch.updateStatus(ctx.clubId, pm.matchId, pm.isLive, PendingMatchStatus.ApiError)
               _ <- ZIO.logWarning(s"    Match ${pm.matchId}${if (pm.isLive) " (live)" else ""}: ${error.safeMessage}")
             } yield ()
@@ -155,30 +150,18 @@ private[history] object HistoryProcessing {
   private def processMatch(
     ctx: ProcessingContext,
     matchId: ClubMatchId,
-    isLive: Boolean,
-    shared: Option[SharedContext]
+    isLive: Boolean
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
-    for {
-      alreadyProcessed <- shared.fold(ZIO.succeed(false))(_.processedMatches.get.map(_.contains(matchId)))
-      _ <-
-        if (alreadyProcessed) {
-          // Match was fully processed by a prior club in this batch — skip API calls, just clean up pending
-          HistoryPendingMatch.delete(ctx.clubId, matchId, isLive) *>
-            ctx.matchesSharedSkip.update(_ + 1)
-        } else {
-          (if (isLive) { processLiveMatch(ctx, matchId, shared) }
-           else { processDailyMatch(ctx, matchId, shared) }) *>
-            ctx.matchesProcessed.update(_ + 1)
-        }
-    } yield ()
+    (if (isLive) { processLiveMatch(ctx, matchId) }
+     else { processDailyMatch(ctx, matchId) }) *>
+      ctx.matchesProcessed.update(_ + 1)
 
   /** Fetches a daily match from the API, resolves team clubs, builds and persists board rows. Marks the match
     * Unidentified if the target club is not found in either team (data saved, BFS skipped).
     */
   private def processDailyMatch(
     ctx: ProcessingContext,
-    matchId: ClubMatchId,
-    shared: Option[SharedContext]
+    matchId: ClubMatchId
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
     for {
       dailyMatch <- fetchMatch(ctx, matchId)
@@ -261,14 +244,12 @@ private[history] object HistoryProcessing {
         ctx.matchesUnidentified.update(_ + 1) *>
           ZIO.logWarning(s"    Match $matchId: club ${ctx.clubId} not found in either team (data saved, BFS skipped)")
       }
-      _ <- ZIO.foreachDiscard(shared)(_.processedMatches.update(_ + matchId))
     } yield ()
 
   /** Fetches a live match and resolves its players for BFS expansion. No board rows are persisted for live matches. */
   private def processLiveMatch(
     ctx: ProcessingContext,
-    matchId: ClubMatchId,
-    shared: Option[SharedContext]
+    matchId: ClubMatchId
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
     for {
       liveMatch <- fetchLiveMatch(ctx, matchId)
@@ -283,7 +264,6 @@ private[history] object HistoryProcessing {
       }
 
       _ <- HistoryPendingMatch.delete(clubId = ctx.clubId, matchId = matchId, isLive = true)
-      _ <- ZIO.foreachDiscard(shared)(_.processedMatches.update(_ + matchId))
     } yield ()
 
   // === Settled Match Refresh ===
@@ -748,18 +728,17 @@ private[history] object HistoryProcessing {
 
   // === Stats ===
 
-  def readStats(ctx: ProcessingContext, waveCount: Int, waveDetails: List[WaveDetail]): UIO[RunStats] =
+  def readStats(ctx: ProcessingContext): UIO[RunStats] =
     for {
       matchesProcessed           <- ctx.matchesProcessed.get
       matchesFailed              <- ctx.matchesFailed.get
       matchesAborted             <- ctx.matchesAborted.get
       matchesUnidentified        <- ctx.matchesUnidentified.get
       matchesBoardsUpdated       <- ctx.matchesBoardsUpdated.get
-      matchesSharedSkip          <- ctx.matchesSharedSkip.get
       playersDiscovered          <- ctx.playersDiscovered.get
       playersKnown               <- ctx.playersKnown.get
       playersFailed              <- ctx.playersFailed.get
-      failedMatches              <- ctx.failedMatches.get
+      waveCount                  <- ctx.wavesStarted.get
       refreshMatchUnchanged      <- ctx.refreshMatchUnchanged.get
       seedClubMatchesUnchanged   <- ctx.seedClubMatchesUnchanged.get
       seedPlayerMatchesUnchanged <- ctx.seedPlayerMatchesUnchanged.get
@@ -769,15 +748,12 @@ private[history] object HistoryProcessing {
       matchesAborted = matchesAborted,
       matchesUnidentified = matchesUnidentified,
       matchesBoardsUpdated = matchesBoardsUpdated,
-      matchesSharedSkip = matchesSharedSkip,
       playersDiscovered = playersDiscovered,
       playersKnown = playersKnown,
       playersFailed = playersFailed,
       waveCount = waveCount,
       refreshMatchUnchanged = refreshMatchUnchanged,
       seedClubMatchesUnchanged = seedClubMatchesUnchanged,
-      seedPlayerMatchesUnchanged = seedPlayerMatchesUnchanged,
-      waveDetails = waveDetails,
-      failedMatches = failedMatches
+      seedPlayerMatchesUnchanged = seedPlayerMatchesUnchanged
     )
 }

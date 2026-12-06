@@ -75,7 +75,6 @@ object ServerEnvKeys {
     ServerEnvKey("SERVER_PORT", "HTTP server port (default 8080)", Server, Plain, Free),
     ServerEnvKey("SERVER_HOST", "Bind address (default 127.0.0.1; 0.0.0.0 for hosted)", Server, Plain, Free),
     ServerEnvKey("JOB_LOGS_DIR", "Directory for per-job log files", Server, Plain, Free),
-    ServerEnvKey("CCAS_OUTPUT_DIR", "Directory for app reports", Server, Plain, Free),
     ServerEnvKey("SCHEDULER_POLL_MINUTES", "Scheduler poll interval (default 15)", Scheduler, Plain, Free),
     ServerEnvKey("SCHEDULER_MATCHREF_INTERVAL_HOURS", "MatchRef maintenance cadence (default 24)", Scheduler, Plain, Free),
     ServerEnvKey("SCHEDULER_MATCHREF_ENABLED", "Seed MatchRef schedule enabled (default true)", Scheduler, Plain, Toggle),

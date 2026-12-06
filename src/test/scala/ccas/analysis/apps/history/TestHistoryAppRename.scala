@@ -4,7 +4,6 @@ import zio.{Chunk, Ref, ZLayer}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.apps.{ReportRoot, TestReports}
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiClubMembersJson}
 import ccas.analysis.tables.Tables
 import ccas.api.misc.subtypes.ClubSlug
@@ -18,7 +17,7 @@ import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 object TestHistoryAppRename extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestHistoryAppRename")(
-    test("a run addressed by a former slug seeds and reports under the current one") {
+    test("a run addressed by a former slug seeds under the current one") {
       val clubId = 910_600L
       for {
         requested <- Ref.make(Chunk.empty[String])
@@ -35,17 +34,15 @@ object TestHistoryAppRename extends ZIOSpecDefault {
           }
         )
         client <- TestChessComClientSupport.fakeClient(routes)
-        result <- HistoryApp.discover(clubSlug = ClubSlug("former-name"), expectedClubIdOption = None)
-          .provideSomeLayer[ProgressDisplay & PostgresClient & ReportRoot](ZLayer.succeed(client))
+        _ <- HistoryTestSupport.plainRun(ClubSlug("former-name"))
+          .provideSomeLayer[ProgressDisplay & PostgresClient](ZLayer.succeed(client))
         paths <- requested.get
       } yield assertTrue(
-        result.clubSlug == ClubSlug("current-name"),
         paths.contains("matches:current-name"),
         !paths.contains("matches:former-name")
       )
     }
   ).provideShared(
-    TestReports.root,
     FreshSchemaLayer(schema = "test_history_app_rename", onInit = Tables.ensureTables),
     ZLayer.succeed(ProgressDisplay.make(enabled = false))
   ) @@ TestAspect.withLiveClock

@@ -1,8 +1,7 @@
 package ccas.analysis.apps.history
 
-import zio.{Promise, Ref, UIO, ZIO}
+import zio.{Promise, Ref, ZIO}
 
-import ccas.analysis.tables.MatchKey
 import ccas.api.clubmatch.{ApiDailyMatch, ApiLiveMatch}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.client.ChessComClient
@@ -10,16 +9,12 @@ import ccas.utils.client.ChessComClient
 private[history] object HistoryUtils {
 
   final case class DiscoveredPlayer(playerId: PlayerId, username: Username)
-  final case class WaveDetail(wave: Int, matchesProcessed: Int)
-  final case class FailedMatch(matchKey: MatchKey, error: String)
-  final case class FailedMember(username: Username, error: String)
 
-  final case class MemberSeedResult(
-    seeded: Int,
-    queried: Int,
-    failedMembers: List[FailedMember]
-  ) {
-    def failed: Int = failedMembers.size
+  /** `skipped`: members queried by an earlier run, or holding no name to query under. */
+  final case class MemberSeedResult(seeded: Int, queried: Int, failed: Int, skipped: Int)
+
+  object MemberSeedResult {
+    val empty: MemberSeedResult = MemberSeedResult(seeded = 0, queried = 0, failed = 0, skipped = 0)
   }
 
   final case class RunStats(
@@ -33,7 +28,6 @@ private[history] object HistoryUtils {
     matchesUnidentified: Int = 0,
     matchesBoardsUpdated: Int = 0,
     matchesRefreshed: Int = 0,
-    matchesSharedSkip: Int = 0,
     playersDiscovered: Int = 0,
     playersKnown: Int = 0,
     playersFailed: Int = 0,
@@ -41,39 +35,22 @@ private[history] object HistoryUtils {
     pendingRemaining: Int = 0,
     refreshMatchUnchanged: Int = 0,
     seedClubMatchesUnchanged: Int = 0,
-    seedPlayerMatchesUnchanged: Int = 0,
-    waveDetails: List[WaveDetail] = Nil,
-    failedMatches: List[FailedMatch] = Nil,
-    failedMembers: List[FailedMember] = Nil
-  )
+    seedPlayerMatchesUnchanged: Int = 0
+  ) {
 
-  /** Cross-club shared state for multi-club invocations. Tracks which players have been queried and which matches have
-    * been processed across sequential club runs, so that subsequent clubs can skip redundant API calls.
-    */
-  class SharedContext(
-    val resolvedClubs: Ref[Map[ClubSlug, ClubId]],
-    val queriedPlayers: Ref[Set[PlayerId]],
-    val processedMatches: Ref[Set[ClubMatchId]],
-    // Best-effort memo of per-club known match ids for the active-only fan-out exclusion: when a shared player listing
-    // pre-seeds other clubs in the batch, each other club must exclude the matches it already has so known-Finished
-    // rows aren't re-queued. Populated lazily by HistorySeeding (a benign race may recompute a club's set, which is
-    // idempotent); stays empty in include-finished mode.
-    val knownMatchIdsByClub: Ref[Map[ClubId, Set[ClubMatchId]]]
-  )
-
-  object SharedContext {
-    def make: UIO[SharedContext] =
-      for {
-        rc <- Ref.make(Map.empty[ClubSlug, ClubId])
-        qp <- Ref.make(Set.empty[PlayerId])
-        pm <- Ref.make(Set.empty[ClubMatchId])
-        km <- Ref.make(Map.empty[ClubId, Set[ClubMatchId]])
-      } yield new SharedContext(rc, qp, pm, km)
+    /** These stats with Phase 2's seeding totals. */
+    def withSeeding(memberSeed: MemberSeedResult, seedClub: Int, seedStale: Int): RunStats =
+      copy(
+        membersQueried = memberSeed.queried,
+        membersSkipped = memberSeed.skipped,
+        membersFailed = memberSeed.failed,
+        matchesSeeded = seedClub + memberSeed.seeded + seedStale
+      )
   }
 
   /** Shared mutable state for concurrent Phase 3 processing: API response caches (deduplicated via Promises), a player
     * lookup map, the players whose match lists need no crawl from the waves (the run's starting set, those earlier runs
-    * queried, and those queued), counters for statistics, and error tracking.
+    * queried, and those queued), and counters for statistics.
     */
   class ProcessingContext(
     val client: ChessComClient,
@@ -86,6 +63,7 @@ private[history] object HistoryUtils {
     val knownPlayers: Ref[Map[String, PlayerId]],
     val crawledPlayers: Ref[Set[PlayerId]],
     val newPlayers: Ref[Set[DiscoveredPlayer]],
+    val wavesStarted: Ref[Int],
     val matchesProcessed: Ref[Int],
     val matchesFailed: Ref[Int],
     val matchesAborted: Ref[Int],
@@ -93,9 +71,7 @@ private[history] object HistoryUtils {
     val playersDiscovered: Ref[Int],
     val playersKnown: Ref[Int],
     val playersFailed: Ref[Int],
-    val failedMatches: Ref[List[FailedMatch]],
     val matchesBoardsUpdated: Ref[Int],
-    val matchesSharedSkip: Ref[Int],
     val refreshMatchUnchanged: Ref[Int],
     val seedClubMatchesUnchanged: Ref[Int],
     val seedPlayerMatchesUnchanged: Ref[Int]
@@ -117,6 +93,7 @@ private[history] object HistoryUtils {
         knownPlayers               <- Ref.make(initialKnownPlayers)
         crawledPlayers             <- Ref.make(initialCrawledPlayers)
         newPlayers                 <- Ref.make(Set.empty[DiscoveredPlayer])
+        wavesStarted               <- Ref.make(0)
         matchesProcessed           <- Ref.make(0)
         matchesFailed              <- Ref.make(0)
         matchesAborted             <- Ref.make(0)
@@ -124,9 +101,7 @@ private[history] object HistoryUtils {
         playersDiscovered          <- Ref.make(0)
         playersKnown               <- Ref.make(0)
         playersFailed              <- Ref.make(0)
-        failedMatches              <- Ref.make(List.empty[FailedMatch])
         matchesBoardsUpdated       <- Ref.make(0)
-        matchesSharedSkip          <- Ref.make(0)
         refreshMatchUnchanged      <- Ref.make(0)
         seedClubMatchesUnchanged   <- Ref.make(0)
         seedPlayerMatchesUnchanged <- Ref.make(0)
@@ -141,6 +116,7 @@ private[history] object HistoryUtils {
         knownPlayers,
         crawledPlayers,
         newPlayers,
+        wavesStarted,
         matchesProcessed,
         matchesFailed,
         matchesAborted,
@@ -148,9 +124,7 @@ private[history] object HistoryUtils {
         playersDiscovered,
         playersKnown,
         playersFailed,
-        failedMatches,
         matchesBoardsUpdated,
-        matchesSharedSkip,
         refreshMatchUnchanged,
         seedClubMatchesUnchanged,
         seedPlayerMatchesUnchanged

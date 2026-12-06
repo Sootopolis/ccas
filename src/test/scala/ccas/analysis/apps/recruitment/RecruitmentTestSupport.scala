@@ -729,9 +729,11 @@ object RecruitmentTestSupport {
           target = target,
           cumulative = cumulative,
           sourceClubs = sourceClubs,
+          timeLimitMinutes = None,
           explore = explore,
           trigger = trigger,
           autoConfirm = autoConfirm,
+          jobRunIdOption = None,
           confirmedCriteriaIdOption = confirmedCriteriaIdOption
         )
         .provideEnvironment(ZEnvironment(client, xa, display))

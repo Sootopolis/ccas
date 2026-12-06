@@ -14,7 +14,7 @@ import ccas.utils.sql.PostgresClient
 object Tables extends ZIOAppDefault {
 
   override def run: RIO[Scope, Unit] =
-    ProgressDisplay.installed(showProgress = false) {
+    ProgressDisplay.installed {
       for {
         _ <- ensureTables.provide(PostgresClient.live(), BodyStore.live, Settings.live)
         _ <- ZIO.logInfo("All tables ensured")

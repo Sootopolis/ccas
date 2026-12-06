@@ -7,7 +7,6 @@ import zio.*
 import zio.http.{Routes, Server}
 import zio.http.netty.NettyConfig
 
-import ccas.analysis.apps.ReportRoot
 import ccas.analysis.tables.Tables
 import ccas.server.config.{ServerConfig, ServerEnvOverlay, ServerEnvPaths}
 import ccas.server.jobs.JobRunner
@@ -50,7 +49,7 @@ object CcasServer extends ZIOAppDefault {
   private[ccas] def withServerEnv[R, E >: Throwable, A](
     file: Either[String, Path]
   )(zio: ZIO[R & ProgressDisplay & Settings, E, A]): ZIO[R, E, A] =
-    ProgressDisplay.installed(showProgress = false) {
+    ProgressDisplay.installed {
       for {
         _        <- ZIO.fromEither(file).flatMap(ServerEnvOverlay(_).unit).catchAll(message => ZIO.logWarning(message))
         settings <- Settings.load
@@ -76,7 +75,6 @@ object CcasServer extends ZIOAppDefault {
           loggedLayer("the HTTP client")(HttpClientLayer.live),
           loggedLayer("the body store")(BodyStore.live),
           loggedLayer("the database pool")(PostgresClient.live(onInit = poolInit)),
-          ReportRoot.live,
           loggedLayer("the job runner")(JobRunner.live),
           JobScheduler.live
         )

@@ -4,7 +4,6 @@ import zio.{RIO, UIO, URIO, ZIO, ZLayer}
 import zio.stream.ZStream
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
-import ccas.analysis.apps.TestReports
 import ccas.analysis.tables.{AppSetting, Club, RunTrigger}
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.ClubId
@@ -86,8 +85,7 @@ object TestRetentionPass extends ZIOSpecDefault {
       TestChessComClientSupport.dummyLayer,
       ZLayer.succeed(ProgressDisplay.make(enabled = false)),
       JobRunner.live,
-      Settings.live,
-      TestReports.root
+      Settings.live
     )
 
   private object DyingJobRunner extends JobRunner {
