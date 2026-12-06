@@ -41,8 +41,7 @@ final class ChessComClient(
   statsRef: Ref[ClientStatsAccumulator],
   progressBar: ProgressBar,
   config: ChessComClient.ThrottleConfig,
-  recoveryFiberRef: Ref[Option[Fiber.Runtime[Throwable, Unit]]],
-  endSessionEffect: UIO[Unit]
+  recoveryFiberRef: Ref[Option[Fiber.Runtime[Throwable, Unit]]]
 ) {
   import throttle.*
 
@@ -53,12 +52,6 @@ final class ChessComClient(
 
   /** The most connections the pool this client writes through opens, when known: `ApiConcurrency` caps fan-out by it. */
   def dbPoolSizeOption: Option[Int] = pgClient.maxPoolSizeOption
-
-  /** Pins the client-stats session window to the current instant and stops the periodic flush fiber. Call once the
-    * last API request has completed but before any human pause (e.g. a CLI confirmation prompt) so the persisted
-    * session window and throughput reflect API work, not wall-clock-until-exit. Idempotent and safe to skip.
-    */
-  def endSession: UIO[Unit] = endSessionEffect
 
   // `ZClientAspect.followRedirects` treats every 3xx as a redirect, including 304 Not Modified, and fails on the
   // missing Location header. Return the 304 response as-is so conditional-GET revalidation works; other redirect
@@ -986,7 +979,6 @@ object ChessComClient {
         sessionId = startedAt.toString.replace(":", "").replace("-", "")
         stats          <- Ref.make(ClientStatsAccumulator())
         configIdRef    <- Ref.make(Option.empty[Long])
-        endedAtRef     <- Ref.make(Option.empty[Instant])
         lastFlushedRef <- Ref.make(ClientStatsAccumulator())
         bar            <- display.addBarScoped
         refs = ThrottleRefs(stateRef, activeRef, rateLimitGate, lastReqRef)
@@ -1000,16 +992,14 @@ object ChessComClient {
             config = throttleConfig,
             stateRef = stateRef,
             pgClient = pgClient,
-            endedAtRef = endedAtRef,
             lastFlushedRef = lastFlushedRef
           )
         flushFiber <- ClientStatsPersistence.persistStats(flushCtx).repeat(
           Schedule.fixed(statsFlushInterval)
         ).forkDaemon
         // Bounded, best-effort final flush so a dead DB pool can't wedge scope-close (#193): interruptFork (don't await
-        // a periodic flush that may be parked in a blocking checkout — matching endSession's rationale), then a
-        // disconnected 5s timeout so the doomed write unwinds in the background instead of blocking shutdown for the
-        // full connectionTimeout x retry cycle.
+        // a periodic flush that may be parked in a blocking checkout), then a disconnected 5s timeout so the doomed
+        // write unwinds in the background instead of blocking shutdown for the full connectionTimeout x retry cycle.
         _ <- ZIO.addFinalizer {
           flushFiber.interruptFork *> ClientStatsPersistence.finalFlush(flushCtx).disconnect.timeout(5.seconds)
         }
@@ -1023,8 +1013,7 @@ object ChessComClient {
         statsRef = stats,
         progressBar = bar,
         config = throttleConfig,
-        recoveryFiberRef = recoveryFiberRef,
-        endSessionEffect = ClientStatsPersistence.endSession(flushCtx, flushFiber)
+        recoveryFiberRef = recoveryFiberRef
       )
     }
 }

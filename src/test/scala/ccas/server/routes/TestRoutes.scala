@@ -11,6 +11,7 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub, TestReports}
 import ccas.analysis.apps.recruitment.CriteriaSpec
+import ccas.analysis.apps.recruitment.RecruitmentReport
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, fakeChessComClient}
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.{JobRunId, RecruitmentRunId}
@@ -1025,19 +1026,19 @@ object TestRoutes extends ZIOSpecDefault {
       )
       _ <- Club.upsert(Club(ClubId(202), t0, ClubSlug("empty-club"), "Empty Club", None, None, None))
       byRun <- JobRoutes.routes.runZIO(
-        jsonRequest(Method.GET, s"/api/recruitment/runs/${RecruitmentRunId.unwrap(runId)}/invited")
+        jsonRequest(Method.GET, s"/api/recruitment/runs/${RecruitmentRunId.unwrap(runId)}/report")
       )
       byRunB  <- byRun.body.asString
-      latest  <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/invited?slug=other-club"))
+      latest  <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/report?slug=other-club"))
       latestB <- latest.body.asString
-      badId   <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/runs/not-a-number/invited"))
-      noRun   <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/runs/999999/invited"))
-      noClub  <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/invited?slug=ghost-club"))
+      badId   <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/runs/not-a-number/report"))
+      noRun   <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/runs/999999/report"))
+      noClub  <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/report?slug=ghost-club"))
       noClubB <- noClub.body.asString
-      noRuns  <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/invited?slug=empty-club"))
-      unnamed <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/invited"))
+      noRuns  <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/report?slug=empty-club"))
+      unnamed <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/report"))
       _       <- ensureRenamedClub
-      unrun   <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/invited?slug=renamed-from"))
+      unrun   <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/report?slug=renamed-from"))
       unrunB  <- unrun.body.asString
       _ <- seedRecruitmentRun(
         jobId = "rr-job-4",
@@ -1045,23 +1046,28 @@ object TestRoutes extends ZIOSpecDefault {
         invited = List((9202L, "fay")),
         deferred = Nil
       )
-      former  <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/invited?slug=renamed-from"))
+      former  <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/recruitment/latest/report?slug=renamed-from"))
       formerB <- former.body.asString
     } yield assertTrue(
       byRun.status == Status.Ok,
-      byRunB.fromJson[InvitedUsernames] == Right(InvitedUsernames(List("erin"))),
+      byRunB.fromJson[RecruitmentReport].map(_.usernames) == Right(List("erin")),
+      // The run is seeded unfinished, so the report says so rather than give a completion time.
+      byRunB.fromJson[RecruitmentReport].map(_.lines.take(1)) == Right(List(s"Recruitment run $runId")),
+      byRunB.fromJson[RecruitmentReport].exists { r =>
+        r.lines.contains("Completed: not finished") && r.lines.contains("Evaluated: 1 | Invited: 1")
+      },
       latest.status == Status.Ok,
-      latestB.fromJson[ClubResult[InvitedUsernames]].map(_.resultOption) == Right(Some(InvitedUsernames(List("erin")))),
+      latestB.fromJson[ClubResult[RecruitmentReport]].map(_.resultOption.map(_.usernames)) == Right(Some(List("erin"))),
       badId.status == Status.BadRequest,
       noRun.status == Status.NotFound,
       noClub.status == Status.Ok,
-      noClubB.fromJson[ClubResult[InvitedUsernames]].map(_.resultOption) == Right(None),
+      noClubB.fromJson[ClubResult[RecruitmentReport]].map(_.resultOption) == Right(None),
       noRuns.status == Status.NotFound,
       unnamed.status == Status.BadRequest,
       // A failure past resolution carries no resolution, so it names the club the way it was asked for.
       unrun.status == Status.NotFound,
       unrunB.contains("renamed-from"),
-      formerB.fromJson[ClubResult[InvitedUsernames]].map(_.resultOption) == Right(Some(InvitedUsernames(List("fay"))))
+      formerB.fromJson[ClubResult[RecruitmentReport]].map(_.resultOption.map(_.usernames)) == Right(Some(List("fay")))
     )
   }
 

@@ -8,6 +8,7 @@ import zio.json.{jsonField, jsonNoExtraFields, DeriveJsonCodec, EncoderOps, Json
 import zio.stream.ZStream
 
 import ccas.analysis.apps.{ClubQuery, ClubResolution}
+import ccas.analysis.apps.recruitment.RecruitmentApp
 import ccas.analysis.tables.{PlayerName, RecruitmentCandidate, RecruitmentRun, RunTrigger}
 import ccas.analysis.tables.subtypes.{JobRunId, RecruitmentRunId}
 import ccas.api.misc.subtypes.{ClubId, Username}
@@ -21,7 +22,7 @@ import ccas.server.jobs.JobOptions.{
 }
 import ccas.server.routes.RouteHelpers.*
 import ccas.utils.client.ChessComClient
-import ccas.utils.errors.{ConflictException, ErrorResponse, NotFoundException}
+import ccas.utils.errors.{BadRequestException, ConflictException, ErrorResponse, NotFoundException}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
 
@@ -103,8 +104,8 @@ object JobRoutes {
     given JsonCodec[ClubJobResult] = DeriveJsonCodec.gen
   }
 
-  /** Paste-ready invited usernames for a completed recruitment job (drives `ccas recruit --stdout` and the interactive
-    * confirm/report flows).
+  /** Paste-ready usernames for a completed recruitment job (drives `ccas recruit --stdout` and the interactive
+    * confirm flow).
     */
   private[ccas] case class InvitedUsernames(usernames: List[String])
   object InvitedUsernames {
@@ -182,10 +183,10 @@ object JobRoutes {
       handler((jobId: String, _: Request) => foundForJob(jobId)),
     Method.POST / "api" / "jobs" / string("jobId") / "recruitment" / "confirm" ->
       handler((jobId: String, _: Request) => confirmForJob(jobId)),
-    Method.GET / "api" / "recruitment" / "latest" / "invited" ->
-      handler((req: Request) => latestInvitedForClub(req)),
-    Method.GET / "api" / "recruitment" / "runs" / string("runId") / "invited" ->
-      handler((runId: String, _: Request) => invitedForRun(runId))
+    Method.GET / "api" / "recruitment" / "latest" / "report" ->
+      handler((req: Request) => latestReportForClub(req)),
+    Method.GET / "api" / "recruitment" / "runs" / string("runId") / "report" ->
+      handler((runId: String, _: Request) => reportForRun(runId))
   ).handleErrorRequestCauseZIO(renderError)
 
   // --- Job submission ---
@@ -329,8 +330,8 @@ object JobRoutes {
       } yield jsonResponse(Status.Ok, ConfirmResult(flipped, usernames))
     }
 
-  /** The latest recruitment run's invited usernames for a club — `ccas recruit --report`. */
-  private def latestInvitedForClub(req: Request): RIO[ChessComClient & PostgresClient, Response] =
+  /** The report of a club's latest recruitment run — `ccas recruit --report`. */
+  private def latestReportForClub(req: Request): RIO[ChessComClient & PostgresClient, Response] =
     for {
       query <- ClubRequest.query(req)
       // The failure drops the resolution, so it names the club as it was asked for, which the caller recognises.
@@ -338,32 +339,23 @@ object JobRoutes {
         RecruitmentRun
           .selectLatest(club.clubId)
           .someOrFail(NotFoundException(s"No recruitment runs for ${query.describe}"))
-          .flatMap(run => RecruitmentCandidate.selectInvitedByRun(run.runId).flatMap(usernamesFor))
-          .map(InvitedUsernames(_))
+          .flatMap(RecruitmentApp.report)
       }
     } yield jsonResponse(Status.Ok, result)
 
-  /** A specific recruitment run's invited usernames — `ccas recruit --report --run N`. */
-  private def invitedForRun(runId: String): RIO[PostgresClient, Response] =
-    runId.toLongOption match {
-      case None => ZIO.succeed(jsonResponse(Status.BadRequest, ErrorResponse(s"Invalid run id: $runId")))
-      case Some(id) =>
-        val rid = RecruitmentRunId.wrap(id)
-        RecruitmentRun.selectId(rid).flatMap {
-          case None    => ZIO.succeed(jsonResponse(Status.NotFound, ErrorResponse(s"Run $runId not found")))
-          case Some(_) => invitedRunResponse(rid)
-        }
-    }
+  /** A given recruitment run's report — `ccas recruit --report N`. */
+  private def reportForRun(runId: String): RIO[PostgresClient, Response] =
+    for {
+      id  <- ZIO.fromOption(runId.toLongOption).orElseFail(BadRequestException(s"Invalid run id: $runId"))
+      run <- RecruitmentRun.selectId(RecruitmentRunId.wrap(id)).someOrFail(NotFoundException(s"Run $runId not found"))
+      report <- RecruitmentApp.report(run)
+    } yield jsonResponse(Status.Ok, report)
 
   // --- Recruitment result helpers ---
 
-  /** Resolve candidate rows to their bare usernames, dropping any that don't resolve — a `[pid=N]` placeholder is not
-    * an invitable Chess.com handle, and these lists are meant to be pasted into invites.
-    */
+  /** Candidate rows' current usernames, paste-ready, as [[PlayerName.selectCurrentNamesOf]] gives them. */
   private def usernamesFor(candidates: List[RecruitmentCandidate]): RIO[PostgresClient, List[String]] =
-    PlayerName.selectCurrentNames(candidates.map(_.playerId)).map { resolved =>
-      candidates.flatMap(c => resolved.get(c.playerId)).map(Username.unwrap)
-    }
+    PlayerName.selectCurrentNamesOf(candidates.map(_.playerId)).map(_.map(Username.unwrap))
 
   /** Resolve the recruitment run linked to a job, or 404. Shared by the invited/found/confirm job-scoped endpoints. */
   private def withRunForJob(
@@ -374,21 +366,14 @@ object JobRoutes {
       case Some(run) => f(run)
     }
 
-  /** Wrap a candidate selection as a 200 response of bare resolved usernames. */
-  private def usernamesResponse(
-    select: RIO[PostgresClient, List[RecruitmentCandidate]]
-  ): RIO[PostgresClient, Response] =
-    select.flatMap(usernamesFor).map(u => jsonResponse(Status.Ok, InvitedUsernames(u)))
-
   /** 404-or-usernames for a job-linked run, selecting candidate rows with `select` (invited or deferred). */
   private def candidatesByJobResponse(
     jobId: String,
     select: RecruitmentRunId => RIO[PostgresClient, List[RecruitmentCandidate]]
   ): RIO[PostgresClient, Response] =
-    withRunForJob(jobId)(run => usernamesResponse(select(run.runId)))
-
-  private def invitedRunResponse(runId: RecruitmentRunId): RIO[PostgresClient, Response] =
-    usernamesResponse(RecruitmentCandidate.selectInvitedByRun(runId))
+    withRunForJob(jobId) { run =>
+      select(run.runId).flatMap(usernamesFor).map(u => jsonResponse(Status.Ok, InvitedUsernames(u)))
+    }
 
   // --- Helpers ---
 

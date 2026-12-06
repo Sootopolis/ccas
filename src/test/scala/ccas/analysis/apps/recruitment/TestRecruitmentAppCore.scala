@@ -9,7 +9,6 @@ import com.augustnagro.magnum.sql
 import zio.{Clock, Scheduler, Trace, UIO, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
-import ccas.analysis.apps.NamedClub
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.RecruitmentRunId
@@ -677,43 +676,6 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
   // ==========================================================================
 
   private def suiteReport = suite("report mode")(
-    test("showReport displays invited candidates") {
-      for {
-        _          <- seedDb
-        _          <- seedPlayer(pid0)
-        _          <- seedPlayer(pid1)
-        criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        _ <- RecruitmentRun.update(
-          RecruitmentRun(runId, clubId, criteriaId, RunTrigger.Cli, Times.t0, Some(Times.t1), 2, None, None)
-        )
-        _ <- RecruitmentCandidate
-          .insert(
-            RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.Invited, None, None)
-          )
-        _ <- RecruitmentCandidate
-          .insert(
-            RecruitmentCandidate(runId, pid1, Times.t0, CandidateOutcome.Invited, None, None)
-          )
-        _ <- RecruitmentApp.showReport(NamedClub(clubId, clubSlug), Some(runId.toString))
-      } yield assertTrue(true)
-    },
-    test("showReport with latest run") {
-      for {
-        _          <- seedDb
-        _          <- seedPlayer(pid0)
-        criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        _ <- RecruitmentRun.update(
-          RecruitmentRun(runId, clubId, criteriaId, RunTrigger.Cli, Times.t0, Some(Times.t1), 1, None, None)
-        )
-        _ <- RecruitmentCandidate
-          .insert(
-            RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.Invited, None, None)
-          )
-        _ <- RecruitmentApp.showReport(NamedClub(clubId, clubSlug), None)
-      } yield assertTrue(true)
-    },
     test("a run's criteria block is dated by the alias row that points at its criteria") {
       def at(day: String): Instant = Instant.parse(s"${day}T12:00:00Z")
       for {
@@ -735,6 +697,39 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         )
       )
     },
+    test("a report counts every player its run invited, though one with no name on record can't be pasted") {
+      for {
+        _          <- seedDb
+        _          <- seedPlayer(pid0)
+        _          <- seedPlayer(pid1)
+        criteriaId <- seedCriteria(makeCriteria())
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Api, Times.t0, None, None)
+        _ <- ZIO.foreachDiscard(List(pid0, pid1)) { pid =>
+          RecruitmentCandidate.insert(RecruitmentCandidate(runId, pid, Times.t0, CandidateOutcome.Invited, None, None))
+        }
+        _      <- connectZIO(sql"DELETE FROM player_name WHERE player_id = $pid1".update.run())
+        run    <- RecruitmentRun.selectId(runId).someOrFail(new NoSuchElementException(s"run $runId"))
+        report <- RecruitmentApp.report(run)
+      } yield assertTrue(
+        report.lines.contains("Evaluated: 2 | Invited: 2"),
+        report.usernames == List(s"player_${PlayerId.unwrap(pid0)}")
+      )
+    },
+    test("a report counts the candidates its run left for a later run, as when its finds were declined") {
+      for {
+        _          <- seedDb
+        _          <- ZIO.foreachDiscard(List(pid0, pid1, pid2))(seedPlayer)
+        criteriaId <- seedCriteria(makeCriteria())
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Api, Times.t0, None, None)
+        _ <- ZIO.foreachDiscard(
+          List(pid0 -> CandidateOutcome.Invited, pid1 -> CandidateOutcome.Deferred, pid2 -> CandidateOutcome.Deferred)
+        ) { (pid, outcome) =>
+          RecruitmentCandidate.insert(RecruitmentCandidate(runId, pid, Times.t0, outcome, None, None))
+        }
+        run    <- RecruitmentRun.selectId(runId).someOrFail(new NoSuchElementException(s"run $runId"))
+        report <- RecruitmentApp.report(run)
+      } yield assertTrue(report.lines.contains("Evaluated: 3 | Invited: 1 | Held for a later run: 2"))
+    },
     test("a report shows the criteria its run used, not the alias's latest") {
       for {
         _     <- seedDb
@@ -747,10 +742,11 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         latest   <- RecruitmentCriteria.insert(makeCriteria().copy(maxClubs = Some(10)))
         _        <- RecruitmentAlias.insert(RecruitmentAlias(clubId, "default", Instant.now().plusSeconds(60), latest))
         aliasNow <- RecruitmentAlias.selectLatest(clubId, "default")
-        report   <- RecruitmentApp.showReport(NamedClub(clubId, clubSlug), Some(runId.toString))
+        run      <- RecruitmentRun.selectId(runId).someOrFail(new NoSuchElementException(s"run $runId"))
+        report   <- RecruitmentApp.report(run)
       } yield assertTrue(
         aliasNow.exists(_.criteriaId == latest),
-        report.criteriaLines.drop(1) == List(
+        report.lines.drop(2).takeWhile(_.nonEmpty) == List(
           "  maxClubs             40   in at most this many clubs",
           "  excludeSourceAdmins  yes  not an admin of a club being scouted"
         )

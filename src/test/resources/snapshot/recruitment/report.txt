@@ -1,3 +1,4 @@
+Recruitment run 152
 team-alpha's criteria "default", version of 2026-03-18 09:00 UTC:
   minDaysSinceRegistration  90     joined Chess.com at least this many days ago
   daysSinceLastInvited      180    not invited to this club within this many days
@@ -20,7 +21,7 @@ Started:   2025-06-01T00:00:00Z
 Completed: 2025-06-01T00:12:00Z
 Duration:  12m 0s
 
-Evaluated: 62 | Invited: 2
+Evaluated: 65 | Invited: 2 | Held for a later run: 3
 
 Rejected: 60, 17 of them on cached figures
   maxClubs                                         26

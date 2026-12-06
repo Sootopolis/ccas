@@ -118,6 +118,12 @@ object PlayerName {
       }
     }
 
+  /** The names `playerIds` hold now, in their order, leaving out any that holds none: a list to paste into invites,
+    * where a `[pid=N]` placeholder would be no use.
+    */
+  def selectCurrentNamesOf(playerIds: List[PlayerId]): ZIO[PostgresClient, SQLException, List[Username]] =
+    selectCurrentNames(playerIds).map(names => playerIds.flatMap(names.get))
+
   /** Brings the current names of the rows a write in the same transaction landed on in line with what `player.username`
     * stores, the way [[ClubName.record]] does for a club: a stored name that does not already stand closes the
     * player's current name and any other player's hold on it, then opens, queueing behind any writer moving the same

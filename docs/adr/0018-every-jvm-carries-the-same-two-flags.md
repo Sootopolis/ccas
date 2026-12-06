@@ -1,6 +1,6 @@
 # Every JVM this project starts carries the same two flags
 
-**Status:** Accepted, 2026-09-07 (#231).
+**Status:** Accepted, 2026-09-07 (#231). Amended by #506 (`RecruitmentApp` no longer prompts).
 
 ## Context
 
@@ -30,7 +30,7 @@ The gap was partly masked locally. Recent sbt launcher scripts add both flags th
 
 **Only the launcher probes the JDK.** `--sun-misc-unsafe-memory-access` does not exist before JDK 23, and an unrecognised flag aborts startup, so the other two homes take a documented floor instead: JDK 23+, met by the pin in `.sdkmanrc` and by `java-version` in `.github/workflows/ci.yml`. A packaged binary can be run on a JDK neither of those pins, which is why it keeps the probe.
 
-**`run` stays unforked.** `ConfigCommand`, `RecruitmentApp` and `Dispatcher` prompt on stdin, which a fork drops unless `run / connectInput` is set. Its flags come from `.jvmopts`.
+**`run` stays unforked.** `ConfigCommand` and `Dispatcher` prompt on stdin, which a fork drops unless `run / connectInput` is set. Its flags come from `.jvmopts`.
 
 ## Consequences
 

@@ -487,8 +487,7 @@ object RecruitmentTestSupport {
           minTierObservation = Duration.ZERO,
           emaTauMs = 500L
         ),
-        recoveryFiberRef = recoveryFiberRef,
-        endSessionEffect = ZIO.unit
+        recoveryFiberRef = recoveryFiberRef
       )
     }
 
@@ -631,6 +630,20 @@ object RecruitmentTestSupport {
   def rejectedFor(reason: RejectionReason): Recorded = (CandidateOutcome.Rejected, Some(reason))
 
   def rejectedFromCacheFor(reason: RejectionReason): Recorded = (CandidateOutcome.RejectedFromCache, Some(reason))
+
+  /** Run 152 of club 1, started at `TestTimes.t0`: a past run to report on, finished or not. */
+  def reportedRun(completedAt: Option[Instant]): RecruitmentRun =
+    RecruitmentRun(
+      runId = RecruitmentRunId.wrap(152L),
+      clubId = ClubId(1),
+      criteriaId = 1,
+      trigger = RunTrigger.Api,
+      startedAt = TestTimes.t0,
+      completedAt = completedAt,
+      candidatesFound = 0,
+      target = None,
+      jobRunIdOption = None
+    )
 
   def makeCriteria(
     excludeClubs: List[ClubId] = Nil,

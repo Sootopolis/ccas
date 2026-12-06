@@ -7,6 +7,7 @@ import java.util.Base64
 import zio.*
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
+import ccas.analysis.apps.recruitment.RecruitmentReport
 import ccas.analysis.apps.stats.StatsReport
 import ccas.analysis.apps.stats.StatsUtils.MemberContribution
 import ccas.analysis.tables.RecruitmentAlias
@@ -214,7 +215,7 @@ object Dispatcher {
         case Some(message) => ZIO.fail(CliError(message, 2))
         case None =>
           if (recruit.report) {
-            reportInvited(
+            reportRun(
               wiring = wiring,
               api = api,
               club = recruit.club,
@@ -920,15 +921,8 @@ object Dispatcher {
   private def printBare(names: List[String]): Task[Unit] =
     ZIO.foreachDiscard(names)(n => Console.printLine(n).orDie)
 
-  // `<username> <profile-url>` per line — the human-review form. Delegates to the same `ApiPlayer.profileLine` the
-  // recruitment out file uses for its detail lines, so the CLI and the out file render players identically.
+  // `<username> <profile-url>` per line — the human-review form, as `ApiPlayer.profileReviewBlock` lists players.
   private def profileUrlLine(name: String): String = ApiPlayer.profileLine(Username.wrap(name))
-
-  // The out-file review block for a list of raw usernames — a space-separated username line then one
-  // `<username> <profile-url>` line per player. Reused for `--report` / confirm delivery so console, clipboard, and the
-  // out files all render identically (via `ApiPlayer.profileReviewBlock`). `Username.wrap` canonicalizes to the DB /
-  // out-file form (lowercase); server usernames already are, so this is a no-op that just satisfies the `Username` API.
-  private def reviewBlock(names: List[String]): String = ApiPlayer.profileReviewBlock(names.map(Username.wrap))
 
   // Deferred-confirm flow: the scout left candidates Deferred. Show them, ask, and only then flip to Invited + copy.
   // Declining (or a read failure defaulting to "n") leaves them Deferred — nobody is burned, and they resurface.
@@ -1019,10 +1013,8 @@ object Dispatcher {
       Some("a run id already names the run; pass it without --club or --club-id")
     } else { None }
 
-  // Report a past run's invited usernames (`ccas recruit --report`). --run picks a specific run; otherwise the club's
-  // latest. `--stdout` prints a bare list for piping; otherwise it prints `<username> <profile-url>` per line (so the
-  // operator can vet players) and, on an interactive terminal, copies the bare usernames (paste-ready for invites).
-  private def reportInvited(
+  // Report a past run (`ccas recruit --report [run-id]`): the run given, otherwise the club's latest.
+  private def reportRun(
     wiring: CliWiring,
     api: CcasApiClient,
     club: Option[String],
@@ -1032,30 +1024,32 @@ object Dispatcher {
     stdout: Boolean
   ): Task[Int] =
     for {
-      invited <- runId match {
-        case Some(id) => api.getJson[InvitedUsernames](s"/api/recruitment/runs/$id/invited")
+      report <- runId match {
+        case Some(id) => api.getJson[RecruitmentReport](s"/api/recruitment/runs/$id/report")
         case None =>
           for {
             target <- resolveClub(club, clubIdOption, currentClubOption)
             (_, latest) <- actOnClub(wiring, currentClubOption, target) { chosen =>
-              api.getJson[ClubResult[InvitedUsernames]](
-                s"/api/recruitment/latest/invited?${ClubRequest.queryString(chosen.query)}"
+              api.getJson[ClubResult[RecruitmentReport]](
+                s"/api/recruitment/latest/report?${ClubRequest.queryString(chosen.query)}"
               )
             }
           } yield latest
       }
-      _ <- renderReport(invited.usernames, stdout)
+      _ <- renderReport(report, stdout)
     } yield 0
 
-  private def renderReport(names: List[String], stdout: Boolean): Task[Unit] =
-    if (names.isEmpty) { Console.printLineError("no invited usernames for that run").orDie }
-    // --stdout: bare newline list, the pipe payload. Otherwise: the out-file review block (space-separated usernames
-    // then `<username> <profile-url>` lines) to the console, and the same block to the clipboard on a TTY.
-    else if (stdout) { printBare(names) }
-    else {
-      val block = reviewBlock(names)
-      Console.printLine(block).orDie *>
-        ZIO.whenDiscard(hasTty)(copyToClipboard(block, s"${names.size} usernames + profile URLs"))
+  // --stdout: the bare names alone, the pipe payload. Otherwise the whole report, and on a terminal the names block
+  // copied, paste-ready for the invites.
+  private def renderReport(report: RecruitmentReport, stdout: Boolean): Task[Unit] =
+    if (stdout) {
+      if (report.usernames.isEmpty) { Console.printLineError("no invited usernames for that run").orDie }
+      else { printBare(report.usernames) }
+    } else {
+      Console.printLine(report.text).orDie *>
+        ZIO.whenDiscard(hasTty && report.usernames.nonEmpty) {
+          copyToClipboard(report.namesBlock, s"${report.usernames.size} usernames + profile URLs")
+        }
     }
 
   // The scout itself succeeded and is persisted; only the follow-up username fetch failed. Don't propagate (that
