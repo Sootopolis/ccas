@@ -366,14 +366,11 @@ object ProgressDisplay {
   /** Runs `zio` with a display provided and its logger installed before `zio` builds any layer of its own, so what
     * those layers log while they're built comes out in this format. A layer built beside the display instead logs
     * through ZIO's default logger until the build ends, as the server's pool did (#337); the way in from outside
-    * `ccas.utils` is therefore this, not [[live]].
-    *
-    * @param showProgress
-    *   `true` for interactive CLI use (renders bars + log lines on stdout). `false` for server / non-interactive mode
-    *   (suppresses bar rendering; `ZIO.log*` still fires through the custom formatter, just without bar dance).
+    * `ccas.utils` is therefore this, not [[live]]. It draws no bars: every process that installs it is a server or a
+    * one-off, and the CLI draws a job's bars itself (`ClientProgressRenderer`).
     */
-  def installed[R, E, A](showProgress: Boolean)(zio: ZIO[R & ProgressDisplay, E, A]): ZIO[R, E, A] =
-    zio.provideSomeLayer[R](live(showProgress))
+  def installed[R, E, A](zio: ZIO[R & ProgressDisplay, E, A]): ZIO[R, E, A] =
+    zio.provideSomeLayer[R](live)
 
   /** Provides a `ProgressDisplay` service AND replaces ZIO's default console logger with the progress-display
     * `ZLogger` for the layer's scope. ZIO's default console logger is therefore inactive while this layer is alive —
@@ -383,15 +380,14 @@ object ProgressDisplay {
     * are scope-bound under the hood) and `acquireRelease` runs `finishAllSync()` to wipe any remaining bars. Private to
     * `ccas.utils`, so that no app lists it beside the layers whose logging it should carry: see [[installed]].
     */
-  private[utils] def live(showProgress: Boolean): ULayer[ProgressDisplay] =
-    liveWith(showProgress, java.lang.System.out, java.lang.System.err)
+  private[utils] val live: ULayer[ProgressDisplay] =
+    liveWith(java.lang.System.out, java.lang.System.err)
 
   /** Test-only variant of [[live]] that injects the bar-redraw (`out`) and defect (`err`) streams, so suites that
     * exercise the installed `ZLogger` (e.g. a throwing message thunk routed to `err`) can capture without swapping
     * process-global streams.
     */
   private[utils] def liveWith(
-    showProgress: Boolean,
     out: PrintStream,
     err: PrintStream
   ): ULayer[ProgressDisplay] =
@@ -399,7 +395,7 @@ object ProgressDisplay {
       for {
         channel <- SubscriptionRef.make(Map.empty[Int, BarSnapshot])
         d <- ZIO.acquireRelease(
-          ZIO.succeed(makeWith(showProgress, out, err, Some(channel)))
+          ZIO.succeed(makeWith(enabled = false, out, err, Some(channel)))
         )(d => ZIO.succeed(d.finishAllSync()))
         _ <- ZIO.withLoggerScoped(d.asZLogger)
       } yield d

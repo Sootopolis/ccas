@@ -19,7 +19,7 @@ object TestSettings extends ZIOSpecDefault {
       val settings = Settings.from(ConfigFactory.parseString("job-logs { directory = logs }"))
       for {
         directory <- settings.read("job-logs.directory", Config.string.optional)
-        absent    <- settings.read("output.directory", Config.string.optional)
+        absent    <- settings.read("job-logs.retention", Config.string.optional)
       } yield assertTrue(directory.contains("logs"), absent.isEmpty)
     }
   )

@@ -15,7 +15,6 @@ import zio.http.{Client, Server}
 import zio.stream.ZStream
 import zio.test.{assertTrue, Live, Spec, TestAspect, TestClock, ZIOSpecDefault, ZTestLogger}
 
-import ccas.analysis.apps.TestReports
 import ccas.analysis.tables.RunTrigger
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.ClubId
@@ -695,7 +694,6 @@ object TestServerBoot extends ZIOSpecDefault {
       TestChessComClientSupport.dummyLayer,
       JobRunner.live,
       Settings.live,
-      TestReports.root,
       JobScheduler.live
     )
 

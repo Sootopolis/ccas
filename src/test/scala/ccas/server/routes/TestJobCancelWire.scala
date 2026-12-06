@@ -4,7 +4,6 @@ import zio.*
 import zio.http.{Client, Server}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.apps.TestReports
 import ccas.analysis.tables.RunTrigger
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.cli.{CcasApiClient, CliError, JobFollower, TempWiring}
@@ -35,7 +34,6 @@ object TestJobCancelWire extends ZIOSpecDefault {
     TestChessComClientSupport.dummyLayer,
     JobRunner.live,
     Settings.live,
-    TestReports.root,
     ZLayer.succeed(ProgressDisplay.make(enabled = false)),
     Server.defaultWith(_.port(0)),
     boundPort,

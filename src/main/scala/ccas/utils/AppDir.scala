@@ -2,7 +2,7 @@ package ccas.utils
 
 import java.nio.file.{Path, Paths}
 
-import zio.{Config, IO, Task, ZIO}
+import zio.{Config, Task, ZIO}
 
 import ccas.utils.config.Settings
 
@@ -34,15 +34,13 @@ final case class AppDir(configKey: String, overrideVar: String, base: AppDir.Xdg
   def fromEnvironment(configured: Option[String]): Either[String, Path] =
     resolve(configured = configured, xdgHome = base.xdgHomeHere, userHome = AppDir.userHomeHere)
 
-  /** [[resolve]] of the setting at `configKey` in `settings`, against this process's environment. Not absolutised, so a
-    * caller can tell a relative setting from the default.
+  /** [[resolve]] of the setting at `configKey` in `settings`, against this process's environment, failing when the
+    * directory can't be resolved. Not absolutised, so a caller can tell a relative setting from the default.
     */
-  def resolvedIn(settings: Settings): IO[Config.Error, Either[String, Path]] =
-    settings.read(configKey, Config.string.optional).map(fromEnvironment)
-
-  /** [[resolvedIn]], failing when the directory can't be resolved. */
   def in(settings: Settings): Task[Path] =
-    resolvedIn(settings).flatMap(resolved => ZIO.fromEither(resolved).mapError(new IllegalArgumentException(_)))
+    settings
+      .read(configKey, Config.string.optional)
+      .flatMap(configured => ZIO.fromEither(fromEnvironment(configured)).mapError(new IllegalArgumentException(_)))
 }
 
 object AppDir {
@@ -50,7 +48,6 @@ object AppDir {
   enum XdgBase(val envVar: String, val homeRelative: String) {
     case Cache  extends XdgBase("XDG_CACHE_HOME", ".cache")
     case Config extends XdgBase("XDG_CONFIG_HOME", ".config")
-    case Data   extends XdgBase("XDG_DATA_HOME", ".local/share")
     case State  extends XdgBase("XDG_STATE_HOME", ".local/state")
 
     /** `$<envVar>/ccas`, else `$HOME/<homeRelative>/ccas`. A blank counts as absent, and so does a relative base: an XDG

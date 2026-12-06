@@ -53,7 +53,6 @@ object TestShippedConfig extends ZIOSpecDefault {
         _ <- settings.section[DatabaseConfig]("database")
         _ <- settings.section[SchedulerConfig]("scheduler")
         _ <- settings.section[ServerConfig]("server")
-        _ <- settings.read("output.directory", Config.string.optional)
         _ <- settings.read("job-logs.directory", Config.string.optional)
       } yield assertCompletes
     },

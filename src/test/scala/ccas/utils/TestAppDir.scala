@@ -4,18 +4,17 @@ import java.nio.file.Paths
 
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
-import ccas.analysis.apps.OutputFile
 import ccas.server.jobs.JobRunner
+import ccas.utils.client.BodyStore
 import ccas.utils.config.Settings
 
-/** `AppDir#resolve` with the two real directories as subjects and `XdgBase#ccasDir` with the bases only the CLI and body
-  * store use, their inputs passed in so no environment rebinding is needed; the last test reads this process's config
-  * through `in`.
+/** `AppDir#resolve` with two real directories as subjects and `XdgBase#ccasDir` with the Cache and Config bases, their
+  * inputs passed in so no environment rebinding is needed; the last test reads this process's config through `in`.
   */
 object TestAppDir extends ZIOSpecDefault {
 
   private val JobLogs = JobRunner.LogDir
-  private val Reports = OutputFile.Root
+  private val Bodies  = BodyStore.FsRoot
 
   override def spec: Spec[Any, Throwable] = suite("AppDir")(
     test("a configured directory wins over the XDG default, relative or not") {
@@ -24,51 +23,51 @@ object TestAppDir extends ZIOSpecDefault {
         xdgHome = Some("/xdg-state"),
         userHome = Some("/home/u")
       )
-      val relative = Reports.resolve(
-        configured = Some("reports"),
-        xdgHome = Some("/xdg-data"),
+      val relative = Bodies.resolve(
+        configured = Some("bodies"),
+        xdgHome = Some("/xdg-cache"),
         userHome = Some("/home/u")
       )
       assertTrue(
         absolute == Right(Paths.get("/srv/ccas-logs")),
-        relative == Right(Paths.get("reports"))
+        relative == Right(Paths.get("bodies"))
       )
     },
-    test("job logs default to $XDG_STATE_HOME/ccas/job-logs and reports to $XDG_DATA_HOME/ccas/output") {
+    test("job logs default to $XDG_STATE_HOME/ccas/job-logs and bodies to $XDG_CACHE_HOME/ccas/bodies") {
       val jobLogs = JobLogs.resolve(
         configured = None,
         xdgHome = Some("/xdg-state"),
         userHome = Some("/home/u")
       )
-      val reports = Reports.resolve(
+      val bodies = Bodies.resolve(
         configured = None,
-        xdgHome = Some("/xdg-data"),
+        xdgHome = Some("/xdg-cache"),
         userHome = Some("/home/u")
       )
       assertTrue(
         jobLogs == Right(Paths.get("/xdg-state/ccas/job-logs")),
-        reports == Right(Paths.get("/xdg-data/ccas/output"))
+        bodies == Right(Paths.get("/xdg-cache/ccas/bodies"))
       )
     },
     test(
-      "with the XDG variable unset, each falls back under $HOME: .local/state for job logs, .local/share for reports"
+      "with the XDG variable unset, each falls back under $HOME: .local/state for job logs, .cache for bodies"
     ) {
       val jobLogs = JobLogs.resolve(configured = None, xdgHome = None, userHome = Some("/home/u"))
-      val reports = Reports.resolve(configured = None, xdgHome = None, userHome = Some("/home/u"))
+      val bodies  = Bodies.resolve(configured = None, xdgHome = None, userHome = Some("/home/u"))
       assertTrue(
         jobLogs == Right(Paths.get("/home/u/.local/state/ccas/job-logs")),
-        reports == Right(Paths.get("/home/u/.local/share/ccas/output"))
+        bodies == Right(Paths.get("/home/u/.cache/ccas/bodies"))
       )
     },
     test(
       "a relative XDG variable is ignored, as the XDG spec requires, rather than resolved against the launch directory"
     ) {
-      val resolved = Reports.resolve(
+      val resolved = Bodies.resolve(
         configured = None,
-        xdgHome = Some("share"),
+        xdgHome = Some("cache"),
         userHome = Some("/home/u")
       )
-      assertTrue(resolved == Right(Paths.get("/home/u/.local/share/ccas/output")))
+      assertTrue(resolved == Right(Paths.get("/home/u/.cache/ccas/bodies")))
     },
     test("blank values are treated as absent, never as the launch directory") {
       val blankSetting = JobLogs.resolve(
@@ -76,20 +75,20 @@ object TestAppDir extends ZIOSpecDefault {
         xdgHome = Some("/xdg-state"),
         userHome = Some("/home/u")
       )
-      val blankXdg = Reports.resolve(configured = None, xdgHome = Some(""), userHome = Some("/home/u"))
+      val blankXdg = Bodies.resolve(configured = None, xdgHome = Some(""), userHome = Some("/home/u"))
       assertTrue(
         blankSetting == Right(Paths.get("/xdg-state/ccas/job-logs")),
-        blankXdg == Right(Paths.get("/home/u/.local/share/ccas/output"))
+        blankXdg == Right(Paths.get("/home/u/.cache/ccas/bodies"))
       )
     },
     test("no configured directory and no resolvable home is a Left naming the variable to set") {
       val missing = JobLogs.resolve(configured = None, xdgHome = None, userHome = None)
-      val blank   = Reports.resolve(configured = Some(" "), xdgHome = Some(""), userHome = Some(" "))
+      val blank   = Bodies.resolve(configured = Some(" "), xdgHome = Some(""), userHome = Some(" "))
       // The JDK's `user.home` for a user with no home directory.
       val relativeHome = JobLogs.resolve(configured = None, xdgHome = None, userHome = Some("?"))
       assertTrue(
         missing.left.exists(_.contains("JOB_LOGS_DIR")),
-        blank.left.exists(_.contains("CCAS_OUTPUT_DIR")),
+        blank.left.exists(_.contains("CCAS_BODY_STORE_FS_ROOT")),
         relativeHome.left.exists(_.contains("JOB_LOGS_DIR"))
       )
     },

@@ -69,7 +69,7 @@ object TestProgressBar extends ZIOSpecDefault {
       val baos    = new ByteArrayOutputStream
       val ps      = new PrintStream(baos, true, "UTF-8")
       val capture = new JobLogSink { override def writeConsoleSync(line: String): Unit = ps.println(line) }
-      ProgressDisplay.installed(showProgress = false)(JobLogSink.currentSink.locally(capture)(effect)).map { a =>
+      ProgressDisplay.installed(JobLogSink.currentSink.locally(capture)(effect)).map { a =>
         ps.flush()
         (a, baos.toString("UTF-8"))
       }
@@ -416,7 +416,7 @@ object TestProgressBar extends ZIOSpecDefault {
       val errPs   = new PrintStream(errBaos, true, "UTF-8")
       val capture = new JobLogSink { override def writeConsoleSync(line: String): Unit = outPs.println(line) }
       ZIO.scoped {
-        ProgressDisplay.liveWith(showProgress = false, out = outPs, err = errPs).build *>
+        ProgressDisplay.liveWith(out = outPs, err = errPs).build *>
           JobLogSink.currentSink.locally(capture)(
             ZIO.logInfo {
               throw new RuntimeException("boom from message thunk")

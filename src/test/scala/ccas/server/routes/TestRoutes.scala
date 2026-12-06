@@ -9,7 +9,7 @@ import zio.json.{DecoderOps, EncoderOps}
 import zio.stream.ZStream
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
-import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub, TestReports}
+import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.apps.recruitment.CriteriaSpec
 import ccas.analysis.apps.recruitment.RecruitmentReport
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, fakeChessComClient}
@@ -558,8 +558,7 @@ object TestRoutes extends ZIOSpecDefault {
       _ <- fake
         .runSubmitted(id)
         .provideSomeLayer[PostgresClient](
-          ZLayer.succeed(client) ++ ZLayer.succeed(ProgressDisplay.make(enabled = false)) ++
-            TestReports.root
+          ZLayer.succeed(client) ++ ZLayer.succeed(ProgressDisplay.make(enabled = false))
         )
       job <- fake.status(id)
     } yield job

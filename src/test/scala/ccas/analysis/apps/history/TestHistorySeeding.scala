@@ -20,7 +20,8 @@ object TestHistorySeeding extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestHistorySeeding")(
     suiteRetryUnresolvedPlayers,
-    suiteSeedFromMemberMatchesNamelessSkip
+    suiteSeedFromMemberMatchesNamelessSkip,
+    suiteSeedFromMemberMatchesCounts
   ).provideShared(
     FreshSchemaLayer(schema = "test_history_seeding", onInit = Tables.ensureTables),
     ZLayer.succeed(ProgressDisplay.make(enabled = false))
@@ -355,6 +356,7 @@ object TestHistorySeeding extends ZIOSpecDefault {
         _            <- ClubMember.insertBatch(members)
         memberNames  <- PlayerName.selectCurrentNames(members.map(_.playerId))
         unchangedRef <- Ref.make(0)
+        progressRef  <- Ref.make(HistoryUtils.MemberSeedResult.empty)
         requested    <- Ref.make(Chunk.empty[String])
         routes: Routes[Any, Response] = Routes(
           Method.GET / "pub" / "player" / string("username") / "matches" -> handler { (username: String, _: Request) =>
@@ -373,15 +375,53 @@ object TestHistorySeeding extends ZIOSpecDefault {
           queriedIds = Set.empty,
           memberNames = memberNames,
           excludeMatchIds = Set.empty,
-          includeFinished = false,
-          shared = None,
-          unchangedPlayerCounter = unchangedRef
+          unchangedPlayerCounter = unchangedRef,
+          progress = progressRef
         )
         fetchedUsernames <- requested.get
       } yield assertTrue(
         fetchedUsernames.contains(activeUsername.value),
         !fetchedUsernames.exists(_.contains(lostUsername.value))
       )
+    }
+  )
+
+  private def suiteSeedFromMemberMatchesCounts = suite("seedFromMemberMatches counts its members")(
+    test("a member whose match list fails is counted as failed, and one queried by an earlier run as skipped") {
+      val clubId   = ClubId(900_600)
+      val clubSlug = ClubSlug("counted-test-club")
+      val fine     = Player(PlayerId(900_011), t0, Username("fine-member"), PlayerStatusCategory.Active, None, t0)
+      val broken   = Player(PlayerId(900_012), t0, Username("broken-member"), PlayerStatusCategory.Active, None, t0)
+      val earlier  = Player(PlayerId(900_013), t0, Username("earlier-member"), PlayerStatusCategory.Active, None, t0)
+      val members =
+        List(fine, broken, earlier).map(p => ClubMember.joined(clubId = clubId, playerId = p.playerId, since = t0))
+      val routes: Routes[Any, Response] = Routes(
+        Method.GET / "pub" / "player" / string("username") / "matches" -> handler { (username: String, _: Request) =>
+          if (username == broken.username.value) { Response.status(Status.InternalServerError) }
+          else { Response.json(emptyPlayerMatchesJson) }
+        }
+      )
+      for {
+        _            <- clearTables
+        _            <- Club.upsert(Club(clubId, t0, clubSlug, "Counted test", None, None, None))
+        _            <- Player.writeBatch(inserted = List(fine, broken, earlier), updated = Nil)
+        _            <- ClubMember.insertBatch(members)
+        memberNames  <- PlayerName.selectCurrentNames(members.map(_.playerId))
+        unchangedRef <- Ref.make(0)
+        progressRef  <- Ref.make(HistoryUtils.MemberSeedResult.empty)
+        client       <- TestChessComClientSupport.fakeClient(routes)
+        result <- HistorySeeding.seedFromMemberMatches(
+          client = client,
+          clubId = clubId,
+          clubSlug = clubSlug,
+          memberIds = members.map(_.playerId).toSet,
+          queriedIds = Set(earlier.playerId),
+          memberNames = memberNames,
+          excludeMatchIds = Set.empty,
+          unchangedPlayerCounter = unchangedRef,
+          progress = progressRef
+        )
+      } yield assertTrue(result == HistoryUtils.MemberSeedResult(seeded = 0, queried = 1, failed = 1, skipped = 1))
     }
   )
 }

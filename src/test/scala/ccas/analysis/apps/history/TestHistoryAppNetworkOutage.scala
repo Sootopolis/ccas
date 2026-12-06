@@ -46,6 +46,7 @@ object TestHistoryAppNetworkOutage extends ZIOSpecDefault {
         _            <- Player.insertIfNew(player)
         _            <- ClubMember.insert(member)
         unchangedRef <- Ref.make(0)
+        progressRef  <- Ref.make(HistoryUtils.MemberSeedResult.empty)
         client       <- TestChessComClientSupport.networkDownClient
         exit <- HistorySeeding
           .seedFromMemberMatches(
@@ -56,9 +57,8 @@ object TestHistoryAppNetworkOutage extends ZIOSpecDefault {
             queriedIds = Set.empty,
             memberNames = Map(pid -> username),
             excludeMatchIds = Set.empty,
-            includeFinished = false,
-            shared = None,
-            unchangedPlayerCounter = unchangedRef
+            unchangedPlayerCounter = unchangedRef,
+            progress = progressRef
           )
           .exit
         stamped <- HistoryMemberQuery.selectClubPlayerIds(clubId)

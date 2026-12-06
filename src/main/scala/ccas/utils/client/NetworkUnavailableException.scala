@@ -1,6 +1,6 @@
 package ccas.utils.client
 
-import zio.{RIO, UIO, ZIO}
+import zio.{RIO, ZIO}
 
 import ccas.utils.errors.safeMessage
 
@@ -28,16 +28,6 @@ object NetworkUnavailableException {
       case e: NetworkUnavailableException => ZIO.fail(e)
       case _                              => recover
     }
-
-  /** `catchSome` arm for a top-level app `run`: on a systemic outage, log one clean line and exit non-zero. Shared by
-    * every `ZIOApp` that aborts on an outage (History, Recruitment) so the message template and exit handling live in
-    * one place. `onAbort` is the app's own `exit(ExitCode.failure)`, kept at the call site since it resolves against
-    * the `ZIOApp` instance. `ZIO.fail` would double-report through `ZIOAppDefault`'s default handler, hence `exit`.
-    */
-  def abortRun(app: String)(onAbort: UIO[Unit]): PartialFunction[Throwable, UIO[Unit]] = {
-    case e: NetworkUnavailableException =>
-      ZIO.logError(s"$app aborted — network unavailable; run left incomplete: ${e.safeMessage}") *> onAbort
-  }
 }
 
 /** Recovery-internal swallow for tiered rename / slug resolution: a tier's own failure must never replace the

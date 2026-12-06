@@ -2,7 +2,6 @@ package ccas.analysis.apps.history
 
 import java.time.Instant
 
-import zio.Chunk
 import zio.http.URL
 import zio.json.readJsonLinesAs
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
@@ -24,8 +23,7 @@ object TestHistoryApp extends ZIOSpecDefault {
     testIsClubDailyMatchRejectsLiveMatch,
     testIsClubDailyMatchCaseInsensitive,
     suiteNormalizeGameOutcome,
-    suiteComputeScoreX2,
-    suiteParseArgs
+    suiteComputeScoreX2
   )
 
   private def url(s: String): URL = URL.decode(s).toOption.get
@@ -344,56 +342,4 @@ object TestHistoryApp extends ZIOSpecDefault {
     )
     assertTrue(score.team1 == 2, score.team2 == 0)
   }
-
-  // --- parseArgs ---
-
-  private def suiteParseArgs = suite("parseArgs")(
-    test("no flags returns slugs with full=false, includeFinished=false and no refresh") {
-      val parsed = HistoryApp.parseArgs(Chunk("club-a", "club-b"))
-      assertTrue(parsed.exists { p =>
-        p.slugs.toList == List(ClubSlug("club-a"), ClubSlug("club-b")) &&
-        !p.full && !p.includeFinished && p.refreshMinHours.isEmpty
-      })
-    },
-    test("--include-finished sets includeFinished and is stripped from slugs") {
-      val parsed = HistoryApp.parseArgs(Chunk("club-a", "--include-finished"))
-      assertTrue(parsed.exists { p =>
-        p.slugs.toList == List(ClubSlug("club-a")) && p.includeFinished && !p.full && p.refreshMinHours.isEmpty
-      })
-    },
-    test("--full sets full and is stripped from slugs") {
-      val parsed = HistoryApp.parseArgs(Chunk("club-a", "--full"))
-      assertTrue(parsed.exists { p =>
-        p.slugs.toList == List(ClubSlug("club-a")) && p.full && p.refreshMinHours.isEmpty
-      })
-    },
-    test("--refresh without hours returns Some(0) and strips flag") {
-      val parsed = HistoryApp.parseArgs(Chunk("club-a", "--refresh", "--full"))
-      assertTrue(parsed.exists { p =>
-        p.slugs.toList == List(ClubSlug("club-a")) && p.full && p.refreshMinHours.contains(0)
-      })
-    },
-    test("--refresh with hours returns Some(hours) and strips both") {
-      val parsed = HistoryApp.parseArgs(Chunk("club-a", "--refresh", "24"))
-      assertTrue(parsed.exists { p =>
-        p.slugs.toList == List(ClubSlug("club-a")) && p.refreshMinHours.contains(24)
-      })
-    },
-    test("--refresh at end of args returns Some(0)") {
-      val parsed = HistoryApp.parseArgs(Chunk("club-a", "--refresh"))
-      assertTrue(parsed.exists { p =>
-        p.slugs.toList == List(ClubSlug("club-a")) && p.refreshMinHours.contains(0)
-      })
-    },
-    test("--refresh followed by non-integer keeps next arg as positional") {
-      val parsed = HistoryApp.parseArgs(Chunk("--refresh", "club-a"))
-      assertTrue(parsed.exists { p =>
-        p.slugs.toList == List(ClubSlug("club-a")) && p.refreshMinHours.contains(0)
-      })
-    },
-    test("no positional slugs is an error") {
-      val parsed = HistoryApp.parseArgs(Chunk("--full"))
-      assertTrue(parsed.isLeft)
-    }
-  )
 }

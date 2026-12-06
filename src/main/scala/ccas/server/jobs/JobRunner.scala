@@ -9,7 +9,6 @@ import zio.*
 import zio.json.EncoderOps
 import zio.stream.{SubscriptionRef, ZStream}
 
-import ccas.analysis.apps.ReportRoot
 import ccas.analysis.tables.{AppSetting, Club, RunTrigger}
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
@@ -126,12 +125,11 @@ object JobRunner {
   val live: RLayer[JobEnv & Settings, JobRunner] =
     ZLayer.scoped {
       for {
-        display    <- ZIO.service[ProgressDisplay]
-        client     <- ZIO.service[ChessComClient]
-        pgClient   <- ZIO.service[PostgresClient]
-        reportRoot <- ZIO.service[ReportRoot]
+        display  <- ZIO.service[ProgressDisplay]
+        client   <- ZIO.service[ChessComClient]
+        pgClient <- ZIO.service[PostgresClient]
         // Built from these services alone, not taken whole: the layer's own environment holds its Scope too.
-        env = ZEnvironment(display, client, pgClient, reportRoot)
+        env = ZEnvironment(display, client, pgClient)
         completions <- Ref.make(Map.empty[JobRunId, Promise[Nothing, Unit]])
         // Per-job progress channels, registered on submit and dropped on completion — the in-memory analog of
         // `completions`, read by `progressStream` to serve `GET /api/jobs/{id}/progress`.

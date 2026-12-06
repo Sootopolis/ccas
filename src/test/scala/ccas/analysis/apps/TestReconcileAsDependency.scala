@@ -5,7 +5,7 @@ import zio.{RIO, ZIO, ZLayer}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.apps.history.HistoryApp
+import ccas.analysis.apps.history.HistoryTestSupport
 import ccas.analysis.apps.recruitment.RecruitmentApp
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiClubMembersJson}
 import ccas.analysis.tables.{RunTrigger, Tables}
@@ -22,7 +22,9 @@ object TestReconcileAsDependency extends ZIOSpecDefault {
     test("a history run records its reconcile as a dependency run") {
       val clubId = ClubId(910_800)
       for {
-        _    <- withClient(clubId)(HistoryApp.discover(clubSlug = ClubSlug("history-dep"), expectedClubIdOption = None))
+        _ <- withClient(clubId) {
+          HistoryTestSupport.plainRun(ClubSlug("history-dep"))
+        }
         runs <- runsOf(clubId)
       } yield assertTrue(runs == List(RunTrigger.Dependency.toString -> true))
     },
@@ -32,6 +34,14 @@ object TestReconcileAsDependency extends ZIOSpecDefault {
         clubSlug = ClubSlug("recruitment-dep"),
         expectedClubIdOption = None,
         alias = "no-such-alias",
+        target = None,
+        cumulative = false,
+        sourceClubs = Nil,
+        timeLimitMinutes = None,
+        explore = true,
+        trigger = RunTrigger.Api,
+        autoConfirm = true,
+        jobRunIdOption = None,
         confirmedCriteriaIdOption = None
       )
       for {
@@ -41,8 +51,7 @@ object TestReconcileAsDependency extends ZIOSpecDefault {
     }
   ).provideShared(
     FreshSchemaLayer(schema = "test_reconcile_as_dependency", onInit = Tables.ensureTables),
-    ZLayer.succeed(ProgressDisplay.make(enabled = false)),
-    TestReports.root
+    ZLayer.succeed(ProgressDisplay.make(enabled = false))
   ) @@ TestAspect.withLiveClock @@ TestAspect.sequential
 
   private val emptyMatchesJson = """{"finished": [], "in_progress": [], "registered": []}"""
@@ -56,8 +65,8 @@ object TestReconcileAsDependency extends ZIOSpecDefault {
 
   /** Runs `effect` against a Chess.com where `clubId` has an empty roster and no matches. */
   private def withClient[A](clubId: ClubId)(
-    effect: ZIO[ProgressDisplay & ChessComClient & PostgresClient & ReportRoot, Throwable, A]
-  ): RIO[ProgressDisplay & PostgresClient & BodyStore & ReportRoot, A] = {
+    effect: ZIO[ProgressDisplay & ChessComClient & PostgresClient, Throwable, A]
+  ): RIO[ProgressDisplay & PostgresClient & BodyStore, A] = {
     val routes: Routes[Any, Response] = Routes(
       Method.GET / "pub" / "club" / string("slug") / "members" -> handler { (_: String, _: Request) =>
         Response.json(apiClubMembersJson(Nil))
@@ -70,7 +79,7 @@ object TestReconcileAsDependency extends ZIOSpecDefault {
       }
     )
     TestChessComClientSupport.fakeClient(routes).flatMap { client =>
-      effect.provideSomeLayer[ProgressDisplay & PostgresClient & ReportRoot](ZLayer.succeed(client))
+      effect.provideSomeLayer[ProgressDisplay & PostgresClient](ZLayer.succeed(client))
     }
   }
 }

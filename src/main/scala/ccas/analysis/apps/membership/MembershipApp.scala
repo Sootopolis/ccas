@@ -61,8 +61,8 @@ object MembershipApp {
   def reconcile(
     clubSlug: ClubSlug,
     expectedClubIdOption: Option[ClubId],
-    trustUsernames: Boolean = true,
-    jobRunIdOption: Option[JobRunId] = None
+    trustUsernames: Boolean,
+    jobRunIdOption: Option[JobRunId]
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, ReconciliationResult] =
     reconcileUnreported(
       clubSlug = clubSlug,

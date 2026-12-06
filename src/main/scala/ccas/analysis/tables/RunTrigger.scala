@@ -4,7 +4,7 @@ import ccas.utils.sql.EnumSql
 
 // What initiated an app run or job execution.
 enum RunTrigger {
-  case Cli        // direct CLI execution via ZIOAppDefault
+  case Cli        // a run from an app's own main; #506 removed the mains, but stored rows keep it
   case Api        // one-off request to the server REST API
   case Scheduled  // triggered by the JobScheduler on a recurring schedule
   case FollowUp   // auto-triggered after another job completes (e.g. MatchRef after Recruitment)

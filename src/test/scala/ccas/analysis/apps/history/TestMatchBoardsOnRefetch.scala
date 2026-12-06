@@ -136,9 +136,12 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
       .flatMap(ProcessingContext.make(_, clubId, clubSlug, Map.empty, Set.empty))
   }
 
-  private def abortedWarnings(matchId: ClubMatchId) =
+  private def warningsFor(matchId: ClubMatchId) =
     ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message()))
-      .map(_.filter(_.contains(s"Match $matchId: a game on board 1 reads aborted")))
+      .map(_.filter(_.contains(s"Match $matchId: ")))
+
+  private def abortedWarnings(matchId: ClubMatchId) =
+    warningsFor(matchId).map(_.filter(_.contains("a game on board 1 reads aborted")))
 
   private def withoutProgress(env: ZEnvironment[PostgresClient]) =
     env.add[ProgressDisplay](ProgressDisplay.make(enabled = false))
@@ -163,12 +166,12 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
         boards  <- ClubMatchBoard.selectMatch(matchId)
         row     <- ClubMatch.selectId(matchId)
         pending <- HistoryPendingMatch.selectClub(clubId)
-        failed  <- ctx.failedMatches.get
+        failed  <- warningsFor(matchId)
       } yield assertTrue(
         boards == List(boardRow(matchId)),
         row.exists(_.fetchedAt == initialFetchedAt),
         pending.find(_.matchId == matchId).map(_.status).contains(PendingMatchStatus.ApiError),
-        failed.map(_.error).exists(_.contains("played_as_white"))
+        failed.exists(_.contains("played_as_white"))
       )
     },
     test("an unknown game result on a refresh keeps the match's boards, marker and fetched_at") {

@@ -33,16 +33,16 @@ object RecruitmentApp {
     clubSlug: ClubSlug,
     expectedClubIdOption: Option[ClubId],
     alias: String,
-    target: Option[Int] = None,
-    cumulative: Boolean = false,
-    sourceClubs: List[ClubSlug] = Nil,
-    timeLimitMinutes: Option[Int] = None,
-    explore: Boolean = true,
-    trigger: RunTrigger = RunTrigger.Cli,
+    target: Option[Int],
+    cumulative: Boolean,
+    sourceClubs: List[ClubSlug],
+    timeLimitMinutes: Option[Int],
+    explore: Boolean,
+    trigger: RunTrigger,
     // When false (interactive `ccas recruit` on a TTY), the scout leaves found candidates Deferred instead of marking
     // them Invited — the CLI confirms them afterwards via the confirm endpoint.
-    autoConfirm: Boolean = true,
-    jobRunIdOption: Option[JobRunId] = None,
+    autoConfirm: Boolean,
+    jobRunIdOption: Option[JobRunId],
     // The criteria the operator read and confirmed at the terminal, which the alias must still point at.
     confirmedCriteriaIdOption: Option[Long]
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, RecruitmentRun] = ZIO.scoped {
@@ -50,6 +50,7 @@ object RecruitmentApp {
       _ <- MembershipApp.reconcile(
         clubSlug = clubSlug,
         expectedClubIdOption = expectedClubIdOption,
+        trustUsernames = true,
         jobRunIdOption = jobRunIdOption
       )
       client <- ZIO.service[ChessComClient]

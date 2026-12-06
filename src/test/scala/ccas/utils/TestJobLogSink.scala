@@ -216,7 +216,7 @@ object TestJobLogSink extends ZIOSpecDefault {
             }
         }
         _ <- ZIO.scoped {
-          ProgressDisplay.live(showProgress = false).build *>
+          ProgressDisplay.live.build *>
             JobLogSink.currentSink.locally(capture)(ZIO.logInfo("payload"))
         }
         lines <- captured.get

@@ -219,8 +219,7 @@ private[history] object HistorySeeding {
   }
 
   /** Queries each un-queried member's match list to find club match IDs. Skips already-queried members unless --full.
-    * When `shared` is present, also skips members already queried by a prior club in the same batch, writing
-    * `HistoryMemberQuery` for the current club so future runs have correct per-club history.
+    * Keeps `progress` current as it goes, so a run stopped midway can still say how far it got.
     */
   def seedFromMemberMatches(
     client: ChessComClient,
@@ -230,61 +229,46 @@ private[history] object HistorySeeding {
     queriedIds: Set[PlayerId],
     memberNames: Map[PlayerId, Username],
     excludeMatchIds: Set[ClubMatchId],
-    includeFinished: Boolean,
-    shared: Option[SharedContext],
-    unchangedPlayerCounter: Ref[Int]
+    unchangedPlayerCounter: Ref[Int],
+    progress: Ref[MemberSeedResult]
   ): RIO[ProgressDisplay & PostgresClient, MemberSeedResult] =
     for {
-      sharedQueried <- shared.fold(ZIO.succeed(Set.empty[PlayerId]))(_.queriedPlayers.get)
       // A member holding no name has nothing to be queried under — its display cache may name whoever took it. It
       // rejoins the queue once another path (board appearance, roster refresh) records the name it answers to now.
-      candidates = memberIds.toList
+      toQuery = memberIds.toList
         .filterNot(queriedIds.contains)
         .flatMap(playerId => memberNames.get(playerId).map(username => (playerId, username)))
-      (toQuery, sharedSkipped) = candidates.partition { case (pid, _) => !sharedQueried.contains(pid) }
-
-      // For members skipped via shared dedup, still record HistoryMemberQuery for this club
-      _ <- ZIO.foreachDiscard(sharedSkipped) { case (playerId, _) =>
-        stampQueried(List(clubId), playerId)
-      }
-
-      counterRef       <- Ref.make(0)
-      seedRef          <- Ref.make(0)
-      failedMembersRef <- Ref.make(List.empty[FailedMember])
       total = toQuery.size
+      _ <- progress.set(MemberSeedResult(seeded = 0, queried = 0, failed = 0, skipped = memberIds.size - total))
       _ <- ZIO.scoped {
         for {
           bar <- ProgressDisplay.progressBar
           _ <- ZIO.foreachParDiscard(toQuery) { case (playerId, username) =>
-            seedMatchesForPlayerAllClubs(
+            seedMatchesForPlayer(
               client,
               clubId = clubId,
               clubSlug = clubSlug,
               playerId = playerId,
               username = username,
               excludeMatchIds = excludeMatchIds,
-              includeFinished = includeFinished,
-              shared = shared,
               unchangedCounter = unchangedPlayerCounter
             )
               .foldZIO(
                 error =>
                   NetworkUnavailableException.recoverUnless(error)(
-                    failedMembersRef.update(_ :+ FailedMember(username, error.safeMessage))
+                    progress.update(r => r.copy(failed = r.failed + 1))
                       *> ZIO.logWarning(s"  $username: failed — ${error.safeMessage}")
                   ),
                 count =>
-                  seedRef.update(_ + count) *> counterRef.updateAndGet(_ + 1).flatMap { n =>
-                    bar.print(n, total, s"  Querying member matches: $n/$total")
+                  progress.updateAndGet(r => r.copy(seeded = r.seeded + count, queried = r.queried + 1)).flatMap { r =>
+                    bar.print(r.queried, total, s"  Querying member matches: ${r.queried}/$total")
                   }
               )
           }.withParallelism(ApiConcurrency.fiberCap(client))
         } yield ()
       }
-      seeded        <- seedRef.get
-      queried       <- counterRef.get
-      failedMembers <- failedMembersRef.get
-    } yield MemberSeedResult(seeded, queried, failedMembers)
+      result <- progress.get
+    } yield result
 
   private[history] def isClubDailyMatch(m: ApiPlayerMatches.ApiPlayerMatch, clubSlug: ClubSlug): Boolean =
     ClubSlug.fromUrlOption(m.club).contains(clubSlug)
@@ -294,119 +278,18 @@ private[history] object HistorySeeding {
     ClubSlug.fromUrlOption(m.club).contains(clubSlug)
       && m.`@id`.path.segments.contains("live")
 
-  /** Wraps `seedMatchesForPlayer` with cross-club fan-out when `shared` is present. Fetches the player's match list
-    * once, seeds matches for the primary club (with settled filtering), then seeds for all other resolved clubs in the
-    * batch (without settled filtering). Records `HistoryMemberQuery` for all clubs and adds the player to the shared
-    * queried set. Returns the primary club's seeded count.
-    *
-    * On an unchanged response, skips the seed pipeline for every club but still stamps `HistoryMemberQuery` for all
-    * of them so the wave loop doesn't re-query the player on the next iteration.
-    */
-  private def seedMatchesForPlayerAllClubs(
-    client: ChessComClient,
-    clubId: ClubId,
-    clubSlug: ClubSlug,
-    playerId: PlayerId,
-    username: Username,
-    excludeMatchIds: Set[ClubMatchId],
-    includeFinished: Boolean,
-    shared: Option[SharedContext],
-    unchangedCounter: Ref[Int]
-  ): RIO[PostgresClient, Int] =
-    shared match {
-      case None => seedMatchesForPlayer(client, clubId, clubSlug, playerId, username, excludeMatchIds, unchangedCounter)
-      case Some(sc) =>
-        def go(uname: Username): RIO[PostgresClient, Int] =
-          for {
-            result     <- client.getResult[ApiPlayerMatches](ApiPlayerMatches.getUrl(uname))
-            otherClubs <- sc.resolvedClubs.get.map(_.removed(clubSlug).toList)
-            primaryCount <- result.foldPresentZIO(
-              ifUnchanged =
-                _ => unchangedCounter.update(_ + 1) *> stampQueriedAllClubs(clubId, otherClubs, playerId).as(0),
-              ifChanged = changed =>
-                seedAndStampAllClubs(
-                  primaryClubId = clubId,
-                  primarySlug = clubSlug,
-                  primaryExcludeMatchIds = excludeMatchIds,
-                  includeFinished = includeFinished,
-                  sc = sc,
-                  otherClubs = otherClubs,
-                  playerId = playerId,
-                  playerMatches = changed.value
-                )
-            )
-            _ <- sc.queriedPlayers.update(_ + playerId)
-          } yield primaryCount
-        go(username).withPlayerRenameRecovery(client, username, Some(playerId))(go)
-    }
-
-  /** Returns the match ids a club should exclude when seeding from a shared player listing. In active-only mode this is
-    * the club's full known-match set (best-effort memoised in `SharedContext`; a benign race between concurrent player
-    * fibers may recompute the same idempotent set) so already-stored matches — crucially recently-Finished ones —
-    * aren't re-queued for the other clubs in the fan-out. In include-finished mode it is empty, preserving the legacy
-    * fan-out behaviour exactly.
-    */
-  private def fanoutExcludeIds(
-    clubId: ClubId,
-    includeFinished: Boolean,
-    sc: SharedContext
-  ): RIO[PostgresClient, Set[ClubMatchId]] =
-    if (includeFinished) { ZIO.succeed(Set.empty) }
-    else {
-      sc.knownMatchIdsByClub.get.map(_.get(clubId)).flatMap {
-        case Some(ids) => ZIO.succeed(ids)
-        case None =>
-          ClubMatch.selectMatchIdsForClub(clubId)
-            .tap(ids => sc.knownMatchIdsByClub.update(_.updated(clubId, ids)))
-      }
-    }
-
-  private def stampQueriedAllClubs(
-    primaryClubId: ClubId,
-    otherClubs: List[(ClubSlug, ClubId)],
-    playerId: PlayerId
-  ): RIO[PostgresClient, Unit] =
-    stampQueried(primaryClubId :: otherClubs.map(_._2), playerId)
-
-  /** Records that `playerId`'s matches were queried for each of `clubIds`, all as of one instant. */
-  private def stampQueried(clubIds: List[ClubId], playerId: PlayerId): RIO[PostgresClient, Unit] =
-    Clock.instant.flatMap { now =>
-      ZIO.foreachDiscard(clubIds)(clubId => HistoryMemberQuery.upsert(HistoryMemberQuery(clubId, playerId, now)))
-    }
-
-  private def seedAndStampAllClubs(
-    primaryClubId: ClubId,
-    primarySlug: ClubSlug,
-    primaryExcludeMatchIds: Set[ClubMatchId],
-    includeFinished: Boolean,
-    sc: SharedContext,
-    otherClubs: List[(ClubSlug, ClubId)],
-    playerId: PlayerId,
-    playerMatches: ApiPlayerMatches
-  ): RIO[PostgresClient, Int] = {
-    val allMatches = playerMatches.finished ++ playerMatches.inProgress ++ playerMatches.registered
-    for {
-      primary <- seedMatchesFromList(primaryClubId, primarySlug, allMatches, primaryExcludeMatchIds)
-      _       <- stampQueried(List(primaryClubId), playerId)
-      _ <- ZIO.foreachDiscard(otherClubs) { case (otherSlug, otherClubId) =>
-        fanoutExcludeIds(otherClubId, includeFinished, sc).flatMap { otherExclude =>
-          seedMatchesFromList(otherClubId, otherSlug, allMatches, otherExclude)
-        } *> stampQueried(List(otherClubId), playerId)
-      }
-    } yield primary
-  }
-
   /** Filters a player's match list for a specific club and inserts matching entries as pending. `excludeMatchIds` is the
     * set of match ids to skip: in active-only mode the club's full known-match set (so already-stored matches — chiefly
     * recently-Finished ones — aren't re-fetched, while genuinely-new matches of any status still seed), and in
     * include-finished mode the settled (>90-day Finished) set only.
     */
-  private def seedMatchesFromList(
+  private def seedMatchesFromPlayerMatches(
     clubId: ClubId,
     clubSlug: ClubSlug,
-    allMatches: Chunk[ApiPlayerMatches.ApiPlayerMatch],
-    excludeMatchIds: Set[ClubMatchId]
+    excludeMatchIds: Set[ClubMatchId],
+    playerMatches: ApiPlayerMatches
   ): RIO[PostgresClient, Int] = {
+    val allMatches = playerMatches.finished ++ playerMatches.inProgress ++ playerMatches.registered
     val dailyPending = allMatches.collect {
       case m if isClubDailyMatch(m, clubSlug) =>
         HistoryPendingMatch(clubId = clubId, matchId = ClubMatchId.fromUrl(m.`@id`), isLive = false)
@@ -428,7 +311,8 @@ private[history] object HistorySeeding {
     excludeMatchIds: Set[ClubMatchId],
     unchangedCounter: Ref[Int]
   ): RIO[PostgresClient, Int] = {
-    val stamp = stampQueried(List(clubId), playerId)
+    // Records that `playerId`'s matches were queried for `clubId`.
+    val stamp = Clock.instant.flatMap(now => HistoryMemberQuery.upsert(HistoryMemberQuery(clubId, playerId, now))).unit
     def fetch(uname: Username): RIO[PostgresClient, Int] =
       client.getResult[ApiPlayerMatches](ApiPlayerMatches.getUrl(uname)).flatMap {
         _.foldPresentZIO(
@@ -440,36 +324,22 @@ private[history] object HistorySeeding {
     fetch(username).withPlayerRenameRecovery(client, username, Some(playerId))(fetch)
   }
 
-  private def seedMatchesFromPlayerMatches(
-    clubId: ClubId,
-    clubSlug: ClubSlug,
-    excludeMatchIds: Set[ClubMatchId],
-    playerMatches: ApiPlayerMatches
-  ): RIO[PostgresClient, Int] = {
-    val allMatches = playerMatches.finished ++ playerMatches.inProgress ++ playerMatches.registered
-    seedMatchesFromList(clubId, clubSlug, allMatches, excludeMatchIds)
-  }
-
   private def insertPendingMatches(items: Iterable[HistoryPendingMatch]): RIO[PostgresClient, Unit] =
     ZIO.foreachDiscard(items.grouped(1000).toList)(HistoryPendingMatch.insertBatch)
 
   /** Re-queues stale matches as pending for reprocessing. In include-finished mode this is the full stale set
     * (unfinished or recently completed, via [[ClubMatch.selectStaleForClub]]); in active-only mode it is the
     * actively-changing set only (Registration + InProgress, via [[ClubMatch.selectActiveForClub]]) so already-stored
-    * recently-Finished matches aren't re-fetched. When `shared` is present, filters out matches already processed by a
-    * prior club in this batch.
+    * recently-Finished matches aren't re-fetched.
     */
   def seedStaleMatches(
     clubId: ClubId,
-    includeFinished: Boolean,
-    shared: Option[SharedContext]
+    includeFinished: Boolean
   ): RIO[PostgresClient, Int] =
     for {
       ids <-
         if (includeFinished) { ClubMatch.selectStaleForClub(clubId) }
         else { ClubMatch.selectActiveForClub(clubId) }
-      alreadyProcessed <- shared.fold(ZIO.succeed(Set.empty[ClubMatchId]))(_.processedMatches.get)
-      filtered = ids.filterNot(alreadyProcessed.contains)
-      _ <- insertPendingMatches(filtered.map(id => HistoryPendingMatch(clubId = clubId, matchId = id, isLive = false)))
-    } yield filtered.size
+      _ <- insertPendingMatches(ids.map(id => HistoryPendingMatch(clubId = clubId, matchId = id, isLive = false)))
+    } yield ids.size
 }
