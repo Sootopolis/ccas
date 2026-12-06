@@ -2,7 +2,7 @@ package ccas.utils.client
 
 import java.net.UnknownHostException
 
-import zio.{durationInt, Duration, Fiber, Ref, RIO, Scope, Semaphore, Task, Trace, URLayer, ZIO, ZLayer}
+import zio.{durationInt, Duration, Exit, Fiber, Ref, RIO, Scope, Semaphore, Task, Trace, URLayer, ZIO, ZLayer}
 import zio.http.*
 import zio.json.*
 
@@ -136,12 +136,27 @@ object TestChessComClientSupport {
     * Built on `makeClient` (not `fakeClient`) because only a failing `handler` produces a transport-level error.
     */
   def networkDownClient: ZIO[Scope & PostgresClient & BodyStore, Nothing, ChessComClient] =
+    clientWithOutage(Routes.empty, _ => true)
+
+  /** [[networkDownClient]] for the requests `isDown` picks; `routes` serves the rest, so a test can put the outage at
+    * one fetch deep in a run.
+    */
+  def clientWithOutage(
+    routes: Routes[Any, Response],
+    isDown: Request => Boolean
+  ): ZIO[Scope & PostgresClient & BodyStore, Nothing, ChessComClient] =
     makeClient(
-      handler = _ => ZIO.fail(new UnknownHostException("api.chess.com: Temporary failure in name resolution")),
+      handler = request =>
+        if (isDown(request)) { ZIO.fail(UnknownHostException("api.chess.com: Temporary failure in name resolution")) }
+        else { ZIO.scoped(routes.runZIO(request)) },
       retryBase = 10.millis,
       maxConnectionRetries = 2,
       permits = 5
     ).map(_._1)
+
+  /** Whether a run ended on the outage the client raises once its connection retries run out. */
+  def isNetworkUnavailable(exit: Exit[Throwable, Any]): Boolean =
+    exit.causeOption.exists(_.failures.exists(_.isInstanceOf[NetworkUnavailableException]))
 
   /** A client whose every request 404s with the given body — [[reportedNotFoundBody]] or [[internalErrorBody]],
     * typically. Shared by the absence-handling tests in `TestChessComClientThrottling` / `TestChessComClientCaching`.
