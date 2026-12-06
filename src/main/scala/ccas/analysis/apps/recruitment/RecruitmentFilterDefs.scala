@@ -16,6 +16,7 @@ import ccas.api.club.ApiClub
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubSlug, PlayerId, Username}
 import ccas.api.player.*
+import ccas.utils.client.NetworkUnavailableException
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
@@ -197,7 +198,7 @@ private[recruitment] object RecruitmentFilterDefs {
     * non-over-administered club.
     *
     * Slugs whose `ApiClub.get` fails (e.g. a Chess.com internal-error 404) are recorded in `runCtx.failedAdminSlugs`
-    * and skipped for the rest of the run.
+    * and skipped for the rest of the run; a network outage fails the candidate's evaluation instead, and so the run.
     */
   object CheckAdminOfDiscoveredClub extends RecruitmentFilter {
     def apply(env: FilterEnv): RIO[PostgresClient, FilterResult] =
@@ -291,8 +292,10 @@ private[recruitment] object RecruitmentFilterDefs {
               .map(_.contains(candidatePlayerId))
           }
       } yield rejected).catchAll { error =>
-        run.failedAdminSlugs.update(_ + slug) *>
-          ZIO.logInfo(s"[Recruitment] Admin late-check failed for $slug: ${error.safeMessage}").as(false)
+        NetworkUnavailableException.recoverUnless(error) {
+          run.failedAdminSlugs.update(_ + slug) *>
+            ZIO.logInfo(s"[Recruitment] Admin late-check failed for $slug: ${error.safeMessage}").as(false)
+        }
       }
     }
 

@@ -11,7 +11,7 @@ import ccas.analysis.tables.{Club, ClubAdmin, ClubMatch, ClubMatchRef, ClubName,
 import ccas.api.club.{ApiClub, ApiClubMatches}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
 import ccas.utils.{ApiConcurrency, ProgressDisplay}
-import ccas.utils.client.{ChessComClient, ReportedNotFound}
+import ccas.utils.client.{ChessComClient, NetworkUnavailableException, ReportedNotFound}
 import ccas.utils.errors.{safeMessage, NotFoundException}
 import ccas.utils.sql.PostgresClient
 
@@ -33,8 +33,9 @@ object ClubDataApp {
 
   /** Refreshes club profile data (admins, member count, slug, latest_match_at, fetched_at) for all known clubs. When
     * `minAgeHours` is set, clubs refreshed within the last N hours are skipped; clubs with a null `fetched_at` (never
-    * refreshed by ClubDataApp) are always eligible. Fails if it tried any club and refreshed none, as in an outage; a run
-    * that tried none, since `minAgeHours` left them all out, did what was asked.
+    * refreshed by ClubDataApp) are always eligible. A network outage stops the run at once, rather than failing each
+    * club in turn. Fails if it tried any club and refreshed none; a run that tried none, since `minAgeHours` left them
+    * all out, did what was asked.
     */
   def refresh(minAgeHours: Option[Int]): RIO[ProgressDisplay & ChessComClient & PostgresClient, RefreshResult] =
     Club.selectAll.flatMap(refreshEligible(_, minAgeHours))
@@ -99,7 +100,9 @@ object ClubDataApp {
         _ <- ZIO.foreachPar(clubs) { club =>
           for {
             r <- refreshClub(client, club).catchAll { error =>
-              ZIO.logInfo(s"[ClubData] Failed to refresh ${club.slug}: ${error.safeMessage}").as(ClubFailed)
+              NetworkUnavailableException.recoverUnless(error) {
+                ZIO.logInfo(s"[ClubData] Failed to refresh ${club.slug}: ${error.safeMessage}").as(ClubFailed)
+              }
             }
             updated <- resultRef.updateAndGet { acc =>
               acc.copy(
@@ -112,10 +115,10 @@ object ClubDataApp {
             }
             _ <- bar.print(updated.clubsProcessed, total, s"Refreshing clubs: ${updated.clubsProcessed}/$total")
           } yield ()
-        }.withParallelism(ApiConcurrency.fiberCap(client)).onInterrupt {
+        }.withParallelism(ApiConcurrency.fiberCap(client)).onError { cause =>
           (for {
             partial <- resultRef.get
-            _       <- logSummary("Interrupted", partial, total)
+            _       <- logSummary(if (cause.isInterruptedOnly) "Interrupted" else "Stopped", partial, total)
           } yield ()).orDie
         }
         result <- resultRef.get
@@ -240,7 +243,8 @@ object ClubDataApp {
     *   3. Otherwise fall back to the Chess.com `ApiClubMatches` endpoint and store whichever value (cached / DB / API)
     *      is most recent. The API call is what catches active clubs that don't play our home clubs.
     *
-    * On API failure we keep whatever the cached/DB value was (possibly None) — the next refresh will try again.
+    * On API failure short of an outage we keep whatever the cached/DB value was (possibly None) — the next refresh
+    * will try again. An outage fails the club, and so the run.
     */
   private def refreshLatestMatchAt(
     client: ChessComClient,
@@ -258,9 +262,9 @@ object ClubDataApp {
             // A club that holds no name has nothing to fetch the listing under, so the API tier is skipped for it and
             // the profile fetch that follows is what looks for the name it answers to now.
             matchesOption <- ZIO.foreach(currentNameOption)(fetchMatches(client, club.clubId, _)).map(_.flatten)
-            // `matchesOption` is None on an unchanged listing as well as on fetch failure (see `fetchClubMatches`): the
-            // DB-vs-cached reconciliation below still runs, but the API-derived timestamp and the opportunistic ref
-            // population are skipped by design when nothing changed.
+            // `matchesOption` is None on an unchanged listing as well as on a failure short of an outage (see
+            // `fetchClubMatches`): the DB-vs-cached reconciliation below still runs, but the API-derived timestamp
+            // and the opportunistic ref population are skipped by design when nothing changed.
             apiLatest = matchesOption.flatMap(latestTimestamp(_, now))
             combined  = List(club.latestMatchAt, dbLatest, apiLatest).flatten.maxOption
             _ <- ZIO.whenDiscard(combined != club.latestMatchAt)(Club.updateLatestMatchAt(club.clubId, combined))
@@ -281,7 +285,8 @@ object ClubDataApp {
     fetchClubMatches(client, slug)
       .withClubSlugRenameRecovery(client, slug, Some(clubId))(fresh => fetchClubMatches(client, fresh))
       .catchAll {
-        case _: ReportedNotFound => ZIO.none // the profile step that follows reports a club that has gone
+        case e: NetworkUnavailableException => ZIO.fail(e)
+        case _: ReportedNotFound            => ZIO.none // the profile step that follows reports a club that has gone
         case error => ZIO.logInfo(s"[ClubData] Match fetch failed for $slug: ${error.safeMessage}").as(None)
       }
 
@@ -312,7 +317,8 @@ object ClubDataApp {
         .map(Instant.ofEpochSecond).maxOption
 
   /** Opportunistically populates a `ClubMatchRef` for a club that doesn't have one yet, using already-fetched
-    * `ApiClubMatches` data. Failures are silently caught — RefApp will pick up any missed clubs on its next run.
+    * `ApiClubMatches` data. Failures short of an outage are silently caught — RefApp will pick up any missed clubs on
+    * its next run.
     */
   private def tryPopulateClubMatchRef(
     client: ChessComClient,
@@ -332,7 +338,9 @@ object ClubDataApp {
           }
       }
     }.catchAll { error =>
-      ZIO.logDebug(s"[ClubData] Opportunistic ref failed for $slug: ${error.safeMessage}")
+      NetworkUnavailableException.recoverUnless(error) {
+        ZIO.logDebug(s"[ClubData] Opportunistic ref failed for $slug: ${error.safeMessage}")
+      }
     }
 
 }

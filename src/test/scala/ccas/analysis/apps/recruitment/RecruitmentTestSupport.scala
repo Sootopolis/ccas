@@ -379,6 +379,13 @@ object RecruitmentTestSupport {
   ): RIO[PostgresClient & BodyStore, ChessComClient] =
     TestChessComClientSupport.fakeClient(buildRoutes(responses, failures, notFound))
 
+  /** [[fakeChessComClient]], with the requests `isDown` picks failing as in a network outage. */
+  def fakeChessComClientWithOutage(
+    responses: Map[String, String],
+    isDown: Request => Boolean
+  ): RIO[Scope & PostgresClient & BodyStore, ChessComClient] =
+    TestChessComClientSupport.clientWithOutage(buildRoutes(responses), isDown)
+
   /** [[fakeChessComClient]], running `onProfile` with the username before it answers each player profile request. */
   def fakeChessComClientOnProfile(
     responses: Map[String, String],

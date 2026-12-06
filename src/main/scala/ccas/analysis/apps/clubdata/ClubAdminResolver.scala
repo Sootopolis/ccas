@@ -6,7 +6,7 @@ import ccas.analysis.apps.{PlayerUpdater, UsernameRenameResolver}
 import ccas.analysis.tables.{ClubAdmin, PlayerName}
 import ccas.api.misc.subtypes.{ClubId, PlayerId, Username}
 import ccas.api.player.ApiPlayer
-import ccas.utils.client.{ChessComClient, HttpStatusException}
+import ccas.utils.client.{ChessComClient, HttpStatusException, NetworkUnavailableException}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
@@ -17,8 +17,8 @@ object ClubAdminResolver {
     * archiving prior state to `player_snapshot` when an existing row by `player_id` has drifted, and inserting
     * new rows otherwise — via [[PlayerUpdater.reconcile]]), then atomically replaces the `club_admin` rows for the
     * club via [[ClubAdmin.replaceForClub]] when the resolved set differs from `existingAdminIds`. Per-username
-    * resolution failures are logged and dropped from the result. Returns the resolved set of admin player IDs that
-    * were persisted.
+    * resolution failures are logged and dropped from the result; a network outage fails the call and replaces nothing.
+    * Returns the resolved set of admin player IDs that were persisted.
     */
   def resolveAndPersistAdmins(
     client: ChessComClient,
@@ -36,7 +36,10 @@ object ClubAdminResolver {
 
         resolvedUnknowns <- ZIO.foreach(unknownUsernames.toList) { username =>
           resolveAndReconcileAdmin(client, username).catchAll { error =>
-            ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username': ${error.safeMessage}").as(None)
+            // An outage would otherwise drop the admin, and the replace below would write the club without them.
+            NetworkUnavailableException.recoverUnless(error) {
+              ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username': ${error.safeMessage}").as(None)
+            }
           }
         }.map(_.flatten.toMap)
 
@@ -46,8 +49,8 @@ object ClubAdminResolver {
     }
 
   /** Resolves an admin username (or its post-rename current handle) and reconciles in a single transaction. Returns
-    * `Some(username -> playerId)` on success, `None` when the username 404s and no rename can be inferred. Network
-    * / DB errors propagate to the caller's per-admin catchAll for logging.
+    * `Some(username -> playerId)` on success, `None` when the username 404s and no rename can be inferred. Other
+    * errors propagate to the caller's per-admin catchAll, which re-raises an outage and logs the rest.
     */
   private def resolveAndReconcileAdmin(
     client: ChessComClient,

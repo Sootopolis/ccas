@@ -7,12 +7,18 @@ import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.ClubQuery
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiDailyMatchJson, apiPlayerJson}
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
+  apiClubJson,
+  apiClubMatchesJson,
+  apiDailyMatchJson,
+  apiPlayerJson
+}
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
+import ccas.utils.client.TestChessComClientSupport.{clientWithOutage, isNetworkUnavailable, networkDownClient}
 import ccas.utils.errors.NotFoundException
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDbCleanup}
 
@@ -20,6 +26,7 @@ object TestClubDataApp extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestClubDataApp")(
     suiteRefreshClub,
+    suiteNetworkOutage,
     suiteRefreshNamed,
     suiteResolveAndPersistAdmins
   ).provideShared(
@@ -435,6 +442,78 @@ object TestClubDataApp extends ZIOSpecDefault {
       } yield assertTrue(logged.exists(_.startsWith("[ClubData] Done: 2/2 clubs, 1 failed, 1 not found,")))
     }
     // Built afresh for each test, so a test reading the log sees only its own lines.
+  ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
+
+  // ==========================================================================
+  // Suite: network outage
+  // ==========================================================================
+
+  private val outageMatchId   = 9_999_002L
+  private val oldAdminId      = PlayerId(9310)
+  private val oldAdmin        = Username.wrap("old-admin")
+  private val newAdmin        = Username.wrap("new-admin")
+  private val profilePath     = s"/pub/club/${oldSlug.value}"
+  private val matchesPath     = s"$profilePath/matches"
+  private val matchPath       = s"/pub/match/$outageMatchId"
+  private val newAdminPath    = s"/pub/player/${newAdmin.value}"
+  private val everyOutagePath = List(matchesPath, matchPath, profilePath, newAdminPath)
+
+  /** A club whose sweep reaches each of [[everyOutagePath]]. */
+  private val outageRoutes: Routes[Any, Response] = {
+    val matchJson = apiDailyMatchJson(
+      matchId = outageMatchId,
+      team1Club = oldSlug.value,
+      team2Club = "opponent-club",
+      team1Players = List(("alice", 1)),
+      team2Players = List(("bob", 1))
+    )
+    Routes(
+      Method.GET / "pub" / "club" / string("slug") / "matches" -> handler { (_: String, _: Request) =>
+        Response.json(apiClubMatchesJson(finishedIds = List(outageMatchId)))
+      },
+      Method.GET / "pub" / "club" / string("slug") -> handler { (slug: String, _: Request) =>
+        Response.json(apiClubJson(ClubId.unwrap(stuckClubId), slug, admins = List(newAdmin.value)))
+      },
+      Method.GET / "pub" / "match" / long("matchId") -> handler((_: Long, _: Request) => Response.json(matchJson)),
+      Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
+        Response.json(apiPlayerJson(9320, username))
+      }
+    )
+  }
+
+  private def suiteNetworkOutage = suite("network outage")(
+    test("an outage stops the ClubData run without counting any club as failed") {
+      for {
+        _      <- clearTables *> TestDbCleanup.clearApiCache
+        _      <- seedClub(stuckClubId, oldSlug)
+        _      <- seedClub(otherClubId, otherSlug)
+        exit   <- ZIO.scoped(networkDownClient.flatMap(runRefresh(_))).exit
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+        stuck  <- isRefreshed(stuckClubId)
+        other  <- isRefreshed(otherClubId)
+      } yield assertTrue(
+        isNetworkUnavailable(exit),
+        logged.exists(_.startsWith("[ClubData] Stopped: 0/2 clubs, 0 failed, 0 not found,")),
+        !logged.exists(_.startsWith("[ClubData] Failed to refresh")),
+        !stuck,
+        !other
+      )
+    },
+    test(
+      "an outage at any of a club's fetches stops the run, leaving the club unrefreshed and its admins as they were"
+    ) {
+      ZIO.foreach(everyOutagePath) { path =>
+        for {
+          _         <- clearTables *> TestDbCleanup.clearApiCache
+          _         <- seedClub(stuckClubId, oldSlug)
+          _         <- seedPlayer(oldAdminId, oldAdmin)
+          _         <- ClubAdmin.replaceForClub(stuckClubId, Set(oldAdminId))
+          exit      <- ZIO.scoped(clientWithOutage(outageRoutes, _.url.path.encode == path).flatMap(runRefresh(_))).exit
+          refreshed <- isRefreshed(stuckClubId)
+          admins    <- ClubAdmin.selectPlayerIdsByClub(stuckClubId)
+        } yield assertTrue(isNetworkUnavailable(exit), !refreshed, admins == Set(oldAdminId)).label(path)
+      }.map(_.reduce(_ && _))
+    }
   ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
 
   // ==========================================================================
