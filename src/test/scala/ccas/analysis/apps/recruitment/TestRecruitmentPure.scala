@@ -6,7 +6,7 @@ import java.time.temporal.ChronoUnit
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
 import ccas.analysis.apps.TestTimes
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.makeCriteria
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{makeCriteria, reportedRun}
 import ccas.analysis.tables.{
   CandidateOutcome,
   PlayerRecruitmentCache,
@@ -20,7 +20,7 @@ import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo, PlayerId}
 object TestRecruitmentPure extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestRecruitmentPure")(
-    suiteParseRecruitArgs,
+    suiteReportLines,
     suiteRejectionLines,
     suiteCriteriaHelpers,
     suiteCriteriaBlock,
@@ -143,61 +143,31 @@ object TestRecruitmentPure extends ZIOSpecDefault {
   )
 
   // ==========================================================================
-  // Suite: CLI argument parsing (pure)
+  // Suite: a past run's report (pure)
   // ==========================================================================
 
-  private def suiteParseRecruitArgs = suite("parseRecruitArgs")(
-    test("alias and target from positional + flag") {
-      val r = RecruitmentApp.parseRecruitArgs(List("default", "--target", "3"))
+  private def suiteReportLines = suite("reportLines")(
+    test("a run that never finished is reported as not finished") {
+      val lines =
+        RecruitmentApp.reportLines(
+          reportedRun(None),
+          Nil,
+          invitedCount = 0,
+          heldCount = 0,
+          evaluatedCount = 3,
+          rejections = Nil
+        )
       assertTrue(
-        r.alias == "default",
-        r.target.contains(3),
-        r.sourceClubs.isEmpty,
-        !r.cumulative,
-        !r.focus
+        lines.contains("Completed: not finished"),
+        !lines.exists(_.startsWith("Duration")),
+        lines.head == "Recruitment run 152"
       )
     },
-    test("source clubs before flags") {
-      val r = RecruitmentApp.parseRecruitArgs(List("myalias", "club-a", "club-b", "--target", "10"))
-      assertTrue(
-        r.alias == "myalias",
-        r.sourceClubs.map(ClubSlug.unwrap) == List("club-a", "club-b"),
-        r.target.contains(10)
-      )
-    },
-    test("no flags defaults") {
-      val r = RecruitmentApp.parseRecruitArgs(List("myalias"))
-      assertTrue(
-        r.alias == "myalias",
-        r.target.isEmpty,
-        r.sourceClubs.isEmpty,
-        !r.cumulative,
-        !r.focus
-      )
-    },
-    test("empty args gives default alias") {
-      val r = RecruitmentApp.parseRecruitArgs(Nil)
-      assertTrue(r.alias == "default", r.target.isEmpty)
-    },
-    test("boolean flags without target") {
-      val r = RecruitmentApp.parseRecruitArgs(List("default", "--cumulative", "--focus"))
-      assertTrue(r.cumulative, r.focus, r.target.isEmpty)
-    },
-    test("target between boolean flags") {
-      val r = RecruitmentApp.parseRecruitArgs(List("default", "--cumulative", "--target", "5", "--focus"))
-      assertTrue(r.cumulative, r.focus, r.target.contains(5))
-    },
-    test("target without value is None") {
-      val r = RecruitmentApp.parseRecruitArgs(List("default", "--target"))
-      assertTrue(r.target.isEmpty)
-    },
-    test("target with non-int value is None") {
-      val r = RecruitmentApp.parseRecruitArgs(List("default", "--target", "abc"))
-      assertTrue(r.target.isEmpty)
-    },
-    test("flags only, no positional") {
-      val r = RecruitmentApp.parseRecruitArgs(List("--target", "20", "--cumulative"))
-      assertTrue(r.alias == "default", r.target.contains(20), r.cumulative)
+    test("a finished run gives its completion and how long it took") {
+      val finished = reportedRun(Some(TestTimes.t0.plus(12, ChronoUnit.MINUTES)))
+      val lines =
+        RecruitmentApp.reportLines(finished, Nil, invitedCount = 0, heldCount = 0, evaluatedCount = 3, rejections = Nil)
+      assertTrue(lines.contains("Duration:  12m 0s"), !lines.contains("Completed: not finished"))
     }
   )
 

@@ -3,168 +3,26 @@ package ccas.analysis.apps.recruitment
 import java.sql.SQLException
 import java.time.{Duration as JDuration, Instant}
 
-import zio.{
-  durationLong,
-  Clock,
-  Console,
-  ExitCode,
-  Ref,
-  RIO,
-  Scope,
-  Task,
-  UIO,
-  ZEnvironment,
-  ZIO,
-  ZIOAppArgs,
-  ZIOAppDefault
-}
+import zio.{durationLong, Clock, Ref, RIO, UIO, ZEnvironment, ZIO}
 
-import ccas.analysis.apps.{
-  withClubSlugRenameRecovery,
-  ClubQuery,
-  ClubResolution,
-  ClubSlugRenameResolver,
-  NamedClub,
-  OutputFile,
-  ReportRoot
-}
+import ccas.analysis.apps.{withClubSlugRenameRecovery, ClubSlugRenameResolver, NamedClub}
 import ccas.analysis.apps.membership.MembershipApp
 import ccas.analysis.apps.ref.RefHelpers
 import ccas.analysis.tables.*
-import ccas.analysis.tables.subtypes.{JobRunId, RecruitmentRunId}
+import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.club.{ApiClubMatches, ApiClubMembers}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
-import ccas.api.player.ApiPlayer
-import ccas.utils.{display, ProgressDisplay, YesNo}
-import ccas.utils.client.{BodyStore, ChessComClient, HttpClientLayer, NetworkUnavailableException}
-import ccas.utils.config.Settings
-import ccas.utils.errors.{BadRequestException, ConflictException, NotFoundException}
+import ccas.utils.{display, ProgressDisplay}
+import ccas.utils.client.ChessComClient
+import ccas.utils.errors.ConflictException
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
 
-object RecruitmentApp extends ZIOAppDefault {
+object RecruitmentApp {
 
   private val DefaultTarget             = 30
   private val DefaultExploreConcurrency = 1
   private val DefaultEvalChunkSize      = 32 // candidates per checkpoint (source-switch interval)
-
-  private val help =
-    """Usage: RecruitmentApp <club-slug> [alias] [source-clubs...] [--target N] [--cumulative] [--focus]
-      |       RecruitmentApp report <club-slug> [run-id]
-      |
-      |  --target N      Number of candidates to find (default: 30)
-      |  --cumulative    Count today's earlier finds toward the target
-      |  --focus         Only recruit from the given source clubs (no exploration)""".stripMargin
-
-  /** Parsed CLI arguments for the recruit command. */
-  private[recruitment] case class RecruitArgs(
-    alias: String,
-    sourceClubs: List[ClubSlug],
-    target: Option[Int],
-    cumulative: Boolean,
-    focus: Boolean
-  )
-
-  /** Parses the arguments after the club-slug token.
-    *
-    * Positional args (alias, source clubs) must appear before any flags. Flags start at the first `--`-prefixed token;
-    * `--target` consumes the next token as its value.
-    */
-  private[recruitment] def parseRecruitArgs(rest: List[String]): RecruitArgs = {
-    val flagStart                = rest.indexWhere(_.startsWith("--"))
-    val (positional, flagTokens) = if (flagStart < 0) (rest, Nil) else rest.splitAt(flagStart)
-    val target = flagTokens.indexOf("--target") match {
-      case i if i >= 0 && i + 1 < flagTokens.size => flagTokens(i + 1).toIntOption
-      case _                                      => None
-    }
-    RecruitArgs(
-      alias = positional.headOption.getOrElse(RecruitmentAlias.Default),
-      sourceClubs = positional.drop(1).map(ClubSlug.wrap),
-      target = target,
-      cumulative = flagTokens.contains("--cumulative"),
-      focus = flagTokens.contains("--focus")
-    )
-  }
-
-  override def run: RIO[ZIOAppArgs & Scope, Unit] =
-    for {
-      args <- ZIOAppArgs.getArgs
-      _ <- ProgressDisplay.installed(showProgress = true) {
-        (args.toList match {
-          case "report" :: clubStr :: rest =>
-            for {
-              club   <- ClubResolution.resolveRunnable(ClubQuery.BySlug(ClubSlug.wrap(clubStr)))
-              report <- showReport(club, rest.headOption)
-              now    <- Clock.instant
-              completedAt = report.run.completedAt.getOrElse(now)
-              // One formatter for both the console echo and the out file, so they can't drift. Echo line-by-line so each
-              // report line is its own clean log entry rather than one entry with an embedded multi-line block.
-              output = formatRecruitmentOutput(
-                criteriaLines = report.criteriaLines,
-                usernames = report.usernames,
-                evaluatedCount = report.evaluatedCount,
-                rejections = report.rejections,
-                startedAt = report.run.startedAt,
-                completedAt = completedAt
-              )
-              _ <- ZIO.logInfo(s"=== Recruitment Report for ${club.slug} (run ${report.run.runId}) ===")
-              _ <- ZIO.foreachDiscard(output.linesIterator.toList)(line => ZIO.logInfo(line))
-              _ <- OutputFile.writeAndLog("recruitment", club.slug, output)
-            } yield ()
-          case clubStr :: rest =>
-            val parsed   = parseRecruitArgs(rest)
-            val clubSlug = ClubSlug.wrap(clubStr)
-            for {
-              run <- recruit(
-                clubSlug = clubSlug,
-                expectedClubIdOption = None,
-                alias = parsed.alias,
-                target = parsed.target,
-                cumulative = parsed.cumulative,
-                sourceClubs = parsed.sourceClubs,
-                explore = parsed.sourceClubs.isEmpty || !parsed.focus,
-                showHints = true,
-                confirmedCriteriaIdOption = None
-              )
-              candidates <-
-                if (parsed.cumulative) RecruitmentCandidate.selectInvitedToday(run.clubId, parsed.alias, run.startedAt)
-                else RecruitmentCandidate.selectInvitedByRun(run.runId)
-              resolvedMap <- PlayerName.selectCurrentNames(candidates.map(_.playerId))
-              // Drop any player_id that doesn't resolve to a handle — these lists are paste-ready invite targets, and a
-              // `[pid=N]` placeholder isn't invitable. Matches the server's `usernamesFor` so the file's invite list
-              // and the --report/clipboard output are identical.
-              usernames = candidates.flatMap(c => resolvedMap.get(c.playerId))
-              evaluatedCount <- RecruitmentCandidate.selectCountByRun(run.runId)
-              rejections     <- RecruitmentCandidate.selectRejectionCountsByRun(run.runId)
-              inForce        <- CriteriaRecap.ofId(run.criteriaId)
-              now            <- Clock.instant
-              output = formatRecruitmentOutput(
-                criteriaLines = inForce,
-                usernames = usernames,
-                evaluatedCount = evaluatedCount,
-                rejections = rejections,
-                startedAt = run.startedAt,
-                completedAt = run.completedAt.getOrElse(now)
-              )
-              _ <- OutputFile.writeAndLog("recruitment", clubSlug, output)
-            } yield ()
-          case _ => ZIO.fail(BadRequestException(help))
-        })
-          // A systemic outage aborts instead of mass-marking candidates `Error`; the in-flight `recruitment_run` row
-          // stays incomplete (ignored downstream) and the next run retries.
-          .catchSome(
-            NetworkUnavailableException.abortRun("RecruitmentApp")(exit(ExitCode.failure))
-          )
-          .provideSome[ProgressDisplay](
-            ChessComClient.live("recruitment"),
-            HttpClientLayer.live,
-            BodyStore.live,
-            PostgresClient.live(onInit = Tables.ensureTablesOnInit),
-            Settings.live,
-            ReportRoot.live
-          )
-      }
-    } yield ()
 
   // --- Phase 1: Initialize ---
 
@@ -180,10 +38,9 @@ object RecruitmentApp extends ZIOAppDefault {
     sourceClubs: List[ClubSlug] = Nil,
     timeLimitMinutes: Option[Int] = None,
     explore: Boolean = true,
-    showHints: Boolean = false,
     trigger: RunTrigger = RunTrigger.Cli,
     // When false (interactive `ccas recruit` on a TTY), the scout leaves found candidates Deferred instead of marking
-    // them Invited — the CLI confirms them afterwards via the confirm endpoint. Defaults true for the standalone app.
+    // them Invited — the CLI confirms them afterwards via the confirm endpoint.
     autoConfirm: Boolean = true,
     jobRunIdOption: Option[JobRunId] = None,
     // The criteria the operator read and confirmed at the terminal, which the alias must still point at.
@@ -285,7 +142,6 @@ object RecruitmentApp extends ZIOAppDefault {
         exploreConcurrency = effectiveConcurrency,
         evalChunkSize = DefaultEvalChunkSize,
         explore = explore,
-        showHints = showHints,
         progressBar = progressBar
       )
 
@@ -349,10 +205,6 @@ object RecruitmentApp extends ZIOAppDefault {
     jobRunIdOption: Option[JobRunId]
   ): RIO[ChessComClient & PostgresClient, RecruitmentRun] =
     for {
-      _ <- ZIO.whenDiscard(ctx.showHints) {
-        ZIO.logInfo("[Hint] Press Ctrl+C to stop gracefully (candidates found so far will be listed)")
-      }
-
       // --- Load deferred candidates from prior runs as a priority source ---
       deferredCandidates  <- RecruitmentCandidate.selectDeferredByClub(ctx.runCtx.clubId)
       deferredResolvedMap <- PlayerName.selectCurrentNames(deferredCandidates.map(_.playerId))
@@ -433,23 +285,14 @@ object RecruitmentApp extends ZIOAppDefault {
       _     <- RecruitmentExplore.reclassifyExcessInvited(ctx)
       found <- ctx.foundRef.get.map(_.reverse)
 
-      // --- End-of-API-work boundary ---
-      // Exploration is done: no further requests will be made. Stamp the completion instant and (for the CLI prompt
-      // path) freeze the client-stats session window NOW, before the interactive confirmation pause. Otherwise the
-      // time the operator spends at the Y/n prompt would inflate RecruitmentRun.duration and stretch the
-      // client_stats window, deflating throughput. The prompt fires only when trigger==Cli && !interrupted &&
-      // found.nonEmpty, so endSession is gated on the same condition.
       completedAt <- Clock.instant
-      _ <- ZIO.whenDiscard(trigger == RunTrigger.Cli && !interrupted && found.nonEmpty)(ctx.runCtx.client.endSession)
 
       // --- Confirmation step: Deferred → Invited ---
-      confirmed <-
-        if (interrupted || found.isEmpty) ZIO.succeed(List.empty[FoundCandidate])
-        else if (trigger == RunTrigger.Cli) promptConfirmation(found)
-        // Deferred-confirm (interactive `ccas recruit`): leave found candidates Deferred so the CLI can confirm them
-        // via the confirm endpoint. Not confirming here means nobody is burned if the operator declines.
-        else if (!autoConfirm) ZIO.succeed(List.empty[FoundCandidate])
-        else ZIO.succeed(found) // auto-confirm: Api/Scheduled default, and non-interactive `ccas recruit`
+      // Deferred-confirm (interactive `ccas recruit`) leaves found candidates Deferred, for the CLI to confirm through
+      // the confirm endpoint, so nobody is burned if the operator declines.
+      confirmed =
+        if (interrupted || !autoConfirm) { Nil }
+        else { found }
 
       evalCount <- ctx.evalCountRef.get
       clubId = ctx.runCtx.clubId
@@ -476,7 +319,7 @@ object RecruitmentApp extends ZIOAppDefault {
           _ <- RecruitmentRun.update(finalRun)
         } yield CommittedRun(finalRun, heldCount, rejections)
       }
-      duration = JDuration.between(startedAt, committed.run.completedAt.get)
+      duration = JDuration.between(startedAt, completedAt)
       _ <- ZIO.logInfo(s"=== $label: ${ctx.clubSlug} ===")
       _ <- ZIO.logInfo(s"Duration: ${duration.display}")
       summary = summaryLines(
@@ -487,10 +330,7 @@ object RecruitmentApp extends ZIOAppDefault {
         interrupted = interrupted
       )
       _ <- ZIO.foreachDiscard(summary)(ZIO.logInfo(_))
-      // CLI prompt already displayed candidates; skip redundant listing
-      _ <- ZIO.whenDiscard(trigger != RunTrigger.Cli) {
-        ZIO.foreachDiscard(confirmed)(c => ZIO.logInfo(s"  ${c.username}"))
-      }
+      _ <- ZIO.foreachDiscard(confirmed)(c => ZIO.logInfo(s"  ${c.username}"))
       // After the invited list, so its indented names can't read as rejections.
       _ <- logRejections(committed.rejections)
       // Cumulative summary: the total across all runs started on this run's day, so one crossing midnight still counts
@@ -533,33 +373,33 @@ object RecruitmentApp extends ZIOAppDefault {
     */
   private case class CommittedRun(run: RecruitmentRun, heldCount: Int, rejections: List[RejectionCount])
 
-  private def promptConfirmation(found: List[FoundCandidate]): Task[List[FoundCandidate]] =
-    for {
-      _    <- ZIO.logInfo(s"\nFound ${found.size} candidates:")
-      _    <- ZIO.foreachDiscard(found)(c => ZIO.logInfo(s"  ${c.username}"))
-      _    <- Console.printLine("")
-      mark <- YesNo.ask(s"Mark all ${found.size} candidates as Invited?", default = true)
-    } yield
-      if (mark) { found }
-      else { Nil }
-
   // --- Report mode ---
 
-  private[recruitment] def formatRecruitmentOutput(
+  /** A run's report, as `ccas recruit --report` prints it above the names it invited. A run that never finished, one
+    * still going or one cut off by a crash, says so rather than give a completion time.
+    */
+  private[recruitment] def reportLines(
+    run: RecruitmentRun,
     criteriaLines: List[String],
-    usernames: List[Username],
+    invitedCount: Int,
+    heldCount: Int,
     evaluatedCount: Int,
-    rejections: List[RejectionCount],
-    startedAt: Instant,
-    completedAt: Instant
-  ): String = {
-    val duration       = JDuration.between(startedAt, completedAt)
-    val criteriaPart   = criteriaLines.map(line => s"$line\n").mkString
-    val timing         = s"Started:   $startedAt\nCompleted: $completedAt\nDuration:  ${duration.display}\n\n"
-    val stats          = s"Evaluated: $evaluatedCount | Invited: ${usernames.size}"
-    val rejectionBlock = rejectionLines(rejections).map(line => s"$line\n").mkString
-    val rejectionPart  = if (rejectionBlock.isEmpty) "" else s"\n$rejectionBlock"
-    s"$criteriaPart\n$timing$stats\n$rejectionPart\n${ApiPlayer.profileReviewBlock(usernames)}\n"
+    rejections: List[RejectionCount]
+  ): List[String] = {
+    val completion = run.completedAt match {
+      case Some(completedAt) =>
+        List(s"Completed: $completedAt", s"Duration:  ${JDuration.between(run.startedAt, completedAt).display}")
+      case None => List("Completed: not finished")
+    }
+    // A run's finds left uninvited and those found past its target are stored alike, so one count names both.
+    val held = if (heldCount > 0) { s" | Held for a later run: $heldCount" }
+    else { "" }
+    val rejectionPart = rejectionLines(rejections) match {
+      case Nil   => Nil
+      case block => "" :: block
+    }
+    List(s"Recruitment run ${run.runId}") ++ criteriaLines ++ List("", s"Started:   ${run.startedAt}") ++ completion ++
+      List("", s"Evaluated: $evaluatedCount | Invited: $invitedCount$held") ++ rejectionPart
   }
 
   private[recruitment] def logCriteria(lines: List[String]): UIO[Unit] =
@@ -590,36 +430,18 @@ object RecruitmentApp extends ZIOAppDefault {
       }
     }
 
-  final case class RecruitmentReportResult(
-    criteriaLines: List[String],
-    usernames: List[Username],
-    evaluatedCount: Int,
-    rejections: List[RejectionCount],
-    run: RecruitmentRun
-  )
-
-  def showReport(club: NamedClub, runIdOption: Option[String]): RIO[PostgresClient, RecruitmentReportResult] =
+  /** A past run's report, read back from what the run stored. */
+  def report(run: RecruitmentRun): RIO[PostgresClient, RecruitmentReport] =
     for {
-      run <- runIdOption match {
-        case Some(id) =>
-          ZIO.attempt(id.toLong)
-            .mapBoth(_ => BadRequestException(s"Invalid run ID: '$id' (expected a number)"), RecruitmentRunId.wrap)
-            .flatMap(RecruitmentRun.selectId)
-            .someOrFail(NotFoundException(s"Run $id not found"))
-        case None =>
-          RecruitmentRun.selectLatest(club.clubId)
-            .someOrFail(NotFoundException(s"No runs found for club '${club.slug}'"))
-      }
       invited        <- RecruitmentCandidate.selectInvitedByRun(run.runId)
       evaluatedCount <- RecruitmentCandidate.selectCountByRun(run.runId)
       rejections     <- RecruitmentCandidate.selectRejectionCountsByRun(run.runId)
-      resolvedMap    <- PlayerName.selectCurrentNames(invited.map(_.playerId))
-      inForce        <- CriteriaRecap.ofId(run.criteriaId)
-      // Drop unresolved player_ids: paste-ready invite list, identical to the server's `usernamesFor`, so the file's
-      // invite list matches `--report`/clipboard. Rendering is the caller's job (via `formatRecruitmentOutput`) — no
-      // formatting here.
-      usernames = invited.flatMap(c => resolvedMap.get(c.playerId))
-    } yield RecruitmentReportResult(inForce, usernames, evaluatedCount, rejections, run)
+      // With no finds to set aside, every row the run left `Deferred`.
+      heldCount <- RecruitmentCandidate.selectHeldCountByRun(run.runId, Nil)
+      usernames <- PlayerName.selectCurrentNamesOf(invited.map(_.playerId))
+      inForce   <- CriteriaRecap.ofId(run.criteriaId)
+      lines = reportLines(run, inForce, invited.size, heldCount, evaluatedCount, rejections)
+    } yield RecruitmentReport(lines, usernames.map(Username.unwrap))
 
   // --- Match ref writing ---
 

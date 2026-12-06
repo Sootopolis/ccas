@@ -9,27 +9,28 @@ import ccas.analysis.apps.TestTimes
 import ccas.analysis.tables.{RecruitmentAlias, RecruitmentCriteria, RejectionCount}
 import ccas.analysis.tables.CandidateOutcome.{Rejected, RejectedFromCache}
 import ccas.analysis.tables.RejectionReason.*
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.jobs.JobLogFile
 import ccas.utils.ZioSnapshots
 
-/** A recruit run's report file and the criteria and rejection blocks of its job log, as the operator reads them,
-  * against checked-in files under `src/test/resources/snapshot/recruitment/`. `sbt snapshot4sPromote` rewrites them
-  * after a deliberate change, and their diff is the change as the operator will see it (#478).
+/** A recruit run's report as `ccas recruit --report` prints it, and the criteria and rejection blocks of its job log,
+  * as the operator reads them, against checked-in files under `src/test/resources/snapshot/recruitment/`.
+  * `sbt snapshot4sPromote` rewrites them after a deliberate change, and their diff is the change as the operator will
+  * see it (#478).
   */
 object TestRecruitmentReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
 
   override def spec: Spec[Any, Throwable] = suite("TestRecruitmentReportSnapshots")(
-    test("the recruit report file, with rejections live, cached and unrecorded, reads as checked in") {
-      assertFileSnapshot(report(rejections), "recruitment/report.txt")
+    test("the recruit report, with candidates held and rejections live, cached and unrecorded, reads as checked in") {
+      assertFileSnapshot(report(rejections, held = 3), "recruitment/report.txt")
     },
     test("the recruit job log's rejection block reads as checked in") {
       JobLogFile
         .of(RecruitmentApp.logRejections(rejections))
         .map(assertFileSnapshot(_, "recruitment/rejections-log.txt"))
     },
-    test("the recruit report file of a run that rejected no one reads as checked in") {
-      assertFileSnapshot(report(Nil), "recruitment/report-no-rejections.txt")
+    test("the recruit report of a run that rejected no one reads as checked in") {
+      assertFileSnapshot(report(Nil, held = 0), "recruitment/report-no-rejections.txt")
     },
     test("the recruit job log's criteria block reads as checked in") {
       JobLogFile
@@ -45,16 +46,21 @@ object TestRecruitmentReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
     Map(ClubId(1) -> ClubSlug("team-alpha"))
   )
 
-  /** Two invited, and every other candidate rejected, so the figures add up as a real run's would. */
-  private def report(rejections: List[RejectionCount]): String =
-    RecruitmentApp.formatRecruitmentOutput(
-      criteriaLines = criteriaLines,
-      usernames = List(Username("alice"), Username("bob")),
-      evaluatedCount = 2 + rejections.map(_.count).sum,
-      rejections = rejections,
-      startedAt = TestTimes.t0,
-      completedAt = TestTimes.t0.plus(Duration.ofMinutes(12))
+  /** Two invited, `held` left for a later run, and every other candidate rejected, so the figures add up as a real
+    * run's would.
+    */
+  private def report(rejections: List[RejectionCount], held: Int): String = {
+    val run = RecruitmentTestSupport.reportedRun(Some(TestTimes.t0.plus(Duration.ofMinutes(12))))
+    val lines = RecruitmentApp.reportLines(
+      run,
+      criteriaLines,
+      invitedCount = 2,
+      heldCount = held,
+      evaluatedCount = 2 + held + rejections.map(_.count).sum,
+      rejections = rejections
     )
+    RecruitmentReport(lines, List("alice", "bob")).text + "\n"
+  }
 
   /** maxClubs both live and from cache, so the two add up; a tie at 4 between two checks; both checks of one field;
     * a row from before #430.

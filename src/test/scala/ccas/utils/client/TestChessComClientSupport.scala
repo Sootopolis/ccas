@@ -124,8 +124,7 @@ object TestChessComClientSupport {
         statsRef = stats,
         progressBar = bar,
         config = config,
-        recoveryFiberRef = recoveryFiberRef,
-        endSessionEffect = ZIO.unit
+        recoveryFiberRef = recoveryFiberRef
       )
       (client, stateRef, stats)
     }
@@ -258,8 +257,7 @@ object TestChessComClientSupport {
           minTierObservation = Duration.Zero,
           emaTauMs = 500L
         ),
-        recoveryFiberRef = recoveryFiberRef,
-        endSessionEffect = ZIO.unit
+        recoveryFiberRef = recoveryFiberRef
       )
     }
 }

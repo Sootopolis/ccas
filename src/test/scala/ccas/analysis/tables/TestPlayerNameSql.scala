@@ -189,6 +189,13 @@ object TestPlayerNameSql extends ZIOSpecDefault {
         open == (1, 1)
       )
     },
+    test("the names a list of players hold now keep its order, leaving out a player who holds none") {
+      for {
+        _     <- Player.insert(player(148, "ordered-first"))
+        _     <- Player.insert(player(149, "ordered-second"))
+        names <- PlayerName.selectCurrentNamesOf(List(PlayerId(149), PlayerId(999148), PlayerId(148)))
+      } yield assertTrue(names == List(Username("ordered-second"), Username("ordered-first")))
+    },
     test("selectPlayers returns every window of each asked-for player, in order, and no one else's") {
       for {
         _     <- Player.insert(player(145, "windows-first"))

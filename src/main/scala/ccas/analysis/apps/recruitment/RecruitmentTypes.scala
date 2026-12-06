@@ -4,6 +4,7 @@ import java.time.Instant
 
 import zio.{Ref, RIO}
 import zio.http.URL
+import zio.json.{DeriveJsonCodec, JsonCodec}
 
 import ccas.analysis.tables.{CandidateOutcome, PlayerRecruitmentCache, RecruitmentCriteria, RejectionReason}
 import ccas.analysis.tables.subtypes.RecruitmentRunId
@@ -14,6 +15,21 @@ import ccas.api.player.ApiPlayerArchive.ApiPlayerArchiveGame
 import ccas.utils.ProgressBar
 import ccas.utils.client.ChessComClient
 import ccas.utils.sql.PostgresClient
+
+/** A past run's report as `ccas recruit --report` gets it: the report's lines, and apart from them the names the run
+  * invited, so that `--stdout` and the clipboard carry only the names.
+  */
+final case class RecruitmentReport(lines: List[String], usernames: List[String]) {
+
+  /** The names, then each with its profile link: what the clipboard takes. */
+  def namesBlock: String = ApiPlayer.profileReviewBlock(usernames.map(Username.wrap))
+
+  /** The report as printed, ending with the names block when anyone was invited. */
+  def text: String = (lines ++ Option.when(usernames.nonEmpty)(s"\n$namesBlock")).mkString("\n")
+}
+object RecruitmentReport {
+  given JsonCodec[RecruitmentReport] = DeriveJsonCodec.gen
+}
 
 // --- Filter pipeline types ---
 
@@ -136,7 +152,6 @@ private[recruitment] case class ExploreContext(
   exploreConcurrency: Int,
   evalChunkSize: Int,
   explore: Boolean,
-  showHints: Boolean,
   progressBar: ProgressBar
 )
 

@@ -11,7 +11,7 @@ import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo}
 import ccas.utils.sql.PostgresClient
 
 /** Criteria as the operator reads them: named by club and name, dated by version, one setting per line, each with
-  * what it holds a candidate to. A run's report file and the criteria route print it, and so does a run's job log,
+  * what it holds a candidate to. `ccas recruit --report` and the criteria route print it, and so does a run's job log,
   * unless the operator has just confirmed it at the terminal, when the log names it in one line instead (#485).
   */
 object CriteriaRecap {

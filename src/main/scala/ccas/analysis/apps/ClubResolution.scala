@@ -9,7 +9,7 @@ import ccas.analysis.tables.{Club, ClubName}
 import ccas.api.club.ApiClub
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.utils.client.ChessComClient
-import ccas.utils.errors.{safeMessage, NotFoundException}
+import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
 /** How a caller named the club it wants. The two are exclusive by construction: an id resolves rename-proof and a name
@@ -220,14 +220,6 @@ object ClubResolution {
     */
   def resolveAndAdjudicate(client: ChessComClient, query: ClubQuery): RIO[PostgresClient, ClubResolution] =
     resolve(query).flatMap(adjudicate(client, _))
-
-  /** [[resolveAndAdjudicate]] for a caller with no way to report a resolution but to fail on it: a standalone app's
-    * command line.
-    */
-  def resolveRunnable(query: ClubQuery): RIO[ChessComClient & PostgresClient, NamedClub] =
-    ZIO
-      .serviceWithZIO[ChessComClient](resolveAndAdjudicate(_, query))
-      .flatMap(resolution => ZIO.fromEither(resolution.runnable).mapError(NotFoundException(_)))
 
   /** The requested name and who local history says held it, for the three answers worth adjudicating. */
   private def historical(resolution: ClubResolution): Option[(ClubSlug, List[ClubRef])] =
