@@ -159,16 +159,20 @@ object ClubDataApp {
 
       adminUsernames = apiClub.adminUsernames
       existingAdminIds <- ClubAdmin.selectPlayerIdsByClub(club.clubId)
-      allAdminIds <- ClubAdminResolver.resolveAndPersistAdmins(client, club.clubId, adminUsernames, existingAdminIds)
-      _           <- logAdminDiff(club, existingAdminIds, allAdminIds)
+      admins <- ClubAdminResolver.resolveAndPersistAdmins(client, club.clubId, adminUsernames, existingAdminIds)
+      _      <- logAdminDiff(club, existingAdminIds, admins.onRecord)
       // Must remain the last step: `minAgeHours` relies on fetched_at being stamped only on full success.
-      fetchedAt <- Clock.instant
-      _         <- Club.updateFetchedAt(club.clubId, fetchedAt)
+      _ <-
+        if (admins.complete) { Clock.instant.flatMap(Club.updateFetchedAt(club.clubId, _)) }
+        else {
+          val names = admins.unresolved.toList.map(_.value).sorted.mkString(", ")
+          ZIO.logInfo(s"[ClubData] Failed to refresh ${club.slug}: could not resolve admins $names")
+        }
     } yield ClubResult(
-      adminCount = allAdminIds.size,
-      failed = false,
+      adminCount = admins.onRecord.size,
+      failed = !admins.complete,
       notFound = false,
-      adminChanged = allAdminIds != existingAdminIds
+      adminChanged = admins.onRecord != existingAdminIds
     )
 
   /** Fetches the club's profile under the name it holds now. Both ways of losing a name land on the rename tiers,

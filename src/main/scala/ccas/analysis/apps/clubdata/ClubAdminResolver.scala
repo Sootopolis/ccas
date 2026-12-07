@@ -5,67 +5,79 @@ import zio.{RIO, ZIO}
 import ccas.analysis.apps.{PlayerUpdater, UsernameRenameResolver}
 import ccas.analysis.tables.{ClubAdmin, PlayerName}
 import ccas.api.misc.subtypes.{ClubId, PlayerId, Username}
-import ccas.api.player.ApiPlayer
-import ccas.utils.client.{ChessComClient, HttpStatusException, NetworkUnavailableException}
+import ccas.utils.client.{ChessComClient, NetworkUnavailableException, ReportedNotFound}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
 
 object ClubAdminResolver {
 
-  /** Resolves admin usernames to player IDs (fetching `ApiPlayer` for any usernames no player is known to hold now,
-    * archiving prior state to `player_snapshot` when an existing row by `player_id` has drifted, and inserting
-    * new rows otherwise — via [[PlayerUpdater.reconcile]]), then atomically replaces the `club_admin` rows for the
-    * club via [[ClubAdmin.replaceForClub]] when the resolved set differs from `existingAdminIds`. Per-username
-    * resolution failures are logged and dropped from the result; a network outage fails the call and replaces nothing.
-    * Returns the resolved set of admin player IDs that were persisted.
+  /** A club's admins as `club_admin` holds them afterwards, and the names on its list whose look-up failed for a reason
+    * other than absence.
+    */
+  final case class AdminResolution(onRecord: Set[PlayerId], unresolved: Set[Username]) {
+    def complete: Boolean = unresolved.isEmpty
+  }
+
+  private enum Lookup {
+    case Found(playerId: PlayerId)
+    case Gone
+    case Failed(username: Username)
+  }
+
+  /** Resolves a club's admin usernames to player ids and stores them. A name no player holds now is fetched, with rename
+    * recovery on a reported 404, and the player reconciled via [[PlayerUpdater.reconcile]]; a reported 404 with no
+    * rename found means the admin is gone. A fully resolved list replaces the club's admins when it differs from
+    * `existingAdminIds`. A look-up that fails any other way adds the admins that resolved and removes none: replacing
+    * would drop the unresolved admin, and storing nothing would lose those Recruitment's later candidates are checked
+    * against (#583). A network outage fails the call.
     */
   def resolveAndPersistAdmins(
     client: ChessComClient,
     clubId: ClubId,
     adminUsernames: Set[Username],
     existingAdminIds: Set[PlayerId]
-  ): RIO[PostgresClient, Set[PlayerId]] =
+  ): RIO[PostgresClient, AdminResolution] =
     if (adminUsernames.isEmpty) {
       ZIO.whenDiscard(existingAdminIds.nonEmpty)(ClubAdmin.deleteByClub(clubId))
-        .as(Set.empty[PlayerId])
+        .as(AdminResolution(Set.empty, Set.empty))
     } else {
       for {
         knownByUsername <- PlayerName.selectCurrentHolders(adminUsernames)
-        unknownUsernames = adminUsernames -- knownByUsername.keySet
-
-        resolvedUnknowns <- ZIO.foreach(unknownUsernames.toList) { username =>
-          resolveAndReconcileAdmin(client, username).catchAll { error =>
-            // An outage would otherwise drop the admin, and the replace below would write the club without them.
-            NetworkUnavailableException.recoverUnless(error) {
-              ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username': ${error.safeMessage}").as(None)
-            }
+        lookups         <- ZIO.foreach((adminUsernames -- knownByUsername.keySet).toList)(lookUpAdmin(client, _))
+        resolved   = knownByUsername.values.toSet ++ lookups.collect { case Lookup.Found(playerId) => playerId }
+        unresolved = lookups.collect { case Lookup.Failed(username) => username }.toSet
+        onRecord <-
+          if (unresolved.isEmpty) {
+            ZIO.whenDiscard(resolved != existingAdminIds)(ClubAdmin.replaceForClub(clubId, resolved)).as(resolved)
+          } else {
+            ClubAdmin.addForClub(clubId, resolved -- existingAdminIds).as(existingAdminIds ++ resolved)
           }
-        }.map(_.flatten.toMap)
-
-        allAdminIds = (knownByUsername ++ resolvedUnknowns).values.toSet
-        _ <- ZIO.whenDiscard(allAdminIds != existingAdminIds)(ClubAdmin.replaceForClub(clubId, allAdminIds))
-      } yield allAdminIds
+      } yield AdminResolution(onRecord, unresolved)
     }
 
-  /** Resolves an admin username (or its post-rename current handle) and reconciles in a single transaction. Returns
-    * `Some(username -> playerId)` on success, `None` when the username 404s and no rename can be inferred. Other
-    * errors propagate to the caller's per-admin catchAll, which re-raises an outage and logs the rest.
+  /** Looks up an admin whose name no player holds now, and reconciles the player found. Anything that goes wrong short
+    * of an outage, the reconcile included, leaves the name unresolved.
     */
-  private def resolveAndReconcileAdmin(
-    client: ChessComClient,
-    username: Username
-  ): RIO[PostgresClient, Option[(Username, PlayerId)]] =
-    client.getUncached[ApiPlayer](ApiPlayer.getUrl(username)).map(Some(_)).catchSome {
-      case e: HttpStatusException if e.statusCode == 404 =>
-        UsernameRenameResolver.resolveAndVerify(client, staleUsername = username, playerIdHint = None).map(
-          _.map(_._2)
-        )
-    }.flatMap {
-      case Some(apiPlayer) =>
-        withTransaction(PlayerUpdater.reconcile(apiPlayer))
-          .as(Some(apiPlayer.username -> apiPlayer.playerId))
-      case None =>
-        ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username' (404, no rename found)").as(None)
+  private def lookUpAdmin(client: ChessComClient, username: Username): RIO[PostgresClient, Lookup] =
+    findAndReconcile(client, username).catchAll { error =>
+      NetworkUnavailableException.recoverUnless(error) {
+        ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username': ${error.safeMessage}")
+          .as(Lookup.Failed(username))
+      }
     }
+
+  private def findAndReconcile(client: ChessComClient, username: Username): RIO[PostgresClient, Lookup] =
+    for {
+      // Only a reported 404 is absence: any other 404 is a failure, not an answer (ADR 0019).
+      apiPlayerOption <- UsernameRenameResolver.fetchOrRecover(client, username).asSome.catchSome {
+        case _: ReportedNotFound => ZIO.none
+      }
+      lookup <- apiPlayerOption match {
+        case Some(apiPlayer) =>
+          withTransaction(PlayerUpdater.reconcile(apiPlayer)).as(Lookup.Found(apiPlayer.playerId))
+        case None =>
+          ZIO.logInfo(s"[ClubAdminResolver] Admin '$username' is gone (404, no rename found)").as(Lookup.Gone)
+      }
+    } yield lookup
 }

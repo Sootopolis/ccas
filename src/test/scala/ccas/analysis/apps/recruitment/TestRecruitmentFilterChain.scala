@@ -83,7 +83,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testAdminOfSmallClubAccepted,
     testAdminOfNewlyDiscoveredSizableClubRejected,
     testAdminOfNewlyDiscoveredSmallClubAccepted,
-    testTwoCandidatesAdminsOfSameNewlyDiscoveredClub
+    testTwoCandidatesAdminsOfSameNewlyDiscoveredClub,
+    testAdminsRejectedWhenAnotherAdminFails
   )
 
   private def testRejectsClosedAccount = test("rejects closed account") {
@@ -867,6 +868,39 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     } yield assertTrue(
       cands.size == 2,
       cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
+    )
+  }
+
+  // Storing nothing for an incomplete admin list would let bob through, unchecked against alice's stored rows (#583).
+  private def testAdminsRejectedWhenAnotherAdminFails = test(
+    "admins of a newly discovered club are rejected when another admin's look-up fails"
+  ) {
+    val mysterySlug = "partly-resolved-club"
+    val responses = Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/bob"         -> apiPlayerJson(201, "bob"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List(mysterySlug)),
+      "player/bob/clubs"   -> apiPlayerClubsJson(List(mysterySlug)),
+      s"club/$mysterySlug" -> apiClubJson(
+        clubId = sizableClubId.value,
+        slug = mysterySlug,
+        admins = List("alice", "bob", "carol"),
+        membersCount = 500
+      )
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClient(responses, serverErrors = Set("player/carol"))
+      _          <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
+      cands      <- RecruitmentCandidate.selectByRun(runId)
+      admins     <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+    } yield assertTrue(
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub)),
+      admins == Set(pid0, pid1)
     )
   }
 

@@ -332,13 +332,15 @@ object RecruitmentTestSupport {
     responses: Map[String, String],
     failures: Set[String] = Set.empty,
     notFound: Set[String] = Set.empty,
+    serverErrors: Set[String] = Set.empty,
     playerProfileOverride: Option[Route[Any, Response]] = None
   ): Routes[Any, Response] = {
     // Centralised failures gate. Every `/pub/player/$user/*` sub-route 404s when `user ∈ failures`, which keeps the
-    // resolver's onNotFound recovery path live across the whole player namespace. `notFound` 404s single paths, keyed
-    // like `responses`, e.g. a sub-route that fails while the profile still answers.
+    // resolver's onNotFound recovery path live across the whole player namespace. `notFound` 404s single paths, and
+    // `serverErrors` 500s them, keyed like `responses`, e.g. a sub-route that fails while the profile still answers.
     def playerRoute(username: String, key: String)(default: => Response): Response =
       if (failures.contains(username) || notFound.contains(key)) { notFoundResponse }
+      else if (serverErrors.contains(key)) { Response.status(Status.InternalServerError) }
       else { responses.get(key).fold(default)(Response.json(_)) }
 
     val defaultPlayerRoute =
@@ -381,9 +383,10 @@ object RecruitmentTestSupport {
   def fakeChessComClient(
     responses: Map[String, String],
     failures: Set[String] = Set.empty,
-    notFound: Set[String] = Set.empty
+    notFound: Set[String] = Set.empty,
+    serverErrors: Set[String] = Set.empty
   ): RIO[PostgresClient & BodyStore, ChessComClient] =
-    TestChessComClientSupport.fakeClient(buildRoutes(responses, failures, notFound))
+    TestChessComClientSupport.fakeClient(buildRoutes(responses, failures, notFound, serverErrors))
 
   /** [[fakeChessComClient]], with the requests `isDown` picks failing as in a network outage. */
   def fakeChessComClientWithOutage(
