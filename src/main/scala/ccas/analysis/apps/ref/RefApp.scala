@@ -7,7 +7,7 @@ import zio.{Clock, Ref, RIO, UIO, ZIO}
 
 import RefUtils.*
 
-import ccas.analysis.tables.{ClubRefSkip, PlayerRefSkip, PlayerTournamentRef, SkipCount}
+import ccas.analysis.tables.{ClubRefSkip, PlayerRefSkip, PlayerTournamentRef, RefSkipReason, SkipCount}
 import ccas.utils.{display, ApiConcurrency, ProgressDisplay}
 import ccas.utils.client.ChessComClient
 import ccas.utils.sql.PostgresClient
@@ -36,12 +36,20 @@ object RefApp {
       _           <- ZIO.logInfo(s"Duration: ${JDuration.between(startedAt, completedAt).display}")
     } yield ()
 
+  /** `12 new (NoData 9, NotFound 3)`: this run's skips, by reason. */
+  private def newSkips(skips: Map[RefSkipReason, Int]): String =
+    s"${skips.values.sum} new" + (if (skips.isEmpty) { "" }
+                                  else { s" (${byReason(skips.toList)})" })
+
   // The tables hold every skip on record, this run's and earlier ones', expired ones included.
   private def logSkipTotals(subjects: String, counts: List[SkipCount]): UIO[Unit] =
     ZIO.whenDiscard(counts.nonEmpty) {
-      val byReason = counts.sortBy(_.reason.toString).map(c => s"${c.reason} ${c.count}").mkString(", ")
-      ZIO.logInfo(s"All $subjects on record as skipped: ${counts.map(_.count).sum} ($byReason)")
+      val total = counts.map(_.count).sum
+      ZIO.logInfo(s"All $subjects on record as skipped: $total (${byReason(counts.map(c => c.reason -> c.count))})")
     }
+
+  private def byReason[N](counts: List[(RefSkipReason, N)]): String =
+    counts.sortBy(_._1.toString).map((reason, n) => s"$reason $n").mkString(", ")
 
   private def resolveClubs(ctx: RefContext): RIO[ProgressDisplay & ChessComClient & PostgresClient, Unit] = {
     val parallelism = ApiConcurrency.fiberCap(ctx.client)
@@ -51,14 +59,16 @@ object RefApp {
       _     <- ZIO.logInfo(s"Clubs without match ref: ${clubs.size}")
       _ <- ZIO.scoped {
         ProgressDisplay.foreachParProgress(clubs, parallelism)((n, total) => s"  Resolving clubs: $n/$total") { club =>
-          RefResolution.resolveClub(ctx, club)
+          RefResolution.resolveClub(ctx, club, now)
         }
       }.onInterrupt {
         for {
           db  <- ctx.clubsResolvedDb.get
           api <- ctx.clubsResolvedApi.get
           sk  <- ctx.clubsSkippedNew.get
-          _   <- ZIO.logInfo(s"Interrupted resolveClubs: $db (DB) + $api (API) resolved, $sk skipped / ${clubs.size}")
+          _ <- ZIO.logInfo(
+            s"Interrupted resolveClubs: $db (DB) + $api (API) resolved, skipped: ${newSkips(sk)} / ${clubs.size}"
+          )
         } yield ()
       }
       db         <- ctx.clubsResolvedDb.get
@@ -66,7 +76,7 @@ object RefApp {
       skippedNew <- ctx.clubsSkippedNew.get
       unchanged  <- ctx.clubMatchesUnchanged.get
       _ <- ZIO.logInfo(
-        s"Clubs resolved: $db (DB) + $api (API) = ${db + api} / ${clubs.size}, skipped: $skippedNew new"
+        s"Clubs resolved: $db (DB) + $api (API) = ${db + api} / ${clubs.size}, skipped: ${newSkips(skippedNew)}"
       )
       _ <- ZIO.whenDiscard(unchanged > 0) {
         ZIO.logInfo(s"Club-matches listings unchanged (skipped candidate iteration): $unchanged")
@@ -83,14 +93,16 @@ object RefApp {
       _ <- ZIO.scoped {
         ProgressDisplay.foreachParProgress(players, parallelism)((n, total) => s"  Resolving players: $n/$total") {
           player =>
-            RefResolution.resolvePlayer(ctx, player)
+            RefResolution.resolvePlayer(ctx, player, now)
         }
       }.onInterrupt {
         for {
           db  <- ctx.playersResolvedDb.get
           api <- ctx.playersResolvedApi.get
           sk  <- ctx.playersSkippedNew.get
-          _ <- ZIO.logInfo(s"Interrupted resolvePlayers: $db (DB) + $api (API) resolved, $sk skipped / ${players.size}")
+          _ <- ZIO.logInfo(
+            s"Interrupted resolvePlayers: $db (DB) + $api (API) resolved, skipped: ${newSkips(sk)} / ${players.size}"
+          )
         } yield ()
       }
       db                   <- ctx.playersResolvedDb.get
@@ -99,7 +111,7 @@ object RefApp {
       matchesUnchanged     <- ctx.playerMatchesUnchanged.get
       tournamentsUnchanged <- ctx.playerTournamentsUnchanged.get
       _ <- ZIO.logInfo(
-        s"Players resolved: $db (DB) + $api (API) = ${db + api} / ${players.size}, skipped: $skippedNew new"
+        s"Players resolved: $db (DB) + $api (API) = ${db + api} / ${players.size}, skipped: ${newSkips(skippedNew)}"
       )
       _ <- ZIO.whenDiscard(matchesUnchanged > 0 || tournamentsUnchanged > 0) {
         ZIO.logInfo(
@@ -111,13 +123,16 @@ object RefApp {
 
   // --- Queries ---
 
-  // selectUnresolvedPlayers and selectUnresolvedClubs share identical retry-window OR-chains
-  // (5 reasons × Cutoffs fields) inside their LEFT JOIN-on clauses. They cannot be DRYed via
-  // a shared Frag because Magnum's sql interpolator only splices DbCodec values, not Frags.
-  // Keep both queries' OR-chains in lockstep when adding/removing reasons or windows.
+  // selectUnresolvedPlayers and selectUnresolvedClubs share their OR-chains, one clause per `RefSkipReason`, inside
+  // their LEFT JOIN-on clauses; only the clubs' NotFound clause adds ClubData's refresh, on purpose. They cannot be
+  // DRYed via a shared Frag, as Magnum's sql interpolator splices only DbCodec values. Keep the chains in lockstep.
 
   // Both read the name held now, not the display cache: resolution fetches under it and matches the board
   // by it, and a cached name may belong to whoever took it (ADR 0016). Holding none, a subject waits.
+
+  // A name that 404'd is not asked about again until a newer name is recorded, or, for a club, ClubData refreshes it:
+  // re-asking it found nobody (#577), and it may since answer for someone else (docs/chess-com-api.md, "Usernames
+  // change, and a freed one can be taken"). ClubData asks about a missing club on every sweep, as it stamps no refresh.
 
   private[ref] def selectUnresolvedPlayers(
     forceSkipped: Boolean,
@@ -141,10 +156,10 @@ object RefApp {
               LEFT JOIN player_tournament_ref ptr ON n.player_id = ptr.player_id
               LEFT JOIN player_ref_skip prs ON n.player_id = prs.player_id
                 AND ((prs.reason = 'NoData'           AND prs.last_attempted > ${c.noData})
-                  OR (prs.reason = 'NotFound'         AND prs.last_attempted > ${c.notFound})
                   OR (prs.reason = 'IdMismatch'       AND prs.last_attempted > ${c.idMismatch})
                   OR (prs.reason = 'ResolutionFailed' AND prs.last_attempted > ${c.resolutionFailed})
-                  OR (prs.reason = 'ApiError'         AND prs.last_attempted > ${c.apiError}))
+                  OR (prs.reason = 'ApiError'         AND prs.last_attempted > ${c.apiError})
+                  OR (prs.reason = 'NotFound'         AND prs.last_attempted >= n.since))
               WHERE n.until IS NULL AND pmr.player_id IS NULL AND ptr.player_id IS NULL
                 AND prs.player_id IS NULL""".query[UnresolvedPlayer].run().toList
       }
@@ -167,12 +182,14 @@ object RefApp {
         sql"""SELECT n.club_id, n.slug
               FROM club_name n
               LEFT JOIN club_match_ref cmr ON n.club_id = cmr.club_id
+              JOIN club c ON c.club_id = n.club_id
               LEFT JOIN club_ref_skip crs ON n.club_id = crs.club_id
                 AND ((crs.reason = 'NoData'           AND crs.last_attempted > ${c.noData})
-                  OR (crs.reason = 'NotFound'         AND crs.last_attempted > ${c.notFound})
                   OR (crs.reason = 'IdMismatch'       AND crs.last_attempted > ${c.idMismatch})
                   OR (crs.reason = 'ResolutionFailed' AND crs.last_attempted > ${c.resolutionFailed})
-                  OR (crs.reason = 'ApiError'         AND crs.last_attempted > ${c.apiError}))
+                  OR (crs.reason = 'ApiError'         AND crs.last_attempted > ${c.apiError})
+                  OR (crs.reason = 'NotFound'         AND crs.last_attempted >= n.since
+                      AND (c.fetched_at IS NULL OR crs.last_attempted >= c.fetched_at)))
               WHERE n.until IS NULL AND cmr.club_id IS NULL AND crs.club_id IS NULL""".query[UnresolvedClub].run()
           .toList
       }

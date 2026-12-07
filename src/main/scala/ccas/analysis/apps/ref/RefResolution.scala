@@ -1,6 +1,8 @@
 package ccas.analysis.apps.ref
 
-import zio.{Clock, Promise, RIO, Task, ZIO}
+import java.time.Instant
+
+import zio.{Promise, RIO, Task, ZIO}
 import zio.http.URL
 
 import RefUtils.*
@@ -24,9 +26,13 @@ private[ref] object RefResolution {
 
   // --- Player resolution ---
 
+  /** `poolReadAt` is when the pool, and so `player.username`, was read. A skip is dated from it, so a name another job
+    * records after that, while the run works through the pool, is new to the skip.
+    */
   def resolvePlayer(
     ctx: RefContext,
-    player: UnresolvedPlayer
+    player: UnresolvedPlayer,
+    poolReadAt: Instant
   ): RIO[ProgressDisplay & PostgresClient, Boolean] =
     (for {
       dbRef <- ClubMatchBoard.inferPlayerMatchRef(player.playerId)
@@ -42,17 +48,18 @@ private[ref] object RefResolution {
         case None =>
           resolvePlayerViaMatch(ctx, player, countResolved = true).flatMap {
             case ResolveResult.Resolved   => ZIO.succeed(true)
-            case ResolveResult.SkipPlayer => skipPlayer(ctx, player, RefSkipReason.IdMismatch).as(false)
+            case ResolveResult.SkipPlayer => skipPlayer(ctx, player, RefSkipReason.IdMismatch, poolReadAt).as(false)
             case matchOutcome => // NotFound or NoData
               resolvePlayerViaTournament(ctx, player).flatMap {
-                case ResolveResult.Resolved   => ZIO.succeed(true)
-                case ResolveResult.SkipPlayer => skipPlayer(ctx, player, RefSkipReason.IdMismatch).as(false)
+                case ResolveResult.Resolved => ZIO.succeed(true)
+                case ResolveResult.SkipPlayer =>
+                  skipPlayer(ctx, player, RefSkipReason.IdMismatch, poolReadAt).as(false)
                 case tournamentOutcome =>
                   val reason = (matchOutcome, tournamentOutcome) match {
                     case (ResolveResult.NoData, ResolveResult.NoData) => RefSkipReason.NoData
                     case _                                            => RefSkipReason.ResolutionFailed
                   }
-                  skipPlayer(ctx, player, reason).as(false)
+                  skipPlayer(ctx, player, reason, poolReadAt).as(false)
               }
           }
       }
@@ -71,11 +78,11 @@ private[ref] object RefResolution {
           result <- recovered match {
             case Some((fresh, _)) =>
               ZIO.logInfo(s"  ${player.username}: rename recovered → $fresh; retrying resolution") *>
-                resolvePlayer(ctx, player.copy(username = fresh))
+                resolvePlayer(ctx, player.copy(username = fresh), poolReadAt)
             case None =>
               for {
-                _ <- ZIO.logWarning(s"  ${player.username}: 404 — ${e.safeMessage}")
-                _ <- skipPlayer(ctx, player, RefSkipReason.NotFound, Some(e.safeMessage))
+                _ <- ZIO.logInfo(s"  ${player.username}: 404 — ${e.safeMessage}")
+                _ <- skipPlayer(ctx, player, RefSkipReason.NotFound, poolReadAt, Some(e.safeMessage))
               } yield false
           }
         } yield result
@@ -86,7 +93,7 @@ private[ref] object RefResolution {
       case error =>
         for {
           _ <- ZIO.logWarning(s"  ${player.username}: error — ${error.safeMessage}")
-          _ <- skipPlayer(ctx, player, RefSkipReason.ApiError, Some(error.safeMessage))
+          _ <- skipPlayer(ctx, player, RefSkipReason.ApiError, poolReadAt, Some(error.safeMessage))
         } yield false
     }
 
@@ -104,12 +111,12 @@ private[ref] object RefResolution {
           tryMatches(ctx, player, candidates.toList, countResolved)
         }
       }
-      unchangedGate(ctx, result, PlayerRefSkip.selectId(player.playerId))(
+      unchangedGate(ctx, result, PlayerRefSkip.selectId(player.playerId).map(_.map(_.reason))) { earlier =>
         for {
           _ <- ctx.playerMatchesUnchanged.update(_ + 1)
           _ <- ZIO.logDebug(s"  ${player.username}: player-matches unchanged, skipping candidate iteration")
-        } yield ResolveResult.NotFound
-      )(iterate)
+        } yield ResolveResult.ofEarlierSkip(earlier)
+      }(iterate)
     }
 
   private def tryMatches(
@@ -180,12 +187,12 @@ private[ref] object RefResolution {
           tryTournaments(ctx, player, eligible.toList)
         }
       }
-      unchangedGate(ctx, result, PlayerRefSkip.selectId(player.playerId))(
+      unchangedGate(ctx, result, PlayerRefSkip.selectId(player.playerId).map(_.map(_.reason))) { earlier =>
         for {
           _ <- ctx.playerTournamentsUnchanged.update(_ + 1)
           _ <- ZIO.logDebug(s"  ${player.username}: player-tournaments unchanged, skipping candidate iteration")
-        } yield ResolveResult.NotFound
-      )(iterate)
+        } yield ResolveResult.ofEarlierSkip(earlier)
+      }(iterate)
     }
 
   private def tryTournaments(
@@ -238,9 +245,11 @@ private[ref] object RefResolution {
 
   // --- Club resolution ---
 
+  /** `poolReadAt` dates a skip as for [[resolvePlayer]]. */
   def resolveClub(
     ctx: RefContext,
-    club: UnresolvedClub
+    club: UnresolvedClub,
+    poolReadAt: Instant
   ): RIO[ProgressDisplay & PostgresClient, Boolean] =
     (for {
       dbRef <- ClubMatch.inferClubMatchRef(club.clubId)
@@ -257,20 +266,20 @@ private[ref] object RefResolution {
           ctx.client.getResult[ApiClubMatches](ApiClubMatches.getUrl(club.slug)).flatMap { result =>
             def iterate(clubMatches: ApiClubMatches): RIO[ProgressDisplay & PostgresClient, Boolean] =
               if (clubMatches.finished.isEmpty) {
-                skipClub(ctx, club, RefSkipReason.NoData).as(false)
+                skipClub(ctx, club, RefSkipReason.NoData, poolReadAt).as(false)
               } else {
                 tryClubMatches(ctx, club, clubMatches.finished.toList).flatMap {
                   case true  => ZIO.succeed(true)
-                  case false => skipClub(ctx, club, RefSkipReason.ResolutionFailed).as(false)
+                  case false => skipClub(ctx, club, RefSkipReason.ResolutionFailed, poolReadAt).as(false)
                 }
               }
-            unchangedGate(ctx, result, ClubRefSkip.selectId(club.clubId))(
+            unchangedGate(ctx, result, ClubRefSkip.selectId(club.clubId).map(_.map(_.reason))) { earlier =>
               for {
                 _ <- ctx.clubMatchesUnchanged.update(_ + 1)
                 _ <- ZIO.logDebug(s"  ${club.slug}: club-matches unchanged, skipping candidate iteration")
-                _ <- skipClub(ctx, club, RefSkipReason.ResolutionFailed)
+                _ <- skipClub(ctx, club, earlier, poolReadAt)
               } yield false
-            )(iterate)
+            }(iterate)
           }
       }
     } yield resolved).catchAll {
@@ -284,11 +293,11 @@ private[ref] object RefResolution {
           result <- recovered match {
             case Some(resolved) =>
               ZIO.logInfo(s"  ${club.slug}: slug rename recovered → ${resolved.slug}; retrying resolution") *>
-                resolveClub(ctx, club.copy(slug = resolved.slug))
+                resolveClub(ctx, club.copy(slug = resolved.slug), poolReadAt)
             case None =>
               for {
-                _ <- ZIO.logWarning(s"  ${club.slug}: 404 — ${e.safeMessage}")
-                _ <- skipClub(ctx, club, RefSkipReason.NotFound, Some(e.safeMessage))
+                _ <- ZIO.logInfo(s"  ${club.slug}: 404 — ${e.safeMessage}")
+                _ <- skipClub(ctx, club, RefSkipReason.NotFound, poolReadAt, Some(e.safeMessage))
               } yield false
           }
         } yield result
@@ -298,7 +307,7 @@ private[ref] object RefResolution {
       case error =>
         for {
           _ <- ZIO.logWarning(s"  ${club.slug}: error — ${error.safeMessage}")
-          _ <- skipClub(ctx, club, RefSkipReason.ApiError, Some(error.safeMessage))
+          _ <- skipClub(ctx, club, RefSkipReason.ApiError, poolReadAt, Some(error.safeMessage))
         } yield false
     }
 
@@ -346,14 +355,14 @@ private[ref] object RefResolution {
 
   // --- Unchanged-listing short-circuit helper ---
 
-  /** Branch on [[FetchResult]]: when the listing body is unchanged *and* there is evidence of a prior failed
-    * resolution attempt for this subject (an expired skip row present in the unresolved pool), run `ifSkipped`
-    * without decoding the body. Otherwise decode and run the full `onBody` pipeline.
+  /** Branch on [[FetchResult]]: when the listing body is unchanged *and* this subject's last skip came from reading its
+    * listings and finding nothing ([[RefSkipReason.readListings]]), run `ifSkipped` with its reason without decoding
+    * the body. Otherwise decode and run the full `onBody` pipeline.
     *
-    * The skip-row existence check guards against a subtle false-positive: a cache entry may have been warmed by an
-    * unrelated app (HistoryApp seeding player matches, say), so an unchanged body alone is not sufficient evidence
-    * that *we* have tried and failed before. Only pool members carrying an expired skip row are safe to
-    * short-circuit.
+    * A cache entry may have been warmed by an unrelated app (HistoryApp seeding player matches, ClubData a stale
+    * club's), so an unchanged body alone is no evidence that *we* have tried and failed before; the skip is. It is not
+    * proof that we read the body the cache holds now, which another app may have stored since. A skip for a 404, an
+    * error or another account's id says nothing about the listing, so it earns no short-circuit (#577).
     *
     * A forced run (`forceSkipped`) skips the check: a candidate that failed before, such as a match Chess.com could
     * not serve then, may load now. A missing subject is raised as the reported 404 the callers' rename recovery keys on.
@@ -361,8 +370,8 @@ private[ref] object RefResolution {
   private def unchangedGate[T, A](
     ctx: RefContext,
     result: FetchResult[T],
-    priorSkip: RIO[PostgresClient, Option[?]]
-  )(ifSkipped: RIO[ProgressDisplay & PostgresClient, A])(
+    priorSkip: RIO[PostgresClient, Option[RefSkipReason]]
+  )(ifSkipped: RefSkipReason => RIO[ProgressDisplay & PostgresClient, A])(
     onBody: T => RIO[ProgressDisplay & PostgresClient, A]
   ): RIO[ProgressDisplay & PostgresClient, A] =
     result.foldZIO(
@@ -371,8 +380,8 @@ private[ref] object RefResolution {
         if (ctx.forceSkipped) { unchanged.getValue.flatMap(onBody) }
         else {
           priorSkip.flatMap {
-            case Some(_) => ifSkipped
-            case None    => unchanged.getValue.flatMap(onBody)
+            case Some(reason) if reason.readListings => ifSkipped(reason)
+            case _                                   => unchanged.getValue.flatMap(onBody)
           }
         },
       ifChanged = changed => onBody(changed.value)
@@ -470,19 +479,24 @@ private[ref] object RefResolution {
     ctx: RefContext,
     player: UnresolvedPlayer,
     reason: RefSkipReason,
+    poolReadAt: Instant,
     detail: Option[String] = None
   ): RIO[PostgresClient, Unit] =
-    Clock.instant.flatMap(now => PlayerRefSkip.upsert(PlayerRefSkip(player.playerId, reason, detail, now))) *>
-      ctx.playersSkippedNew.update(_ + 1)
+    PlayerRefSkip.upsert(PlayerRefSkip(player.playerId, reason, detail, poolReadAt)) *>
+      ctx.playersSkippedNew.update(counted(_, reason))
 
   private def skipClub(
     ctx: RefContext,
     club: UnresolvedClub,
     reason: RefSkipReason,
+    poolReadAt: Instant,
     detail: Option[String] = None
   ): RIO[PostgresClient, Unit] =
-    Clock.instant.flatMap(now => ClubRefSkip.upsert(ClubRefSkip(club.clubId, reason, detail, now))) *>
-      ctx.clubsSkippedNew.update(_ + 1)
+    ClubRefSkip.upsert(ClubRefSkip(club.clubId, reason, detail, poolReadAt)) *>
+      ctx.clubsSkippedNew.update(counted(_, reason))
+
+  private def counted(skips: Map[RefSkipReason, Int], reason: RefSkipReason): Map[RefSkipReason, Int] =
+    skips.updated(reason, skips.getOrElse(reason, 0) + 1)
 
   // --- Upgrade: tournament ref → match ref ---
 

@@ -203,6 +203,7 @@ object TestRefAppSupport {
 
   private val playerIdByUsername: Map[String, Long] = Map(
     "alice"   -> PlayerId.unwrap(pid0),
+    "alice-2" -> PlayerId.unwrap(pid0), // alice after a rename
     "bob"     -> PlayerId.unwrap(pid1),
     "charlie" -> PlayerId.unwrap(pid2)
   )

@@ -34,6 +34,8 @@ object TestRefAppIteration extends ZIOSpecDefault {
     testFailedTournamentUrlIsNotRetriedForAnotherPlayer,
     testFailedFetchIsLoggedOnce,
     testSkipTotalsAreLogged,
+    testMissingSubjectIsLoggedAtInfo,
+    testThisRunsSkipsAreCountedByReason,
     testClubResolutionIteratesPastFailedMatch
   )
 
@@ -179,6 +181,36 @@ object TestRefAppIteration extends ZIOSpecDefault {
     } yield assertTrue(
       logged.contains("All clubs on record as skipped: 2 (NoData 2)"),
       logged.contains("All players on record as skipped: 3 (NoData 2, NotFound 1)")
+    )
+  }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
+
+  private val missingAliceAndOurClub = Map(
+    "player/alice/matches"  -> reportedNotFoundBody("Player", "alice"),
+    "club/our-club/matches" -> reportedNotFoundBody("Club", "our-club")
+  )
+
+  private def testMissingSubjectIsLoggedAtInfo =
+    test("a subject Chess.com reports missing is logged at INFO, not as a warning") {
+      for {
+        _      <- seedDb
+        client <- fakeChessComClient(Map.empty, notFound = missingAliceAndOurClub)
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        logged <- ZTestLogger.logOutput
+        missing = logged.filter(_.message().contains(": 404 — ")).map { e =>
+          e.message().trim.takeWhile(_ != ':') -> e.logLevel
+        }
+      } yield assertTrue(missing.sortBy(_._1) == List("alice" -> LogLevel.Info, "our-club" -> LogLevel.Info))
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
+
+  private def testThisRunsSkipsAreCountedByReason = test("MatchRef's log counts this run's skips by reason") {
+    for {
+      _      <- seedDb
+      client <- fakeChessComClient(Map.empty, notFound = missingAliceAndOurClub)
+      _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+      logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+    } yield assertTrue(
+      logged.contains("Clubs resolved: 0 (DB) + 0 (API) = 0 / 2, skipped: 2 new (NoData 1, NotFound 1)"),
+      logged.contains("Players resolved: 0 (DB) + 0 (API) = 0 / 3, skipped: 3 new (NoData 2, NotFound 1)")
     )
   }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
 

@@ -8,6 +8,9 @@ enum RefSkipReason {
   case IdMismatch       // player ID verification failed
   case ResolutionFailed // had candidates but none resolved
   case ApiError         // transient API error
+
+  /** Whether the skip came from reading the subject's listings and finding nothing usable in them. */
+  def readListings: Boolean = this == NoData || this == ResolutionFailed
 }
 
 object RefSkipReason extends EnumSql[RefSkipReason]
