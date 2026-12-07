@@ -13,7 +13,13 @@ import ccas.api.club.ApiClubMatches
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{BodyStore, ChessComClient, ClientStatsAccumulator, TestChessComClientSupport}
+import ccas.utils.client.{
+  BodyStore,
+  ChessComClient,
+  ClientStatsAccumulator,
+  ServerErrorStreak,
+  TestChessComClientSupport
+}
 import ccas.utils.sql.{PostgresClient, TestDbCleanup}
 
 object RecruitmentTestSupport {
@@ -415,6 +421,7 @@ object RecruitmentTestSupport {
       activeRef     <- Ref.make(0)
       rateLimitGate <- Semaphore.make(1)
       lastReqRef    <- Ref.make(0L)
+      streakRef     <- Ref.make(ServerErrorStreak.answered)
       // No scope finalizer for this ref (this factory isn't scoped): the block/JSON route fakes return no 429s, so the
       // failure window never triggers a throttle-down and no recovery fiber is ever forked. See `fakeClient`.
       recoveryFiberRef <- Ref.make(Option.empty[Fiber.Runtime[Throwable, Unit]])
@@ -460,7 +467,8 @@ object RecruitmentTestSupport {
         stateRef = stateRef,
         activeRef = activeRef,
         rateLimitGate = rateLimitGate,
-        lastRequestRef = lastReqRef
+        lastRequestRef = lastReqRef,
+        serverErrorStreakRef = streakRef
       )
       ChessComClient(
         client = ZClient.fromDriver(driver),
@@ -480,6 +488,8 @@ object RecruitmentTestSupport {
           max429Retries = 5,
           maxCfRetries = 2,
           maxConnectionRetries = 3,
+          serverErrorRetryBase = 1.second,
+          maxServerErrorRetries = 4,
           failureWindowSize = 20,
           failureThreshold = 0.2,
           minSampleSize = 10,

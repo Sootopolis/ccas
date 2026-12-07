@@ -10,6 +10,7 @@ import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
 import ccas.analysis.tables.{ClubRefSkip, PlayerMatchRef, PlayerRefSkip, PlayerTournamentRef, Tables}
 import ccas.api.misc.subtypes.TournamentSlug
 import ccas.utils.client.NetworkUnavailableException
+import ccas.utils.client.TestChessComClientSupport.serverErrorClient
 import ccas.utils.sql.FreshSchemaLayer
 import ccas.utils.sql.PostgresClient.connectZIO
 
@@ -23,7 +24,8 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
     testOutageAbortsAndRecordsNoSkips,
     testOutageInDeeperFetchAbortsWithoutSkip,
     testNextRunRetriesAfterOutage,
-    testOutageWhileUpgradingAbortsTheRun
+    testOutageWhileUpgradingAbortsTheRun,
+    testServerErrorOutageStopsTheRun
   ).provideShared(
     FreshSchemaLayer(schema = "test_ref_app_network_outage", onInit = Tables.ensureTables),
     Scope.default
@@ -142,5 +144,18 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
         skip0After.isEmpty, // run 1 left no suppression
         ref.isDefined       // so run 2 resolves immediately
       )
+    }
+
+  // The seeded 3 players and 2 clubs reach 5 different URLs, each answering 500: the first 4 are skipped as single
+  // items, and the fifth is the outage (#579). Before it, every one of them was skipped for 3 days and the run passed.
+  private def testServerErrorOutageStopsTheRun =
+    test("a Chess.com 5xx outage stops MatchRef rather than skipping every player and club") {
+      for {
+        _      <- seedDb
+        client <- serverErrorClient
+        exit   <- runPopulate(client, forceSkipped = false, upgradeRefs = false).exit
+        skips  <- connectZIO(sql"SELECT count(*) FROM player_ref_skip".query[Long].run().head)
+        clubs  <- connectZIO(sql"SELECT count(*) FROM club_ref_skip".query[Long].run().head)
+      } yield assertTrue(isNetworkUnavailable(exit), skips + clubs < 5L)
     }
 }

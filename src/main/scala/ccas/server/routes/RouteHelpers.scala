@@ -4,7 +4,7 @@ import zio.{Cause, Task, UIO, ZIO}
 import zio.http.*
 import zio.json.{JsonDecoder, JsonEncoder}
 
-import ccas.utils.client.HttpStatusException
+import ccas.utils.client.{HttpStatusException, NetworkUnavailableException}
 import ccas.utils.errors.{BadRequestException, ErrorResponse, UserFacingError}
 
 object RouteHelpers {
@@ -26,6 +26,9 @@ object RouteHelpers {
     cause.failureOption match {
       case Some(e: UserFacingError)     => ZIO.succeed(Response.json(e.renderBody).status(e.status))
       case Some(e: HttpStatusException) => ZIO.succeed(jsonResponse(Status.BadGateway, ErrorResponse(e.getMessage)))
+      case Some(e: NetworkUnavailableException) =>
+        ZIO.logWarning(s"Route ${request.method.name} ${request.path.encode}: ${e.getMessage}")
+          .as(jsonResponse(Status.ServiceUnavailable, ErrorResponse(e.getMessage)))
       case _ =>
         ZIO.logErrorCause(s"Unhandled error in route ${request.method.name} ${request.path.encode}", cause)
           .as(jsonResponse(Status.InternalServerError, ErrorResponse("Internal server error")))

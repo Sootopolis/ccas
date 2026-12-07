@@ -18,7 +18,12 @@ import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
-import ccas.utils.client.TestChessComClientSupport.{clientWithOutage, isNetworkUnavailable, networkDownClient}
+import ccas.utils.client.TestChessComClientSupport.{
+  clientWithOutage,
+  isNetworkUnavailable,
+  networkDownClient,
+  serverErrorClient
+}
 import ccas.utils.errors.NotFoundException
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDbCleanup}
 
@@ -513,8 +518,25 @@ object TestClubDataApp extends ZIOSpecDefault {
           admins    <- ClubAdmin.selectPlayerIdsByClub(stuckClubId)
         } yield assertTrue(isNetworkUnavailable(exit), !refreshed, admins == Set(oldAdminId)).label(path)
       }.map(_.reduce(_ && _))
+    },
+    // Three clubs reach six URLs, a match list and a profile each: the fifth to answer 5xx is an outage (#579).
+    test("a Chess.com 5xx outage stops the sweep rather than counting every club failed") {
+      for {
+        _      <- clearTables *> TestDbCleanup.clearApiCache
+        _      <- seedClub(stuckClubId, oldSlug)
+        _      <- seedClub(otherClubId, otherSlug)
+        _      <- seedClub(thirdClubId, thirdSlug)
+        exit   <- ZIO.scoped(serverErrorClient.flatMap(runRefresh(_))).exit
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        isNetworkUnavailable(exit),
+        logged.exists(_.startsWith("[ClubData] Stopped:"))
+      )
     }
   ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
+
+  private val thirdClubId = ClubId(9020)
+  private val thirdSlug   = ClubSlug("third-club")
 
   // ==========================================================================
   // Suite: refreshNamed

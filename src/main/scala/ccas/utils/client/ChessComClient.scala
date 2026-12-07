@@ -22,15 +22,14 @@ import ccas.utils.sql.PostgresClient
   * Wraps a zio-http `Client` from [[HttpClientLayer]] and adds, in layers: a single-permit gate admitting requests
   * against `currentMax`, so a throttle-down takes effect at once; EMA-based pacing with a `min-request-delay-ms`
   * floor; a rolling failure window that drops `currentMax` to 1, an immediate hard throttle on a Cloudflare 403, and
-  * a generation-gated ladder walking permits back up; separate retry schedules for 429, Cloudflare 403 and
-  * connection errors, with non-Cloudflare 403 and 404 never retried; response caching via [[getResult]], which
-  * returns a [[FetchResult]] and defers body load and decode; and a daemon fiber flushing cumulative
-  * `client_stats` whenever they change, with a final flush in the scope finaliser.
+  * a generation-gated ladder walking permits back up; separate retry schedules for 429, Cloudflare 403, connection
+  * errors and gateway 5xx, with non-Cloudflare 403, 404 and other 5xx never retried; a [[ServerErrorStreak]] that
+  * turns 5xx across many URLs into an outage; response caching via [[getResult]], which returns a [[FetchResult]]
+  * and defers body load and decode; and a daemon fiber flushing cumulative `client_stats` whenever they change, with
+  * a final flush in the scope finaliser.
   *
-  * Rationale: `docs/adr/0012-gate-based-adaptive-throttle.md` (throttle),
-  * `docs/adr/0006-pacing-ema-measures-the-http-exchange-only.md` (what the EMA measures),
-  * `docs/adr/0007-response-caching-in-postgres.md` (caching). Configured from the `chess-com-client` section of
-  * [[Settings]] by [[ChessComClient.live]].
+  * Rationale: ADRs 0012 (throttle), 0006 (what the EMA measures), 0007 (caching) and 0032 (server errors), in
+  * `docs/adr/`. Configured from the `chess-com-client` section of [[Settings]] by [[ChessComClient.live]].
   */
 final class ChessComClient(
   client: Client,
@@ -140,10 +139,10 @@ final class ChessComClient(
     cacheWrites: Boolean
   )(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] = {
     if (response.status == Status.NotModified) {
-      conditional match {
+      serverErrorStreakRef.set(ServerErrorStreak.answered) *> (conditional match {
         case Some(meta) => handleNotModified[T](url, meta, response, cacheWrites)
         case None       => ZIO.fail(Exception(s"Unexpected 304 Not Modified for non-conditional request: $url"))
-      }
+      })
     } else {
       response.body.asString.flatMap { string =>
         val cfChallenge = isCloudflareChallenge(response, string)
@@ -151,6 +150,9 @@ final class ChessComClient(
         val outcomeEffect =
           if (cfChallenge) throttleDown(config.cfCooldown)
           else recordOutcome(response.status != Status.TooManyRequests)
+        // A 429 or a challenge may come from in front of Chess.com, so neither shows its servers answering (#579).
+        val answered     = !cfChallenge && response.status != Status.TooManyRequests && !response.status.isServerError
+        val streakEffect = ZIO.whenDiscard(answered)(serverErrorStreakRef.set(ServerErrorStreak.answered))
         val errorPath =
           if (response.status.isSuccess) {
             handleSuccessBody[T](url, conditional, response, string, cacheWrites)
@@ -168,7 +170,7 @@ final class ChessComClient(
                 errorUpdate *> ZIO.fail(error)
             }
           }
-        outcomeEffect *> errorPath
+        outcomeEffect *> streakEffect *> errorPath
       }
     }
   }
@@ -405,10 +407,10 @@ final class ChessComClient(
     * volatile-body endpoints.
     *
     * Error contract: a connection / DNS error that survives the connection-retry schedule (the network was
-    * unreachable across all attempts, not a one-off blip) surfaces as [[NetworkUnavailableException]] (with the
-    * underlying transport exception as its cause). Match that type to react to a systemic outage; other HTTP
-    * failures surface as [[HttpStatusException]]. An absent resource is not a failure — it returns
-    * [[FetchResult.Missing]].
+    * unreachable across all attempts, not a one-off blip), or a 5xx that completes a [[ServerErrorStreak]], surfaces
+    * as [[NetworkUnavailableException]] (with the underlying exception as its cause). Match that type to react to a
+    * systemic outage; other HTTP failures surface as [[HttpStatusException]]. An absent resource is not a failure —
+    * it returns [[FetchResult.Missing]].
     */
   def getResult[T](url: URL)(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] =
     getResultImpl[T](url, cacheWrites = true)
@@ -464,19 +466,33 @@ final class ChessComClient(
       .retry(retry429Schedule)
       .retry(retryCfSchedule)
       .retry(retryConnectionSchedule)
-      .mapError {
-        // The connection-retry schedule is exhausted by the time we get here: a connection error that survives means
-        // the network has been unreachable across all attempts. Surface a single typed error so each caller can decide
-        // what's appropriate (abort, flush partial data, log, ignore). The wrap happens outside `rawGet`'s `tapError`,
-        // so `api_fetch_failure` still records the real underlying type per attempt; `isConnectionError` returns false
-        // for an already-wrapped error, so recursive refetch paths never double-wrap.
-        case e if ConnectionError.isConnectionError(e) => new NetworkUnavailableException(e)
-        case e                                         => e
+      .retry(retryServerErrorSchedule)
+      .catchAll {
+        // Every retry schedule is exhausted by the time we get here: a connection error that survives means the network
+        // has been unreachable across all attempts, and a 5xx may complete a streak (ADR 0032). Either outage surfaces as
+        // one typed error so each caller can decide what's appropriate (abort, flush partial data, log, ignore). The wrap
+        // happens outside `rawGet`'s `tapError`, so `api_fetch_failure` still records the real type per attempt;
+        // `isConnectionError` returns false for an already-wrapped error, so recursive refetch paths never double-wrap.
+        case e if ConnectionError.isConnectionError(e) => ZIO.fail(new NetworkUnavailableException(e))
+        case e: HttpStatusException if e.isServerError => failServerError(e)
+        case e                                         => ZIO.fail(e)
       }
       .tapBoth(
         _ => statsRef.update(_.incFailures),
         _ => statsRef.update(_.incSuccesses)
       )
+
+  /** A request ended in a 5xx, after any retries: one more URL in the [[ServerErrorStreak]], and the outage instead of
+    * the 5xx once the streak is long enough.
+    */
+  private def failServerError(error: HttpStatusException): IO[Throwable, Nothing] =
+    for {
+      now    <- Clock.currentTime(TimeUnit.MILLISECONDS)
+      streak <- serverErrorStreakRef.updateAndGet(_.failed(error.url.encode, now))
+      failed <- ZIO.fail(
+        if (streak.isOutage) NetworkUnavailableException.serverErrors(streak.urls.size, error) else error
+      )
+    } yield failed
 
   /** Parallel fetch across many URLs, capped at `maxPermits` in-flight fibers. Network-bound fibers are already
     * serialised to `maxPermits` by the rate-limit gate inside `gatedRawGet`, so capping the outer `foreachPar` at
@@ -720,6 +736,13 @@ final class ChessComClient(
   private val retryConnectionSchedule: Schedule[Any, Throwable, Any] =
     Schedule.exponential(config.connectionRetryBase) && Schedule.recurs(config.maxConnectionRetries) &&
       Schedule.recurWhile[Throwable](ConnectionError.isConnectionError)
+
+  private val retryServerErrorSchedule: Schedule[Any, Throwable, Any] =
+    Schedule.exponential(config.serverErrorRetryBase).jittered && Schedule.recurs(config.maxServerErrorRetries) &&
+      Schedule.recurWhile[Throwable] {
+        case e: HttpStatusException => e.isBriefServerError
+        case _                      => false
+      }
 }
 
 object ChessComClient {
@@ -758,7 +781,8 @@ object ChessComClient {
     stateRef: Ref[ThrottleState],
     activeRef: Ref[Int],
     rateLimitGate: Semaphore,
-    lastRequestRef: Ref[Long]
+    lastRequestRef: Ref[Long],
+    serverErrorStreakRef: Ref[ServerErrorStreak]
   )
 
   private[ccas] case class ThrottleState(
@@ -791,6 +815,10 @@ object ChessComClient {
     *   Maximum number of retries on Cloudflare challenge 403 responses.
     * @param maxConnectionRetries
     *   Maximum number of retries on transient connection errors.
+    * @param serverErrorRetryBase
+    *   Base duration for jittered exponential-backoff retry on gateway 5xx (`HttpStatusException.isBriefServerError`).
+    * @param maxServerErrorRetries
+    *   Maximum number of retries on gateway 5xx.
     * @param failureWindowSize
     *   Rolling window size for tracking success/failure outcomes.
     * @param failureThreshold
@@ -815,6 +843,8 @@ object ChessComClient {
     max429Retries: Int,
     maxCfRetries: Int,
     maxConnectionRetries: Int,
+    serverErrorRetryBase: Duration,
+    maxServerErrorRetries: Int,
     failureWindowSize: Int,
     failureThreshold: Double,
     minSampleSize: Int,
@@ -837,6 +867,11 @@ object ChessComClient {
     require(max429Retries >= 0, s"max429Retries must be >= 0, got: $max429Retries")
     require(maxCfRetries >= 0, s"maxCfRetries must be >= 0, got: $maxCfRetries")
     require(maxConnectionRetries >= 0, s"maxConnectionRetries must be >= 0, got: $maxConnectionRetries")
+    require(
+      !serverErrorRetryBase.isNegative && !serverErrorRetryBase.isZero,
+      s"serverErrorRetryBase must be positive, got: $serverErrorRetryBase"
+    )
+    require(maxServerErrorRetries >= 0, s"maxServerErrorRetries must be >= 0, got: $maxServerErrorRetries")
     require(failureWindowSize > 0, s"failureWindowSize must be positive, got: $failureWindowSize")
     require(minSampleSize > 0, s"minSampleSize must be positive, got: $minSampleSize")
     require(
@@ -880,7 +915,9 @@ object ChessComClient {
         connectionRetryBaseSecs = connectionRetryBase.getSeconds.toInt,
         max429Retries = max429Retries,
         maxCfRetries = maxCfRetries,
-        maxConnectionRetries = maxConnectionRetries
+        maxConnectionRetries = maxConnectionRetries,
+        serverErrorRetryBaseSecs = serverErrorRetryBase.getSeconds.toInt,
+        maxServerErrorRetries = maxServerErrorRetries
       )
       cc.copy(configHash = cc.computeHash)
     }
@@ -908,6 +945,8 @@ object ChessComClient {
     @name("max-429-retries") max429Retries: Int,
     maxCfRetries: Int,
     maxConnectionRetries: Int,
+    serverErrorRetryBaseSeconds: Long,
+    maxServerErrorRetries: Int,
     statsFlushIntervalSeconds: Long
   ) {
     def toThrottleConfig: ThrottleConfig = ThrottleConfig(
@@ -920,6 +959,8 @@ object ChessComClient {
       max429Retries = max429Retries,
       maxCfRetries = maxCfRetries,
       maxConnectionRetries = maxConnectionRetries,
+      serverErrorRetryBase = serverErrorRetryBaseSeconds.seconds,
+      maxServerErrorRetries = maxServerErrorRetries,
       failureWindowSize = failureWindowSize,
       failureThreshold = failureThreshold,
       minSampleSize = minSampleSize,
@@ -972,6 +1013,7 @@ object ChessComClient {
         activeRef     <- Ref.make(0)
         rateLimitGate <- Semaphore.make(1)
         lastReqRef    <- Ref.make(0L)
+        streakRef     <- Ref.make(ServerErrorStreak.answered)
         // Holds the single in-flight rate-limit recovery fiber (interrupt-and-replaced per throttle in `applyThrottle`);
         // the finalizer below interrupts whatever remains at shutdown.
         recoveryFiberRef <- Ref.make(Option.empty[Fiber.Runtime[Throwable, Unit]])
@@ -981,7 +1023,7 @@ object ChessComClient {
         configIdRef    <- Ref.make(Option.empty[Long])
         lastFlushedRef <- Ref.make(ClientStatsAccumulator())
         bar            <- display.addBarScoped
-        refs = ThrottleRefs(stateRef, activeRef, rateLimitGate, lastReqRef)
+        refs = ThrottleRefs(stateRef, activeRef, rateLimitGate, lastReqRef, streakRef)
         flushCtx =
           ClientStatsFlushContext(
             sessionId = sessionId,

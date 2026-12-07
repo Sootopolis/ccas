@@ -155,6 +155,30 @@ object TestChessComClientCaching extends ZIOSpecDefault {
         )
       }
     },
+    test("a 304 between 5xx failures ends the server-error streak") {
+      val cached       = URL.decode("http://test.example.com/api/cacheable/answers-304").toOption.get
+      def down(i: Int) = URL.decode(s"http://test.example.com/api/down-$i").toOption.get
+      ZIO.scoped {
+        for {
+          cachedCalls <- Ref.make(0)
+          (client, _, _) <- makeClient { request =>
+            if (request.url.encode != cached.encode) { ZIO.succeed(Response(status = Status.InternalServerError)) }
+            else {
+              cachedCalls.getAndUpdate(_ + 1).map { n =>
+                if (n == 0) cacheable200(jsonBody, maxAge = Some(0)) else Response(status = Status.NotModified)
+              }
+            }
+          }
+          _       <- client.getResult[Payload](cached)
+          before  <- ZIO.foreach((1 to 4).toList)(i => client.getResult[Payload](down(i)).exit)
+          revalid <- client.getResult[Payload](cached)
+          after   <- ZIO.foreach((5 to 8).toList)(i => client.getResult[Payload](down(i)).exit)
+        } yield assertTrue(
+          revalid.isInstanceOf[FetchResult.Revalidated[?]],
+          !(before ++ after).exists(isNetworkUnavailable)
+        )
+      }
+    },
     test("stale entry with 304 response returns Revalidated and touches fetched_at") {
       val url = URL.decode("http://test.example.com/api/cacheable/revalidated").toOption.get
       ZIO.scoped {

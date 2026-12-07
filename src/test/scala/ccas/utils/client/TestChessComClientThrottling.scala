@@ -1224,6 +1224,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
     },
     suiteTimingStats,
     suiteAbsence,
+    suiteServerErrors,
     suiteStatsAccumulator,
     suiteConfig
   ).provideShared(
@@ -1380,6 +1381,158 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
     }
   )
 
+  /** A client answering each request with `answer(path, attempt)`, `attempt` counting from 0 per path. */
+  private def scriptedClient(answer: (String, Int) => Status) =
+    for {
+      attemptsRef <- Ref.make(Map.empty[String, Int])
+      made <- makeClient { request =>
+        val path = request.url.path.encode
+        attemptsRef.modify(m => (m.getOrElse(path, 0), m.updated(path, m.getOrElse(path, 0) + 1))).map { attempt =>
+          val status = answer(path, attempt)
+          if (status == Status.Ok) { Response.json(jsonBody) }
+          else { Response(status = status) }
+        }
+      }
+    } yield (made._1, made._2, made._3, attemptsRef)
+
+  private def failureOf(exit: Exit[Throwable, Any]): Option[Throwable] = exit.causeOption.flatMap(_.failureOption)
+
+  private def isStatus(exit: Exit[Throwable, Any], code: Int): Boolean =
+    failureOf(exit).exists {
+      case e: HttpStatusException => e.statusCode == code
+      case _                      => false
+    }
+
+  private def suiteServerErrors = suite("server errors")(
+    test("a gateway 5xx (502 to 504, 520 to 524) is retried and succeeds on a later attempt") {
+      ZIO.foreach(List(502, 503, 504, 520, 521, 522, 523, 524).map(Status.fromInt)) { status =>
+        ZIO.scoped {
+          for {
+            (client, _, statsRef, attemptsRef) <- scriptedClient((_, n) => if (n == 0) status else Status.Ok)
+            fiber                              <- client.get[Payload](missUrl(s"brief-${status.code}")).fork
+            _                                  <- TestClock.adjust(advanceWindow)
+            result                             <- fiber.join
+            attempts                           <- attemptsRef.get
+            s                                  <- statsRef.get
+          } yield assertTrue(
+            result.value == "ok",
+            attempts.values.toList == List(2),
+            s.attempts == 2L,
+            s.successes == 1L,
+            s.failures == 0L
+          ).label(status.code.toString)
+        }
+      }.map(_.reduce(_ && _))
+    },
+    test("a 500 is not retried") {
+      ZIO.scoped {
+        for {
+          (client, _, _, attemptsRef) <- scriptedClient((_, _) => Status.InternalServerError)
+          fiber                       <- client.get[Payload](missUrl("stuck")).exit.fork
+          _                           <- TestClock.adjust(advanceWindow)
+          exit                        <- fiber.join
+          attempts                    <- attemptsRef.get
+        } yield assertTrue(isStatus(exit, 500), attempts.values.toList == List(1))
+      }
+    },
+    test("a gateway error that outlasts its retries surfaces as HttpStatusException") {
+      ZIO.scoped {
+        for {
+          (client, _, _, attemptsRef) <- scriptedClient((_, _) => Status.BadGateway)
+          fiber                       <- client.get[Payload](missUrl("gateway-always")).exit.fork
+          _                           <- TestClock.adjust(advanceWindow)
+          exit                        <- fiber.join
+          attempts                    <- attemptsRef.get
+          // makeClient's 2 server-error retries: 3 attempts in all.
+        } yield assertTrue(isStatus(exit, 502), attempts.values.toList == List(3))
+      }
+    },
+    test("every retried attempt is still written to api_fetch_failure") {
+      val url = missUrl("gateway-recorded")
+      ZIO.scoped {
+        for {
+          (client, _, _, _) <- scriptedClient((_, n) => if (n < 2) Status.BadGateway else Status.Ok)
+          fiber             <- client.get[Payload](url).fork
+          _                 <- TestClock.adjust(advanceWindow)
+          _                 <- fiber.join
+          rows <- connectZIO(
+            sql"SELECT error_message FROM api_fetch_failure WHERE url = ${url.encode}".query[Option[String]].run()
+          )
+        } yield assertTrue(rows == Vector(Some("502"), Some("502")))
+      }
+    },
+    test("retried 5xx are not a throttle signal") {
+      val urls = (1 to 12).map(i => missUrl(s"gateway-many-$i"))
+      ZIO.scoped {
+        for {
+          (client, stateRef, statsRef, _) <- scriptedClient((_, n) => if (n == 0) Status.BadGateway else Status.Ok)
+          fiber                           <- client.getAll[Payload](urls).fork
+          _                               <- TestClock.adjust(advanceWindow)
+          results                         <- fiber.join
+          state                           <- stateRef.get
+          s                               <- statsRef.get
+          // 24 outcomes, half of them 502: well past min-sample-size 10 and threshold 0.2, were a 5xx a failure.
+        } yield assertTrue(results.size == 12, s.throttleDowns == 0L, state.currentMax == 5L)
+      }
+    },
+    test("5xx from five different URLs in a row surface as NetworkUnavailableException") {
+      ZIO.scoped {
+        for {
+          client <- serverErrorClient
+          exits  <- ZIO.foreach((1 to 5).toList)(i => client.get[Payload](missUrl(s"outage-$i")).exit)
+        } yield assertTrue(
+          exits.take(4).forall(isStatus(_, 500)),
+          failureOf(exits.last).exists {
+            case e: NetworkUnavailableException =>
+              e.getMessage.contains("5 different URLs") && e.getCause.isInstanceOf[HttpStatusException]
+            case _ => false
+          }
+        )
+      }
+    },
+    test("one URL failing again and again stays an HttpStatusException") {
+      ZIO.scoped {
+        for {
+          client <- serverErrorClient
+          exits  <- ZIO.foreach((1 to 6).toList)(_ => client.get[Payload](missUrl("stuck-again")).exit)
+        } yield assertTrue(exits.forall(isStatus(_, 500)))
+      }
+    },
+    test("an answer between 5xx failures ends the streak") {
+      val paths = (1 to 4).map(i => s"before-$i") ++ List("answers") ++ (1 to 4).map(i => s"after-$i")
+      ZIO.scoped {
+        for {
+          (client, _, _, _) <- scriptedClient { (path, _) =>
+            if (path.endsWith("answers")) Status.Ok else Status.InternalServerError
+          }
+          exits <- ZIO.foreach(paths.toList)(p => client.get[Payload](missUrl(p)).exit)
+        } yield assertTrue(!exits.exists(isNetworkUnavailable))
+      }
+    },
+    test("a 429 or a Cloudflare challenge does not end the streak") {
+      val paths = (1 to 4).map(i => s"down-$i") ++ List("rate-limited", "challenged", "down-5")
+      ZIO.scoped {
+        for {
+          (client, _, _) <- makeClient(
+            handler = { request =>
+              val path = request.url.path.encode
+              ZIO.succeed {
+                if (path.endsWith("rate-limited")) { Response(status = Status.TooManyRequests) }
+                else if (path.endsWith("challenged")) {
+                  Response(status = Status.Forbidden, body = Body.fromString(cfBody))
+                } else { Response(status = Status.InternalServerError) }
+              }
+            },
+            permits = 5
+          )
+          fiber <- ZIO.foreach(paths.toList)(p => client.get[Payload](missUrl(p)).exit).fork
+          _     <- TestClock.adjust(advanceWindow)
+          exits <- fiber.join
+        } yield assertTrue(isNetworkUnavailable(exits.last), !exits.init.exists(isNetworkUnavailable))
+      }
+    }
+  )
+
   private def suiteStatsAccumulator = suite("ClientStatsAccumulator")(
     test("incErrorOther increments errorsOther only") {
       val s = ClientStatsAccumulator().incErrorOther.incErrorOther
@@ -1458,6 +1611,8 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         max429Retries = 5,
         maxCfRetries = 2,
         maxConnectionRetries = 3,
+        serverErrorRetryBase = 1.second,
+        maxServerErrorRetries = 4,
         failureWindowSize = 20,
         failureThreshold = 0.2,
         minSampleSize = 10,
@@ -1486,6 +1641,8 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         max429Retries = 5,
         maxCfRetries = 2,
         maxConnectionRetries = 3,
+        serverErrorRetryBase = 1.second,
+        maxServerErrorRetries = 4,
         failureWindowSize = 20,
         failureThreshold = 0.2,
         minSampleSize = 10,
@@ -1521,6 +1678,8 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             max429Retries = 5,
             maxCfRetries = 2,
             maxConnectionRetries = 3,
+            serverErrorRetryBase = 1.second,
+            maxServerErrorRetries = 4,
             failureWindowSize = 20,
             failureThreshold = 0.2,
             minSampleSize = 10,
@@ -1542,6 +1701,8 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         max429Retries: Int = 5,
         maxCfRetries: Int = 2,
         maxConnectionRetries: Int = 3,
+        serverErrorRetryBase: Duration = 1.second,
+        maxServerErrorRetries: Int = 4,
         failureWindowSize: Int = 20,
         failureThreshold: Double = 0.2,
         minSampleSize: Int = 10,
@@ -1559,6 +1720,8 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
           max429Retries = max429Retries,
           maxCfRetries = maxCfRetries,
           maxConnectionRetries = maxConnectionRetries,
+          serverErrorRetryBase = serverErrorRetryBase,
+          maxServerErrorRetries = maxServerErrorRetries,
           failureWindowSize = failureWindowSize,
           failureThreshold = failureThreshold,
           minSampleSize = minSampleSize,
@@ -1578,6 +1741,9 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         cfg(max429Retries = -1).isFailure,
         cfg(maxCfRetries = -1).isFailure,
         cfg(maxConnectionRetries = -1).isFailure,
+        cfg(serverErrorRetryBase = 0.seconds).isFailure, // must be strictly positive
+        cfg(serverErrorRetryBase = (-1).seconds).isFailure,
+        cfg(maxServerErrorRetries = -1).isFailure,
         cfg(failureWindowSize = 0).isFailure,
         cfg(failureWindowSize = -1).isFailure,
         cfg(minSampleSize = 0).isFailure,
@@ -1648,10 +1814,13 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         cfg.max429Retries == 2,
         cfg.maxCfRetries == 1,
         cfg.maxConnectionRetries == 2,
+        cfg.serverErrorRetryBaseSeconds == 3L,
+        cfg.maxServerErrorRetries == 2,
         cfg.statsFlushIntervalSeconds == 30L,
         tc.maxPermits == 4L,
         tc.cooldown == 1.second,
-        tc.retryBase == 1.second
+        tc.retryBase == 1.second,
+        tc.serverErrorRetryBase == 3.seconds
       )
     },
     test("ChessComClientConfig refuses a blank contact email") {

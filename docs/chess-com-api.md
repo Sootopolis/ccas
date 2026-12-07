@@ -158,6 +158,12 @@ A body of the form `"X \"id\" not found."` reports that the thing does not exist
 
 *2026-05-07 ([#23](https://github.com/Sootopolis/ccas/issues/23)).*
 
+### A 502 passes in seconds; a 500 stays on one URL
+
+Server errors come in two kinds. A 502 hits many different URLs at once and is gone seconds later. A 500 sticks to one URL for weeks while everything else answers (see [a club's match list can fail while its profile answers](#a-clubs-match-list-can-fail-while-its-profile-answers)). So retry a 502 and leave a 500 alone, and read 5xx across many URLs at once as Chess.com failing ([0032](adr/0032-a-streak-of-server-errors-is-an-outage.md)).
+
+*2026-11-06: 17 different club profiles answered 502 within 9 s. 2026-11-09 to 2026-12-07: 36 500s on 4 URLs, never more than 2 different URLs in any 5 minutes; no 502, 503 or 504 ([#579](https://github.com/Sootopolis/ccas/issues/579)).*
+
 ### Rate limits are unpublished
 
 Parallel bursts draw 429s. Cloudflare sometimes answers with a challenge 403, which says nothing about the resource; other 403s are permanent ([0012](adr/0012-gate-based-adaptive-throttle.md)).
