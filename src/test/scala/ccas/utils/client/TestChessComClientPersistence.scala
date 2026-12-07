@@ -3,11 +3,13 @@ package ccas.utils.client
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 
+import com.augustnagro.magnum.sql
 import zio.*
 import zio.test.*
 
 import ccas.analysis.tables.Tables
 import ccas.utils.sql.{FailOnceDataSource, FreshSchemaLayer, PostgresClient}
+import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestChessComClientPersistence extends ZIOSpecDefault {
 
@@ -37,6 +39,8 @@ object TestChessComClientPersistence extends ZIOSpecDefault {
         max429Retries = 5,
         maxCfRetries = 2,
         maxConnectionRetries = 3,
+        serverErrorRetryBase = 1.second,
+        maxServerErrorRetries = 4,
         failureWindowSize = 20,
         failureThreshold = 0.2,
         minSampleSize = 10,
@@ -220,7 +224,7 @@ object TestChessComClientPersistence extends ZIOSpecDefault {
     },
     test("ensureConfig deduplicates identical configs") {
       val cc = {
-        val c = ClientConfig(0L, "", List(2, 4, 99), 0, 500, 88, 77, 0, 33, 0.5, 22, 66, 55, 44, 5, 2, 3)
+        val c = ClientConfig(0L, "", List(2, 4, 99), 0, 500, 88, 77, 0, 33, 0.5, 22, 66, 55, 44, 5, 2, 3, 11, 9)
         c.copy(configHash = c.computeHash)
       }
       for {
@@ -257,6 +261,25 @@ object TestChessComClientPersistence extends ZIOSpecDefault {
         _    <- ClientStatsPersistence.persistStats(ctx2)
         cid2 <- ctx2.configIdRef.get
       } yield assertTrue(cid1.isDefined, cid2.isDefined, cid2 != cid1)
+    },
+    test("the config hash covers the server-error retry settings") {
+      for {
+        pgClient <- ZIO.service[PostgresClient]
+        stats    <- Ref.make(ClientStatsAccumulator())
+        ctx      <- makeFlushContext("test-server-errors", stats, pgClient)
+        base          = ctx.config
+        moreRetries   = base.copy(maxServerErrorRetries = base.maxServerErrorRetries + 1)
+        slowerBackoff = base.copy(serverErrorRetryBase = base.serverErrorRetryBase.plusSeconds(1))
+        configId <- ClientConfig.ensureConfig(base.toClientConfig)
+        stored <- connectZIO(
+          sql"""SELECT server_error_retry_base_secs, max_server_error_retries
+                FROM client_config WHERE config_id = $configId""".query[(Int, Int)].run().head
+        )
+      } yield assertTrue(
+        moreRetries.toClientConfig.configHash != base.toClientConfig.configHash,
+        slowerBackoff.toClientConfig.configHash != base.toClientConfig.configHash,
+        stored == (1, 4)
+      )
     },
     test("in-progress throttle is included without mutating accumulator") {
       for {

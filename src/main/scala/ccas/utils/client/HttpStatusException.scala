@@ -4,7 +4,16 @@ import zio.ZIO
 import zio.http.URL
 
 class HttpStatusException(val statusCode: Int, val url: URL, val responseBody: String)
-    extends Exception(s"HTTP $statusCode for: $url")
+    extends Exception(s"HTTP $statusCode for: $url") {
+
+  def isServerError: Boolean = statusCode >= 500
+
+  /** A gateway failing to reach Chess.com, worth retrying: a 502 has hit many URLs for seconds, while every 500 we
+    * hold stuck to one URL for weeks. 520 to 524 are Cloudflare's, unseen so far.
+    * `docs/adr/0032-a-streak-of-server-errors-is-an-outage.md`.
+    */
+  def isBriefServerError: Boolean = (statusCode >= 502 && statusCode <= 504) || (statusCode >= 520 && statusCode <= 524)
+}
 
 /** A 404 whose body is the canonical Chess.com `"X \"id\" not found."` shape (across `/match`, `/player`, `/club`,
   * `/tournament`). Distinguishes server-reported "this name resolves to nothing" from transient backend failures

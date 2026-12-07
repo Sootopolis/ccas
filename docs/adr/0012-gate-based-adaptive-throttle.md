@@ -1,6 +1,6 @@
 # Gate-based adaptive throttle for `ChessComClient`
 
-**Status:** Accepted, 2026-04-01, with the recovery ladder following on 2026-04-05. Supersedes [0001](0001-adaptive-rate-limiting.md). Refined by [0006](0006-pacing-ema-measures-the-http-exchange-only.md) (#216). Amended by #420.
+**Status:** Accepted, 2026-04-01, with the recovery ladder following on 2026-04-05. Supersedes [0001](0001-adaptive-rate-limiting.md). Refined by [0006](0006-pacing-ema-measures-the-http-exchange-only.md) (#216). Amended by #420 and #579.
 
 ## Context
 
@@ -20,7 +20,7 @@ Replace the semaphore pair with a gate the client controls, and give throttle-do
 
 **Generation-gated recovery.** After a cooldown, a background fiber walks `currentMax` up through the configured `recoveryTiers`, one step per cycle, holding if failures persist. Each tier must be observed for `min-tier-observation-seconds` before promotion is evaluated — without it, high concurrency fills the outcome window in moments and the ladder is climbed before the tier has been tested. `coolingDown` stays true throughout the ladder so `recordOutcome` cannot trigger a second throttle-down mid-recovery; it clears only when permits reach `maxPermits`. A generation counter ensures only the most recent throttle-down drives recovery, so a stale fiber cannot interfere. Recovery fibers are scoped to the client's lifetime and interrupted when the layer is torn down.
 
-**Separate retry schedules,** each with its own budget: 429 (exponential backoff, `max-429-retries`), Cloudflare 403 (fixed delay, `max-cf-retries`), transient connection errors (exponential backoff, `max-connection-retries`). Non-Cloudflare 403 and 404 are permanent and never retried.
+**Separate retry schedules,** each with its own budget: 429 (exponential backoff, `max-429-retries`), Cloudflare 403 (fixed delay, `max-cf-retries`), transient connection errors (exponential backoff, `max-connection-retries`), and a gateway's 5xx, 502 to 504 and 520 to 524 (jittered exponential backoff, `max-server-error-retries`; why not 500: [0032](0032-a-streak-of-server-errors-is-an-outage.md)). Non-Cloudflare 403, 404 and other 5xx, 500 among them, are never retried.
 
 **Cumulative stats flushing.** Every `stats-flush-interval-seconds` a daemon fiber upserts one `client_stats` row per session, overwriting the previous snapshot with cumulative totals, unless the totals match the last successful write. An open throttle does not count as a change: its duration reaches the totals when it closes, so a throttle that never closes cannot keep the writes going, at the cost of a stop mid-recovery losing the open part if nothing else changed since the last write. The throttle configuration is inserted once into `client_config` on first flush and referenced by FK. A final flush runs in the scope finaliser under the same rule, so stats survive a non-graceful shutdown with at most one interval's loss. An idle server has to skip those writes for its Neon compute to suspend, which takes 5 quiet minutes: a write on every tick would hold it awake indefinitely (#420).
 

@@ -39,10 +39,11 @@ Write one when the decision is hard to reverse, involves a real trade-off, or ha
 | [0029](0029-an-interval-schedule-fires-at-the-tick-nearest-its-time.md) | An interval schedule fires at the tick nearest its time | Accepted, 2026-11-10 |
 | [0030](0030-a-cron-schedule-fires-each-wall-clock-time-once.md) | A cron schedule fires each wall-clock time once | Accepted, 2026-11-11 |
 | [0031](0031-stay-with-magnum.md) | Stay with Magnum for SQL access | Accepted, 2026-03-14 |
+| [0032](0032-a-streak-of-server-errors-is-an-outage.md) | A streak of server errors across URLs is an outage; one failing URL is not | Accepted, 2026-12-07 |
 
 ## By area
 
-- **`ChessComClient` and its HTTP layer:** 0012 (the throttle; supersedes 0001), 0004 (fan-out cap), 0005 (gzip, timeouts, pool), 0006 (what the pacing EMA measures), 0019 (a reported 404).
+- **`ChessComClient` and its HTTP layer:** 0012 (the throttle; supersedes 0001), 0004 (fan-out cap), 0005 (gzip, timeouts, pool), 0006 (what the pacing EMA measures), 0019 (a reported 404), 0032 (server errors, outages).
 - **Response cache and body store:** 0007 (caching, conditional GETs, retention), 0008 (bodies outside Postgres), 0009 (deadlines, the S3 budget).
 - **Names, renames and identity:** 0010 (rename recovery; its tombstones superseded by 0016), 0016, 0017 (what earns a history table), 0020 (name claims, advisory locks).
 - **Club membership:** 0017 (a relationship's two ends), 0021 (the ends as windows, roster coverage), 0022 (closed accounts, their club lists), 0023 (memberships inferred from matches), 0026 (a join the rows cannot place), 0027 (a verdict the rows cannot hold).

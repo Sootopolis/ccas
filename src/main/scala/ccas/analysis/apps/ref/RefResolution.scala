@@ -87,7 +87,7 @@ private[ref] object RefResolution {
           }
         } yield result
       case e: NetworkUnavailableException =>
-        // Systemic network/DNS outage (survived the client's retry schedule), not this player's fault. Abort the run
+        // Systemic outage, the network's or Chess.com's (ADR 0032), not this player's fault. Abort the run
         // instead of recording a bogus ApiError skip that would suppress the player for 3 days; the next run retries.
         ZIO.fail(e)
       case error =>
@@ -302,7 +302,7 @@ private[ref] object RefResolution {
           }
         } yield result
       case e: NetworkUnavailableException =>
-        // Systemic network/DNS outage — abort rather than record a bogus ApiError skip (symmetric to resolvePlayer).
+        // Systemic outage — abort rather than record a bogus ApiError skip (symmetric to resolvePlayer).
         ZIO.fail(e)
       case error =>
         for {

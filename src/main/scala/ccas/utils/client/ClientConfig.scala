@@ -34,12 +34,15 @@ final case class ClientConfig(
   // retry limits
   max429Retries: Int,
   maxCfRetries: Int,
-  maxConnectionRetries: Int
+  maxConnectionRetries: Int,
+  // server errors (#579)
+  serverErrorRetryBaseSecs: Int,
+  maxServerErrorRetries: Int
 ) derives DbCodec {
 
   def computeHash: String = {
     val canonical =
-      s"${recoveryTiers.mkString(",")}|$minRequestDelayMs|$cooldownSecs|$cfCooldownSecs|$minTierObservationSecs|$failureWindowSize|$failureThreshold|$minSampleSize|$retryBaseSecs|$cfRetrySecs|$connectionRetryBaseSecs|$max429Retries|$maxCfRetries|$maxConnectionRetries|$emaTauMs"
+      s"${recoveryTiers.mkString(",")}|$minRequestDelayMs|$cooldownSecs|$cfCooldownSecs|$minTierObservationSecs|$failureWindowSize|$failureThreshold|$minSampleSize|$retryBaseSecs|$cfRetrySecs|$connectionRetryBaseSecs|$max429Retries|$maxCfRetries|$maxConnectionRetries|$emaTauMs|$serverErrorRetryBaseSecs|$maxServerErrorRetries"
     val digest = MessageDigest.getInstance("SHA-256")
     val bytes  = digest.digest(canonical.getBytes(StandardCharsets.UTF_8))
     bytes.map(b => String.format("%02x", b)).mkString
@@ -67,7 +70,9 @@ object ClientConfig {
               connection_retry_base_secs INT NOT NULL,
               max429_retries             INT NOT NULL,
               max_cf_retries             INT NOT NULL,
-              max_connection_retries     INT NOT NULL
+              max_connection_retries     INT NOT NULL,
+              server_error_retry_base_secs INT NOT NULL,
+              max_server_error_retries   INT NOT NULL
             )""".update.run()
     }
 
@@ -86,13 +91,15 @@ object ClientConfig {
                 cooldown_secs, cf_cooldown_secs, min_tier_observation_secs,
                 failure_window_size, failure_threshold, min_sample_size,
                 retry_base_secs, cf_retry_secs, connection_retry_base_secs,
-                max429_retries, max_cf_retries, max_connection_retries
+                max429_retries, max_cf_retries, max_connection_retries,
+                server_error_retry_base_secs, max_server_error_retries
               ) VALUES (
                 $hash, ${item.recoveryTiers}, ${item.minRequestDelayMs}, ${item.emaTauMs},
                 ${item.cooldownSecs}, ${item.cfCooldownSecs}, ${item.minTierObservationSecs},
                 ${item.failureWindowSize}, ${item.failureThreshold}, ${item.minSampleSize},
                 ${item.retryBaseSecs}, ${item.cfRetrySecs}, ${item.connectionRetryBaseSecs},
-                ${item.max429Retries}, ${item.maxCfRetries}, ${item.maxConnectionRetries}
+                ${item.max429Retries}, ${item.maxCfRetries}, ${item.maxConnectionRetries},
+                ${item.serverErrorRetryBaseSecs}, ${item.maxServerErrorRetries}
               ) ON CONFLICT (config_hash) DO NOTHING""".update.run()
           sql"SELECT config_id FROM client_config WHERE config_hash = $hash".query[Long].run().head
         }

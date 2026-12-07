@@ -112,6 +112,8 @@ object ServerEnvKeys {
     ServerEnvKey("CHESS_COM_API_MAX_429_RETRIES", "Max 429 retries (default 5)", ChessComClient, Plain, Free),
     ServerEnvKey("CHESS_COM_API_MAX_CF_RETRIES", "Max Cloudflare-403 retries (default 2)", ChessComClient, Plain, Free),
     ServerEnvKey("CHESS_COM_API_MAX_CONNECTION_RETRIES", "Max connection-error retries (default 3)", ChessComClient, Plain, Free),
+    ServerEnvKey("CHESS_COM_API_SERVER_ERROR_RETRY_BASE_SECONDS", "Gateway-5xx retry base s (default 2)", ChessComClient, Plain, Free),
+    ServerEnvKey("CHESS_COM_API_MAX_SERVER_ERROR_RETRIES", "Max gateway-5xx retries (default 4)", ChessComClient, Plain, Free),
     ServerEnvKey("CHESS_COM_API_STATS_FLUSH_INTERVAL_SECONDS", "Client-stats flush interval s (default 30)", ChessComClient, Plain, Free),
     // Response-body store (#191): where cached Chess.com bodies live. The s3-* keys are only consulted when backend = s3.
     // The backend's choices are the cases of `BodyStore.build`'s match, kept in step by hand.

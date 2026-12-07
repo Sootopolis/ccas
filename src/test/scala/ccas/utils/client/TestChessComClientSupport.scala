@@ -62,6 +62,7 @@ object TestChessComClientSupport {
       activeRef        <- Ref.make(0)
       rateLimitGate    <- Semaphore.make(1)
       lastReqRef       <- Ref.make(0L)
+      streakRef        <- Ref.make(ServerErrorStreak.answered)
       recoveryFiberRef <- Ref.make(Option.empty[Fiber.Runtime[Throwable, Unit]])
       // Mirror `ChessComClient.live`: interrupt the in-flight recovery fiber when the scope closes, so a throttled
       // client doesn't leak its recovery daemon past the test scope.
@@ -78,6 +79,8 @@ object TestChessComClientSupport {
         max429Retries = max429Retries,
         maxCfRetries = maxCfRetries,
         maxConnectionRetries = maxConnectionRetries,
+        serverErrorRetryBase = retryBase,
+        maxServerErrorRetries = 2,
         failureWindowSize = failureWindowSize,
         failureThreshold = failureThreshold,
         minSampleSize = 10,
@@ -89,7 +92,8 @@ object TestChessComClientSupport {
         stateRef = stateRef,
         activeRef = activeRef,
         rateLimitGate = rateLimitGate,
-        lastRequestRef = lastReqRef
+        lastRequestRef = lastReqRef,
+        serverErrorStreakRef = streakRef
       )
     } yield {
       val driver = new ZClient.Driver[Any, Scope, Throwable] {
@@ -153,6 +157,12 @@ object TestChessComClientSupport {
       permits = 5
     ).map(_._1)
 
+  /** A client to which Chess.com answers every request with a 500, which is not retried, so a run reaches the
+    * [[ServerErrorStreak]] outage at its fifth different URL without waiting on any clock.
+    */
+  def serverErrorClient: ZIO[Scope & PostgresClient & BodyStore, Nothing, ChessComClient] =
+    makeClient(handler = _ => ZIO.succeed(Response(status = Status.InternalServerError)), permits = 5).map(_._1)
+
   /** Whether a run ended on the outage the client raises once its connection retries run out. */
   def isNetworkUnavailable(exit: Exit[Throwable, Any]): Boolean =
     exit.causeOption.exists(_.failures.exists(_.isInstanceOf[NetworkUnavailableException]))
@@ -195,6 +205,7 @@ object TestChessComClientSupport {
       activeRef     <- Ref.make(0)
       rateLimitGate <- Semaphore.make(1)
       lastReqRef    <- Ref.make(0L)
+      streakRef     <- Ref.make(ServerErrorStreak.answered)
       // No scope finalizer for this ref (unlike `makeClient`/`ChessComClient.live`): `fakeClient` isn't scoped. Safe
       // because it never drives a throttle-down — default `permits = 1` keeps `currentMax` at 1 (throttle-down needs
       // `currentMax > 1`) and route fakes return no 429s, so no recovery fiber is ever forked. Use `makeClient` for
@@ -230,7 +241,8 @@ object TestChessComClientSupport {
         stateRef = stateRef,
         activeRef = activeRef,
         rateLimitGate = rateLimitGate,
-        lastRequestRef = lastReqRef
+        lastRequestRef = lastReqRef,
+        serverErrorStreakRef = streakRef
       )
       ChessComClient(
         client = ZClient.fromDriver(driver),
@@ -250,6 +262,8 @@ object TestChessComClientSupport {
           max429Retries = 5,
           maxCfRetries = 2,
           maxConnectionRetries = 3,
+          serverErrorRetryBase = 1.second,
+          maxServerErrorRetries = 4,
           failureWindowSize = 20,
           failureThreshold = 0.2,
           minSampleSize = 10,
