@@ -73,17 +73,19 @@ object ClubAdmin {
     * safe; in pathological cases (different sets) the result is the union of both, which is acceptable since
     * `ClubDataApp` will reconcile on its next refresh.
     */
-  def replaceForClub(clubId: ClubId, playerIds: Set[PlayerId]): ZIO[PostgresClient, Throwable, Unit] =
-    withTransaction {
-      deleteByClub(clubId) *>
-        ZIO.whenDiscard(playerIds.nonEmpty) {
-          connectZIO {
-            batchUpdate(playerIds.map(pid => ClubAdmin(clubId, pid))) { item =>
-              sql"""INSERT INTO club_admin (club_id, player_id) VALUES (${item.clubId}, ${item.playerId})
-                    ON CONFLICT (club_id, player_id) DO NOTHING""".update
-            }
-          }
+  def replaceForClub(clubId: ClubId, playerIds: Set[PlayerId]): ZIO[PostgresClient, Throwable, BatchUpdateResult] =
+    withTransaction(deleteByClub(clubId) *> addForClub(clubId, playerIds))
+
+  /** Adds admins to a club without removing any. Tolerates the same concurrent writers as [[replaceForClub]]. */
+  def addForClub(clubId: ClubId, playerIds: Set[PlayerId]): ZIO[PostgresClient, SQLException, BatchUpdateResult] =
+    if (playerIds.isEmpty) { ZIO.succeed(BatchUpdateResult.Success(0)) }
+    else {
+      connectZIO {
+        batchUpdate(playerIds.map(pid => ClubAdmin(clubId, pid))) { item =>
+          sql"""INSERT INTO club_admin (club_id, player_id) VALUES (${item.clubId}, ${item.playerId})
+                ON CONFLICT (club_id, player_id) DO NOTHING""".update
         }
+      }
     }
 
   def selectPlayerIdsForSizableClubs(

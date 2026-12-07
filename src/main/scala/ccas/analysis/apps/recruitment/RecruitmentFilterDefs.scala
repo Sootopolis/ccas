@@ -198,7 +198,9 @@ private[recruitment] object RecruitmentFilterDefs {
     * non-over-administered club.
     *
     * Slugs whose `ApiClub.get` fails (e.g. a Chess.com internal-error 404) are recorded in `runCtx.failedAdminSlugs`
-    * and skipped for the rest of the run; a network outage fails the candidate's evaluation instead, and so the run.
+    * and skipped for the rest of the run; a network outage fails the candidate's evaluation instead, and so the run. An
+    * admin whose look-up fails is not a failed club: the admins that resolved are stored, and later candidates are
+    * checked against them.
     */
   object CheckAdminOfDiscoveredClub extends RecruitmentFilter {
     def apply(env: FilterEnv): RIO[PostgresClient, FilterResult] =
@@ -278,18 +280,17 @@ private[recruitment] object RecruitmentFilterDefs {
         rejected <-
           if (!passesGate(apiClub.membersCount, apiClub.admin.size, latestMatchAt, min, cutoff)) ZIO.succeed(false)
           else {
-            // Resolve + persist admin rows. The returned set is the canonical admin set for this club —
-            // we both store it (for future early-prune runs) and consume it for the rejection check.
-            // We only reach here from the empty-admin-rows branch, so existingAdminIds is always empty.
-            val adminUsernames = apiClub.adminUsernames
+            // Resolve + persist admin rows, then check the candidate against the admins now on record, which future
+            // early-prune runs read too. No admin rows are passed in: none are held under this slug, though a rename
+            // can land on a club id that holds some.
             ClubAdminResolver
               .resolveAndPersistAdmins(
                 client = run.client,
                 clubId = apiClub.clubId,
-                adminUsernames = adminUsernames,
+                adminUsernames = apiClub.adminUsernames,
                 existingAdminIds = Set.empty
               )
-              .map(_.contains(candidatePlayerId))
+              .map(_.onRecord.contains(candidatePlayerId))
           }
       } yield rejected).catchAll { error =>
         NetworkUnavailableException.recoverUnless(error) {
