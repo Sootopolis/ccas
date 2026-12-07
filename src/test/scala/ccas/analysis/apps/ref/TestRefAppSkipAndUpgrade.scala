@@ -3,16 +3,21 @@ package ccas.analysis.apps.ref
 import java.time.{Duration, Instant}
 import java.time.temporal.ChronoUnit
 
-import zio.Scope
-import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
+import zio.{Clock, Scope, ZLayer}
+import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
-import RefUtils.RetryWindows
+import RefUtils.{RefContext, RetryWindows, UnresolvedPlayer}
 import TestRefAppSupport.*
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
 import ccas.analysis.tables.*
-import ccas.api.misc.subtypes.{ClubMatchId, TournamentSlug}
-import ccas.utils.sql.FreshSchemaLayer
+import ccas.api.club.ApiClubMatches
+import ccas.api.misc.enums.PlayerStatusCategory.Active
+import ccas.api.misc.subtypes.{ClubMatchId, ClubSlug, TournamentSlug, Username}
+import ccas.api.player.ApiPlayerMatches
+import ccas.utils.ProgressDisplay
+import ccas.utils.client.BodyStore
+import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
 
@@ -42,8 +47,254 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     testWritesNotFoundSkipForClubWithCanonical404,
     testWritesApiErrorSkipForClubWithTransient404,
     testClubSkipWindowFromInstantGiven,
-    testPlayerSkipWindowFromInstantGiven
+    testPlayerSkipWindowFromInstantGiven,
+    testNotFoundPlayerStaysSkippedUnderTheSameName,
+    testRenamedNotFoundPlayerIsRetriedUnderTheNewName,
+    testNotFoundClubStaysSkippedUntilSomethingNew,
+    testNotFoundClubIsRetriedOnANewerName,
+    testNotFoundClubIsRetriedAfterClubDataRefreshesIt,
+    testNotFoundClubReadsAnUnchangedListing,
+    testApiErrorPlayerReadsAnUnchangedListing,
+    testReadListingSkipStillPassesOverAnUnchangedListing,
+    testSkipIsDatedFromThePoolRead,
+    testNoDataSkipStaysNoDataOnAnUnchangedListing
   )
+
+  // The reviewer's case: ClubData records alice's new name after the pool was read, and rename recovery misses it.
+  private def testSkipIsDatedFromThePoolRead =
+    test("a skip is dated from when the run read its pool, so a name recorded later in the run counts as new") {
+      for {
+        _          <- seedDb
+        poolReadAt <- Clock.instant.map(_.truncatedTo(ChronoUnit.MICROS))
+        renamedAt  <- Clock.instant
+        _          <- Player.updateCurrentState(Player(pid0, t0, Username("alice-2"), Active, None, renamedAt))
+        client <- fakeChessComClient(
+          Map.empty,
+          notFound = Map(
+            "player/alice/matches" -> reportedNotFoundBody("Player", "alice"),
+            "player/alice-2"       -> reportedNotFoundBody("Player", "alice-2") // so recovery can't verify it
+          )
+        )
+        ctx <- RefContext.make(client, forceSkipped = false)
+        _ <- RefResolution
+          .resolvePlayer(ctx, UnresolvedPlayer(pid0, Username("alice")), poolReadAt)
+          .provideSomeLayer[PostgresClient](ZLayer.succeed(ProgressDisplay.make(enabled = false)))
+        skip    <- PlayerRefSkip.selectId(pid0)
+        now     <- Clock.instant
+        nextRun <- RefApp.selectUnresolvedPlayers(forceSkipped = false, now)
+      } yield assertTrue(
+        skip.map(_.reason).contains(RefSkipReason.NotFound),
+        skip.map(_.lastAttempted).contains(poolReadAt),
+        nextRun.find(_.playerId == pid0).map(_.username).contains(Username("alice-2"))
+      )
+    }
+
+  private def testNoDataSkipStaysNoDataOnAnUnchangedListing =
+    test("a subject skipped for having no matches stays NoData when its listings come back unchanged") {
+      for {
+        _      <- seedDb
+        client <- fakeChessComClient(Map.empty) // every listing empty
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        now    <- Clock.instant
+        lapsed = now.minus(Duration.ofDays(RetryWindows.NoData + 1))
+        _      <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.NoData, None, lapsed))
+        _      <- PlayerRefSkip.upsert(PlayerRefSkip(pid0, RefSkipReason.NoData, None, lapsed))
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        club   <- ClubRefSkip.selectId(clubId0)
+        player <- PlayerRefSkip.selectId(pid0)
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        club.map(_.reason).contains(RefSkipReason.NoData),
+        club.exists(_.lastAttempted.isAfter(lapsed)),
+        player.map(_.reason).contains(RefSkipReason.NoData),
+        player.exists(_.lastAttempted.isAfter(lapsed)),
+        // the shortcut renewed them: re-reading an empty listing would also give NoData
+        logged.contains("Club-matches listings unchanged (skipped candidate iteration): 1"),
+        logged.contains("Player listings unchanged (skipped candidate iteration): matches=1, tournaments=1")
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
+
+  private val longAfter = Duration.ofDays(3650)
+
+  private def testNotFoundPlayerStaysSkippedUnderTheSameName =
+    test(
+      "a player skipped as not found stays skipped, however long ago, while the name that 404'd is still the one we hold"
+    ) {
+      for {
+        _         <- seedDb
+        attempted <- Clock.instant // after seeding, so the name we hold is the one that 404'd
+        _         <- PlayerRefSkip.upsert(PlayerRefSkip(pid0, RefSkipReason.NotFound, None, attempted))
+        later     <- RefApp.selectUnresolvedPlayers(forceSkipped = false, attempted.plus(longAfter))
+        forced    <- RefApp.selectUnresolvedPlayers(forceSkipped = true, attempted)
+      } yield assertTrue(!later.exists(_.playerId == pid0), forced.exists(_.playerId == pid0))
+    }
+
+  private def testRenamedNotFoundPlayerIsRetriedUnderTheNewName =
+    test("a renamed player skipped as not found is retried under the new name on the next run") {
+      val matchJson = apiDailyMatchJson(
+        matchId = matchId1,
+        team1Club = "our-club",
+        team2Club = "other-club",
+        team1Players = List(("alice-2", 3)),
+        team2Players = List(("opponent1", 1))
+      )
+      for {
+        _ <- seedDb
+        before <- fakeChessComClient(
+          Map.empty,
+          notFound = Map("player/alice/matches" -> reportedNotFoundBody("Player", "alice"))
+        )
+        _       <- runPopulate(before, forceSkipped = false, upgradeRefs = false)
+        skipped <- PlayerRefSkip.selectId(pid0)
+        renamed <- Clock.instant
+        _       <- Player.updateCurrentState(Player(pid0, t0, Username("alice-2"), Active, None, renamed))
+        after <- fakeChessComClient(
+          Map(
+            "player/alice-2/matches" -> apiPlayerMatchesJson(List((matchId1, Some(3)))),
+            s"match/$matchId1"       -> matchJson
+          )
+        )
+        _         <- runPopulate(after, forceSkipped = false, upgradeRefs = false)
+        ref       <- PlayerMatchRef.selectId(pid0)
+        skipAfter <- PlayerRefSkip.selectId(pid0)
+      } yield assertTrue(
+        skipped.map(_.reason).contains(RefSkipReason.NotFound),
+        ref.map(_.boardIdx).contains(3),
+        skipAfter.isEmpty
+      )
+    }
+
+  private def testNotFoundClubStaysSkippedUntilSomethingNew =
+    test(
+      "a club skipped as not found stays skipped, however long ago, while it holds the same name and ClubData has not refreshed it since"
+    ) {
+      for {
+        _         <- seedDb
+        attempted <- Clock.instant
+        _         <- Club.updateFetchedAt(clubId0, attempted.minusSeconds(60))
+        _         <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.NotFound, None, attempted))
+        _      <- ClubRefSkip.upsert(ClubRefSkip(clubId1, RefSkipReason.NotFound, None, attempted)) // never refreshed
+        later  <- RefApp.selectUnresolvedClubs(forceSkipped = false, attempted.plus(longAfter))
+        forced <- RefApp.selectUnresolvedClubs(forceSkipped = true, attempted)
+      } yield assertTrue(
+        !later.exists(c => c.clubId == clubId0 || c.clubId == clubId1),
+        forced.exists(_.clubId == clubId0),
+        forced.exists(_.clubId == clubId1)
+      )
+    }
+
+  private def testNotFoundClubIsRetriedOnANewerName =
+    test("a club skipped as not found is retried as soon as a newer name is recorded for it") {
+      for {
+        _         <- seedDb
+        attempted <- Clock.instant
+        _         <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.NotFound, None, attempted))
+        _         <- Club.upsert(Club(clubId0, t0, ClubSlug("our-club-2"), "Club 0", None, None, None))
+        clubs     <- RefApp.selectUnresolvedClubs(forceSkipped = false, attempted)
+      } yield assertTrue(clubs.find(_.clubId == clubId0).map(_.slug).contains(ClubSlug("our-club-2")))
+    }
+
+  private def testNotFoundClubIsRetriedAfterClubDataRefreshesIt =
+    test("a club skipped as not found is retried as soon as ClubData refreshes it") {
+      for {
+        _         <- seedDb
+        attempted <- Clock.instant
+        _         <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.NotFound, None, attempted))
+        _         <- Club.updateFetchedAt(clubId0, attempted.plusSeconds(1))
+        clubs     <- RefApp.selectUnresolvedClubs(forceSkipped = false, attempted.plusSeconds(2))
+      } yield assertTrue(clubs.exists(_.clubId == clubId0))
+    }
+
+  // ClubData caches the listing as it refreshes the club, so MatchRef finds it unchanged, though it never read it.
+  private def testNotFoundClubReadsAnUnchangedListing =
+    test("a club retried after a not-found skip reads its match listing even when the cache holds it unchanged") {
+      val matchJson = apiDailyMatchJson(
+        matchId = matchId1,
+        team1Club = "our-club",
+        team2Club = "other-club",
+        team1Players = List(("player1", 1)),
+        team2Players = List(("player2", 2))
+      )
+      for {
+        _ <- seedDb
+        before <- fakeChessComClient(
+          Map.empty,
+          notFound = Map("club/our-club/matches" -> reportedNotFoundBody("Club", "our-club"))
+        )
+        _       <- runPopulate(before, forceSkipped = false, upgradeRefs = false)
+        skipped <- ClubRefSkip.selectId(clubId0)
+        after <- fakeChessComClient(
+          Map("club/our-club/matches" -> apiClubMatchesJson(List(matchId1)), s"match/$matchId1" -> matchJson)
+        )
+        _         <- after.getResult[ApiClubMatches](ApiClubMatches.getUrl(clubSlug0)) // ClubData's refresh
+        refreshed <- Clock.instant
+        _         <- Club.updateFetchedAt(clubId0, refreshed)
+        _         <- runPopulate(after, forceSkipped = false, upgradeRefs = false)
+        ref       <- ClubMatchRef.selectId(clubId0)
+        skipAfter <- ClubRefSkip.selectId(clubId0)
+      } yield assertTrue(
+        skipped.map(_.reason).contains(RefSkipReason.NotFound),
+        ref.map(_.matchId).contains(ClubMatchId.wrap(matchId1)),
+        skipAfter.isEmpty
+      )
+    }
+
+  private def testApiErrorPlayerReadsAnUnchangedListing =
+    test("a player retried after an ApiError skip reads their listings even when the cache holds them unchanged") {
+      val matchJson = apiDailyMatchJson(
+        matchId = matchId1,
+        team1Club = "our-club",
+        team2Club = "other-club",
+        team1Players = List(("alice", 3)),
+        team2Players = List(("opponent1", 1))
+      )
+      for {
+        _ <- seedDb
+        client <- fakeChessComClient(
+          Map(
+            "player/alice/matches" -> apiPlayerMatchesJson(List((matchId1, Some(3)))),
+            s"match/$matchId1"     -> matchJson
+          )
+        )
+        _   <- client.getResult[ApiPlayerMatches](ApiPlayerMatches.getUrl(Username("alice"))) // History's seeding
+        now <- Clock.instant
+        lapsed = now.minus(Duration.ofDays(RetryWindows.ApiError + 1))
+        _         <- PlayerRefSkip.upsert(PlayerRefSkip(pid0, RefSkipReason.ApiError, None, lapsed))
+        _         <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        ref       <- PlayerMatchRef.selectId(pid0)
+        skipAfter <- PlayerRefSkip.selectId(pid0)
+      } yield assertTrue(ref.map(_.boardIdx).contains(3), skipAfter.isEmpty)
+    }
+
+  private def testReadListingSkipStillPassesOverAnUnchangedListing =
+    test("a skip from reading a listing still lets MatchRef pass over the same listing unchanged") {
+      val matchJson = apiDailyMatchJson(
+        matchId = matchId1,
+        team1Club = "our-club",
+        team2Club = "other-club",
+        team1Players = List(("player1", 1)),
+        team2Players = List(("player2", 2))
+      )
+      val listings = Map("club/our-club/matches" -> apiClubMatchesJson(List(matchId1)))
+      for {
+        _       <- seedDb
+        before  <- fakeChessComClient(listings) // the match can't be loaded yet
+        _       <- runPopulate(before, forceSkipped = false, upgradeRefs = false)
+        skipped <- ClubRefSkip.selectId(clubId0)
+        now     <- Clock.instant
+        lapsed = now.minus(Duration.ofDays(RetryWindows.ResolutionFailed + 1))
+        _       <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.ResolutionFailed, None, lapsed))
+        after   <- fakeChessComClient(listings + (s"match/$matchId1" -> matchJson))
+        _       <- runPopulate(after, forceSkipped = false, upgradeRefs = false)
+        ref     <- ClubMatchRef.selectId(clubId0)
+        retried <- ClubRefSkip.selectId(clubId0)
+      } yield assertTrue(
+        skipped.map(_.reason).contains(RefSkipReason.ResolutionFailed),
+        ref.isEmpty,
+        retried.map(_.reason).contains(RefSkipReason.ResolutionFailed),
+        retried.exists(_.lastAttempted.isAfter(lapsed))
+      )
+    }
 
   private val lastAttempted = Instant.parse("2026-01-01T00:00:00Z")
   private val noDataLapses  = lastAttempted.plus(Duration.ofDays(RetryWindows.NoData))

@@ -27,39 +27,39 @@ private[ref] object RefUtils {
     case SkipPlayer // player ID mismatch — don't try more matches/tournaments
   }
 
+  object ResolveResult {
+
+    /** What a listing unchanged since an earlier skip yields again, so `NoData` stays `NoData`. One skip covers both of
+      * a player's listings, so after a mixed outcome this is a best guess for the one that is unchanged.
+      */
+    def ofEarlierSkip(earlier: RefSkipReason): ResolveResult =
+      if (earlier == RefSkipReason.NoData) { NoData }
+      else { NotFound }
+  }
+
+  /** No window for `NotFound`: a name that 404'd is asked about again only once something new is known (#577). */
   object RetryWindows {
     val NoData: Long           = 14 // days
-    val NotFound: Long         = 30
     val IdMismatch: Long       = 90
     val ResolutionFailed: Long = 7
     val ApiError: Long         = 3
 
-    private def cutoff(reason: RefSkipReason, now: Instant): Instant = {
-      val days = reason match {
-        case RefSkipReason.NoData           => NoData
-        case RefSkipReason.NotFound         => NotFound
-        case RefSkipReason.IdMismatch       => IdMismatch
-        case RefSkipReason.ResolutionFailed => ResolutionFailed
-        case RefSkipReason.ApiError         => ApiError
-      }
-      now.minus(days, ChronoUnit.DAYS)
-    }
-
     case class Cutoffs(
       noData: Instant,
-      notFound: Instant,
       idMismatch: Instant,
       resolutionFailed: Instant,
       apiError: Instant
     )
 
-    def allCutoffs(now: Instant): Cutoffs = Cutoffs(
-      noData = cutoff(RefSkipReason.NoData, now),
-      notFound = cutoff(RefSkipReason.NotFound, now),
-      idMismatch = cutoff(RefSkipReason.IdMismatch, now),
-      resolutionFailed = cutoff(RefSkipReason.ResolutionFailed, now),
-      apiError = cutoff(RefSkipReason.ApiError, now)
-    )
+    def allCutoffs(now: Instant): Cutoffs = {
+      def daysBefore(days: Long) = now.minus(days, ChronoUnit.DAYS)
+      Cutoffs(
+        noData = daysBefore(NoData),
+        idMismatch = daysBefore(IdMismatch),
+        resolutionFailed = daysBefore(ResolutionFailed),
+        apiError = daysBefore(ApiError)
+      )
+    }
   }
 
   /** `forceSkipped` retries a subject skipped before even when its listing is unchanged since. */
@@ -73,8 +73,8 @@ private[ref] object RefUtils {
     val playersResolvedDb: Ref[Int],
     val playersResolvedApi: Ref[Int],
     val playersMismatched: Ref[Int],
-    val playersSkippedNew: Ref[Int],
-    val clubsSkippedNew: Ref[Int],
+    val playersSkippedNew: Ref[Map[RefSkipReason, Int]],
+    val clubsSkippedNew: Ref[Map[RefSkipReason, Int]],
     val newTournamentRefPlayerIds: Ref[Set[PlayerId]],
     val playerMatchesUnchanged: Ref[Int],
     val playerTournamentsUnchanged: Ref[Int],
@@ -99,8 +99,8 @@ private[ref] object RefUtils {
         playersResolvedDb <- Ref.make(0)
         playersResolvedApi         <- Ref.make(0)
         playersMismatched          <- Ref.make(0)
-        playersSkippedNew          <- Ref.make(0)
-        clubsSkippedNew            <- Ref.make(0)
+        playersSkippedNew          <- Ref.make(Map.empty[RefSkipReason, Int])
+        clubsSkippedNew            <- Ref.make(Map.empty[RefSkipReason, Int])
         newTournamentRefPlayerIds  <- Ref.make(Set.empty[PlayerId])
         playerMatchesUnchanged     <- Ref.make(0)
         playerTournamentsUnchanged <- Ref.make(0)

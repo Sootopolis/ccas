@@ -26,7 +26,9 @@ Never infer an account's status or history from its name: these patterns are obs
 
 After a rename the old username 404s, and may later answer for whoever registers it. The API has no lookup by player id, so a renamed account is found again only through a page that shows its new name, such as a match board or a tournament ([0010](adr/0010-rename-recovery-for-usernames-and-club-slugs.md), superseded in part). Identify a player by `player_id`, never by username ([0016](adr/0016-identity-is-the-id-names-are-observations.md)).
 
-*2026-05-07 ([#23](https://github.com/Sootopolis/ccas/issues/23)).*
+Asking again under a name that 404'd has not found the account again: what found it was a page showing its new name, such as a club's admin list. Wait for a new name before asking again.
+
+*2026-05-07 ([#23](https://github.com/Sootopolis/ccas/issues/23)). On 2026-12-05, 93 player names that had 404'd in MatchRef within the previous 11 days were asked again: 85 still 404'd, 7 had been given new names by other jobs (6 through ClubData's admin lists, 1 through Recruitment), and 1 answered under the old name with no matches, possibly for another account ([#577](https://github.com/Sootopolis/ccas/issues/577)).*
 
 ## Clubs
 
