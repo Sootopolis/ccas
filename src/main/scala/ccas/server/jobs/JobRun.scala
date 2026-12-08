@@ -5,6 +5,7 @@ import java.time.Instant
 
 import com.augustnagro.magnum.*
 import zio.ZIO
+import zio.json.JsonCodec
 
 import ccas.analysis.tables.RunTrigger
 import ccas.analysis.tables.RunTrigger.given
@@ -27,6 +28,9 @@ final case class JobRun(
   completedAt: Option[Instant],
   error: Option[String]
 ) derives DbCodec
+
+/** How a job ended, as its `job_run` row records it. */
+final case class JobOutcome(status: JobRunStatus, completedAt: Instant, error: Option[String]) derives JsonCodec
 
 object JobRun {
 
@@ -87,19 +91,17 @@ object JobRun {
           """.update.run()
     }
 
-  def updateStatus(
-    id: JobRunId,
-    status: JobRunStatus,
-    completedAt: Option[Instant],
-    error: Option[String]
-  ): ZIO[PostgresClient, SQLException, Int] =
+  // `WHERE status = Running` makes a repeated write a no-op, so a boot can record a saved outcome without knowing
+  // whether it landed before the server stopped (ADR 0033).
+  def recordOutcome(id: JobRunId, outcome: JobOutcome): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
-      sql"""UPDATE job_run SET status = $status, completed_at = $completedAt, error = $error
-             WHERE id = $id""".update.run()
+      val running = JobRunStatus.Running
+      sql"""UPDATE job_run SET status = ${outcome.status}, completed_at = ${outcome.completedAt}, error = ${outcome.error}
+             WHERE id = $id AND status = $running""".update.run()
     }
 
   // `completedAt` is supplied by the caller (from `Clock.instant`) rather than the database's clock so every job
-  // timestamp comes from the one testable app clock — consistent with `startedAt` / `updateStatus`, and skew-free
+  // timestamp comes from the one testable app clock — consistent with `startedAt` / `recordOutcome`, and skew-free
   // against the DB host.
   def markOrphansAsFailed(completedAt: Instant): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
@@ -107,17 +109,5 @@ object JobRun {
       val running = JobRunStatus.Running
       sql"""UPDATE job_run SET status = $failed, completed_at = $completedAt, error = 'Service restarted'
             WHERE status = $running""".update.run()
-    }
-
-  // Flip a job to Cancelled — the terminal write when an operator interrupts a running job (see JobRunner.cancel). The
-  // `WHERE status = Running` guard makes it a no-op if the job already reached Completed/Failed between the interrupt
-  // request and this write, so a cancel can never clobber a genuine terminal outcome. Returns rows affected (0 or 1).
-  // `completedAt` comes from the caller's `Clock.instant` for the same clock-consistency reason as `markOrphansAsFailed`.
-  def markCancelled(id: JobRunId, completedAt: Instant): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      val cancelled = JobRunStatus.Cancelled
-      val running   = JobRunStatus.Running
-      sql"""UPDATE job_run SET status = $cancelled, completed_at = $completedAt, error = 'Cancelled by operator'
-            WHERE id = $id AND status = $running""".update.run()
     }
 }
