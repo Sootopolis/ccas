@@ -177,14 +177,15 @@ object TestJobFollower extends ZIOSpecDefault {
         code     <- follower.followJob("job-1")
       } yield assertTrue(code == 1)
     },
-    test("a log that ends on a Running job exits 1 and names a shutdown or a lost outcome, not an unexpected status") {
+    test("a log that ends on a Running job exits 1 and names a shutdown, not an unexpected status") {
       for {
         follower <- followerWith("Running", None, List("partial output"))
         code     <- follower.followJob("job-1")
         err      <- TestConsole.outputErr
       } yield assertTrue(
         code == 1,
-        err.exists(line => line.contains("server is stopping") && line.contains("could not record")),
+        err.exists(_.contains("server is stopping")),
+        !err.exists(_.contains("could not record")),
         err.exists(_.contains("ccas jobs")),
         !err.exists(_.contains("unexpected status"))
       )

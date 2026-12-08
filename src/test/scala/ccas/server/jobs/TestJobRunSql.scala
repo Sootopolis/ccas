@@ -17,14 +17,13 @@ object TestJobRunSql extends ZIOSpecDefault {
   override def spec: Spec[Any, Throwable] = suite("TestJobRunSql")(
     testInsertAndSelectId,
     testSelectIdMissing,
-    testUpdateStatusChangesFields,
+    testRecordOutcomeWritesARunningJob,
     testSelectRunningForUpdateByKindAndClub,
     testSelectRunningForUpdateNullClub,
     testSelectRunningForUpdateIgnoresNonRunning,
     testSelectRecentOrdering,
     testMarkOrphansAsFailed,
-    testMarkCancelledFlipsRunning,
-    testMarkCancelledIgnoresTerminal
+    testRecordOutcomeLeavesARecordedJobAlone
   ).provideShared(
     FreshSchemaLayer(schema = "test_job_run", onInit = ServerTables.ensureTables)
   ) @@ TestAspect.sequential
@@ -80,19 +79,20 @@ object TestJobRunSql extends ZIOSpecDefault {
     } yield assertTrue(result.isEmpty)
   }
 
-  private def testUpdateStatusChangesFields =
-    test("updateStatus changes status, completedAt, error without touching other fields") {
+  private def testRecordOutcomeWritesARunningJob =
+    test("recordOutcome writes a Running job's status, completion time and error, and nothing else") {
       for {
         _      <- deleteAll
         _      <- JobRun.insert(run2) // has params = Some("params"), startedAt = Times.t2
-        _      <- JobRun.updateStatus(id2, JobRunStatus.Completed, Some(Times.t1), None)
+        count  <- JobRun.recordOutcome(id2, JobOutcome(JobRunStatus.Failed, Times.t1, Some("boom")))
         result <- JobRun.selectId(id2)
       } yield assertTrue(
-        result.get.status == JobRunStatus.Completed,
+        count == 1,
+        result.get.status == JobRunStatus.Failed,
         result.get.completedAt.contains(Times.t1),
+        result.get.error.contains("boom"),
         result.get.startedAt == Times.t2,
-        result.get.params.contains("params"),
-        result.get.error.isEmpty
+        result.get.params.contains("params")
       )
     }
 
@@ -195,23 +195,9 @@ object TestJobRunSql extends ZIOSpecDefault {
     )
   }
 
-  private def testMarkCancelledFlipsRunning =
-    test("markCancelled marks a Running job Cancelled with completedAt + error") {
-      for {
-        _      <- deleteAll
-        _      <- JobRun.insert(run0) // Running
-        count  <- JobRun.markCancelled(id0, Times.t1)
-        result <- JobRun.selectId(id0)
-      } yield assertTrue(
-        count == 1,
-        result.get.status == JobRunStatus.Cancelled,
-        result.get.completedAt.contains(Times.t1),
-        result.get.error.contains("Cancelled by operator")
-      )
-    }
-
-  private def testMarkCancelledIgnoresTerminal =
-    test("markCancelled is a no-op on an already-terminal job (guards against clobbering Completed/Failed)") {
+  // What lets a boot record a saved outcome without knowing whether it had already landed.
+  private def testRecordOutcomeLeavesARecordedJobAlone =
+    test("recordOutcome leaves an already-recorded job alone") {
       val completed =
         JobRun(
           id = id0,
@@ -227,10 +213,11 @@ object TestJobRunSql extends ZIOSpecDefault {
       for {
         _      <- deleteAll
         _      <- JobRun.insert(completed)
-        count  <- JobRun.markCancelled(id0, Times.t1)
+        count  <- JobRun.recordOutcome(id0, JobOutcome(JobRunStatus.Cancelled, Times.t2, Some("Cancelled by operator")))
         result <- JobRun.selectId(id0)
       } yield assertTrue(
         count == 0,
+        result.get.completedAt.contains(Times.t1),
         result.get.status == JobRunStatus.Completed,
         result.get.error.isEmpty
       )

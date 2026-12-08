@@ -120,8 +120,8 @@ object JobRoutes {
     given JsonCodec[ConfirmResult] = DeriveJsonCodec.gen
   }
 
-  /** Result of a cancel request: `jobId` echoed back. A 200 means the interrupt was dispatched to a live job fiber
-    * ("cancellation requested"); a missing / already-terminal job is a 404 instead.
+  /** Result of a cancel request: `jobId` echoed back. A 200 means the running job was asked to stop ("cancellation
+    * requested"); a missing / already-terminal job is a 404 instead.
     */
   private[ccas] case class CancelResult(jobId: String)
   object CancelResult {
@@ -245,9 +245,9 @@ object JobRoutes {
       case None      => jsonResponse(Status.NotFound, ErrorResponse(s"Job $jobId not found"))
     }
 
-  /** Interrupts a running job's fiber (best-effort, async — the job records `Cancelled` itself as it unwinds). 200 if a
-    * live job fiber was found and interrupted; 404 if the id is unknown, already terminal, or (unsupported
-    * multi-server) owned by another instance. POST, not DELETE: the row is retained, this is a state transition.
+  /** Asks a running job to stop its work (async — the job records `Cancelled` itself once its work unwinds). 200 if
+    * the job is running here; 404 if the id is unknown, already terminal, or (unsupported multi-server) owned by
+    * another instance. POST, not DELETE: the row is retained, this is a state transition.
     */
   private def cancelJob(jobId: String): RIO[JobRunner, Response] =
     for {

@@ -207,7 +207,7 @@ final class JobFollower(
             // A followed job cancelled out from under us (e.g. `ccas cancel` from another terminal): a clean terminal
             // outcome, not an "unexpected status". Non-zero — the job did not complete.
             case JobRunStatus.Cancelled => Console.printLineError(s"$jobId was cancelled").orDie.as(1)
-            // Outcomes are recorded before the log ends: this is a shutdown, which records none, or a failed write.
+            // A job records its outcome before its log ends, retrying until it lands, so only a shutdown ends one early.
             case JobRunStatus.Running => endedRunning(jobId).as(1)
           }
         // A server built from a newer version can report a status this CLI doesn't know.
@@ -218,16 +218,16 @@ final class JobFollower(
   private def endedRunning(jobId: String): UIO[Unit] =
     Console
       .printLineError(
-        s"$jobId: the log ended with the job still Running — the server is stopping, and its next start will mark " +
-          "the job Failed, or it could not record how the job ended (see its log). Check 'ccas jobs'."
+        s"$jobId: the log ended with the job still Running — the server is stopping. Its next start records how the " +
+          "job ended if it saved that, or else marks it Failed. Check 'ccas jobs'."
       )
       .orDie
 
   private def serverGone(jobId: String): UIO[Unit] =
     Console
       .printLineError(
-        s"$jobId: the log ended and the server can no longer be reached — it stopped mid-job, and its next start " +
-          "will mark the job Failed. Check 'ccas jobs' once it is back up."
+        s"$jobId: the log ended and the server can no longer be reached — it stopped mid-job. Its next start records " +
+          "how the job ended if it saved that, or else marks it Failed. Check 'ccas jobs' once it is back up."
       )
       .orDie
 

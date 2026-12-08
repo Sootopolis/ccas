@@ -1,8 +1,10 @@
 package ccas.server.jobs
 
+import zio.json.JsonCodec
+
 import ccas.utils.sql.EnumSql
 
-enum JobRunStatus {
+enum JobRunStatus derives JsonCodec {
   case Running, Completed, Failed, Cancelled
 }
 

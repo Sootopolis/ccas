@@ -1,8 +1,9 @@
 package ccas.server.jobs
 
 import java.io.IOException
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, NoSuchFileException, Path}
 import java.sql.SQLException
+import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 import zio.*
@@ -51,19 +52,18 @@ trait JobRunner {
   /** Look up a job by ID, returning `None` if no such job exists. */
   def status(id: JobRunId): RIO[PostgresClient, Option[JobRun]]
 
-  /** Request cancellation of a running job by interrupting its fiber. Returns `true` if a live job fiber was found in
-    * THIS process and the interrupt was dispatched, `false` if no such running fiber exists here (unknown id, an
-    * already-terminal job, or — under the unsupported multi-server model — a job owned by another instance). The
-    * interrupt is best-effort and asynchronous: the fiber's own finalizer records the `Cancelled` terminal state (a
-    * blocking JDBC statement in flight runs to completion first), so a `true` result means "cancellation requested",
-    * not "already stopped".
+  /** Request cancellation of a running job: its work is interrupted, and the job records `Cancelled` unless the work
+    * had already ended, whose outcome then stands. Returns `true` if the job is running in THIS process, `false`
+    * otherwise (unknown id, an already-terminal job, or — under the unsupported multi-server model — a job owned by
+    * another instance). Asynchronous: `true` means "cancellation requested", not "already stopped" (ADR 0033).
     */
   def cancel(id: JobRunId): UIO[Boolean]
 
   /** Interrupt every job running in THIS process, as a shutdown does, including any submitted while it waits, and wait
-    * for each to unwind, which ends its `logStream` and `progressStream` followers. Unlike [[cancel]], it marks no job
-    * as cancelled by the operator, so each row stays `Running` for the next boot's `markOrphansAsFailed`. `CcasServer`
-    * calls it before stopping the HTTP server, whose drain would otherwise wait on those followers (#334).
+    * for each to unwind, which ends its `logStream` and `progressStream` followers. Unlike [[cancel]], it records
+    * nothing, so each row stays `Running` for the next boot, which records an outcome the job saved or else marks it
+    * failed. `CcasServer` calls it before stopping the HTTP server, whose drain would otherwise wait on those
+    * followers (#334).
     */
   def interruptAll: UIO[Unit]
 
@@ -116,6 +116,38 @@ object JobRunner {
     } yield dir
   }
 
+  // A job's outcome is retried until it lands: one that gave up would leave the row `Running`, holding its kind and
+  // club, until the next boot (#580).
+  private val OutcomeRetry: Schedule[Any, Any, Any] = Schedule.exponential(1.second) || Schedule.spaced(1.minute)
+
+  /** Record the outcome each job saved beside its log (see [[OutcomeFile]]) but had not recorded when the server
+    * stopped, then remove its file. One it cannot read or record is left in place, and its row falls to
+    * `markOrphansAsFailed`. So is one whose job this database lacks: servers on one machine share the directory by
+    * default (ADR 0024).
+    */
+  private[jobs] def settleSavedOutcomes(logDir: Path): URIO[PostgresClient, Unit] =
+    for {
+      ids <- OutcomeFile.list(logDir).catchAll { e =>
+        ZIO.logWarning(s"Cannot list saved outcomes in $logDir: ${e.safeMessage}").as(Nil)
+      }
+      _ <- ZIO.foreachDiscard(ids) { id =>
+        OutcomeFile
+          .read(logDir, id)
+          .flatMap(settleSavedOutcome(logDir, id, _))
+          // Another server's job, recorded and removed since the listing (ADR 0024).
+          .catchSome { case _: NoSuchFileException => ZIO.unit }
+          .catchAll(e => ZIO.logWarning(s"Cannot record job $id's saved outcome; left in $logDir: ${e.safeMessage}"))
+      }
+    } yield ()
+
+  private def settleSavedOutcome(logDir: Path, id: JobRunId, outcome: JobOutcome): RIO[PostgresClient, Unit] =
+    JobRun.recordOutcome(id, outcome).flatMap {
+      case 0 => ZIO.whenZIODiscard(JobRun.selectId(id).map(_.isDefined))(OutcomeFile.delete(logDir, id))
+      case _ =>
+        ZIO.logInfo(s"Recorded job $id as ${outcome.status} from the outcome it saved before the server stopped") *>
+          OutcomeFile.delete(logDir, id)
+    }
+
   /** Runs `effect` logging as a job does: through `display`'s logger, tagged with `label`, into `sink`. */
   private[jobs] def logAsJob[R, E, A](display: ProgressDisplay, label: String, sink: JobLogSink)(
     effect: ZIO[R, E, A]
@@ -134,24 +166,17 @@ object JobRunner {
         // Per-job progress channels, registered on submit and dropped on completion — the in-memory analog of
         // `completions`, read by `progressStream` to serve `GET /api/jobs/{id}/progress`.
         jobChannels <- Ref.make(Map.empty[JobRunId, ProgressDisplay.BarChannel])
-        // Per-job forked-fiber handles, read by `cancel` to interrupt a running job. Held via a Promise (completed with
-        // the fiber the instant `forkIn` returns it) rather than the fiber directly: like `completions`/`jobChannels`
-        // the map entry is registered BEFORE the fork, so `release`'s de-register can't race ahead of the register and
-        // strand a handle. A `cancel` that arrives in the sub-millisecond gap before the fiber exists simply awaits the
-        // Promise. The map is per-process, so `cancel` only reaches fibers in THIS server (see the trait doc / #110).
-        runningFibers <- Ref.make(Map.empty[JobRunId, Promise[Nothing, Fiber.Runtime[Throwable, Unit]]])
-        // Ids for which an operator `cancel` has been requested. `cancel` adds an id before interrupting its fiber; the
-        // job's `onInterrupt` writes `Cancelled` ONLY if its id is here. This tells an operator cancel from a
-        // shutdown's interrupt (`interruptAll`, or `layerScope`'s close), which must leave the row `Running` so the
-        // next boot's `markOrphansAsFailed` records it as `Failed`/"Service restarted", not a spurious "Cancelled by
-        // operator". `release` clears the id, so the set only ever holds live-and-cancelling jobs.
-        cancelRequested <- Ref.make(Set.empty[JobRunId])
+        // Per-job handles, read by `cancel` and `interruptAll`. Like `completions`/`jobChannels` an entry is registered
+        // BEFORE the fork, so `release`'s de-register can't race ahead of the register and strand it. The map is
+        // per-process, so `cancel` only reaches jobs in THIS server (see the trait doc / #110).
+        runningJobs <- Ref.make(Map.empty[JobRunId, RunningJob])
         // The layer's own scope owns the job fibers (see `submit`), detaching each from the request that submitted it,
         // and interrupts any still in flight when the layer is released, normally none after `interruptAll`. `forkIn`
         // self-cleans — a job's child scope closes when its fiber exits — so completed jobs don't accumulate.
         layerScope       <- ZIO.scope
         configuredLogDir <- ZIO.serviceWithZIO[Settings](LogDir.in)
         logDir           <- prepareLogDir(configuredLogDir)
+        _                <- settleSavedOutcomes(logDir).provideEnvironment(ZEnvironment(pgClient))
         now              <- Clock.instant
         _                <- JobRun.markOrphansAsFailed(now).provideEnvironment(ZEnvironment(pgClient))
       } yield new JobRunnerLive(
@@ -159,20 +184,24 @@ object JobRunner {
         env,
         completions,
         jobChannels,
-        runningFibers,
-        cancelRequested,
+        runningJobs,
         layerScope,
         logDir
       )
     }
+
+  // A running job's handles: its fiber, for `interruptAll` to interrupt, and the signal an operator's `cancel` completes.
+  private final case class RunningJob(
+    fiber: Promise[Nothing, Fiber.Runtime[Nothing, Unit]],
+    cancelSignal: Promise[Nothing, Unit]
+  )
 
   private class JobRunnerLive(
     display: ProgressDisplay,
     env: ZEnvironment[JobEnv],
     completions: Ref[Map[JobRunId, Promise[Nothing, Unit]]],
     jobChannels: Ref[Map[JobRunId, ProgressDisplay.BarChannel]],
-    runningFibers: Ref[Map[JobRunId, Promise[Nothing, Fiber.Runtime[Throwable, Unit]]]],
-    cancelRequested: Ref[Set[JobRunId]],
+    runningJobs: Ref[Map[JobRunId, RunningJob]],
     layerScope: Scope,
     logDir: Path
   ) extends JobRunner {
@@ -186,11 +215,9 @@ object JobRunner {
       trigger: RunTrigger,
       effect: JobEffect
     ): RIO[PostgresClient, JobRunId] = {
-      // `cancelling` distinguishes a blocker that an operator has already asked to cancel (its id is in `cancelRequested`)
-      // but whose interrupt hasn't landed yet — an in-flight blocking statement runs to completion before the fiber
-      // flips to `Cancelled` and `release` clears it from the set. Without this, a `ccas ... ` immediately after a
-      // Ctrl-C cancel of the same (kind, club) reads the baffling "already running" for a job the operator just killed;
-      // the "finishing cancellation — retry in a moment" wording tells them it is self-resolving. (#170)
+      // `cancelling`: the blocker was already asked to cancel, but its work is still unwinding or its outcome has yet to
+      // land. A `ccas ...` right after a Ctrl-C cancel would otherwise read "already running" for the job just killed,
+      // not the self-resolving "finishing cancellation" (#170).
       def conflictError(cancelling: Boolean): ConflictException = {
         val forClub = clubIdOption.fold("")(c => s" for club $c")
         if (cancelling) { ConflictException(s"A $kind job$forClub is finishing cancellation — retry in a moment") }
@@ -201,7 +228,7 @@ object JobRunner {
           for {
             existing <- JobRun.selectRunningForUpdate(kind, clubIdOption)
             _ <- ZIO.foreachDiscard(existing) { job =>
-              cancelRequested.get.flatMap(pending => ZIO.fail(conflictError(pending.contains(job.id))))
+              cancelRequested(job.id).flatMap(cancelling => ZIO.fail(conflictError(cancelling)))
             }
             id = JobRunId.generate()
             now <- Clock.instant
@@ -217,8 +244,8 @@ object JobRunner {
           s"$kind/${slugOption.fold(s"#${ClubId.unwrap(cid)}")(ClubSlug.unwrap)}"
         }
         // `FileSink.make` opens an fd whose only close path is `release`, so open, register and fork share one mask.
-        // The child inherits it, so `release`, `onCancelled` and the logging context are in place before `restore` lets
-        // the job's own work be interrupted: a fiber interrupted as it turns interruptible runs nothing inside (#335).
+        // The child inherits it, so `release` and the logging context are in place before `restore` lets the job be
+        // interrupted: a fiber interrupted as it turns interruptible runs nothing inside (#335).
         _ <- ZIO.uninterruptibleMask { restore =>
           for {
             sink    <- FileSink.make(logDir, JobRunId.unwrap(id))
@@ -231,22 +258,22 @@ object JobRunner {
             // observes a fully written, closed file before it sees the job done, and always gets EOF, incl. on shutdown.
             // The channel de-registers too: `/progress`'s `interruptWhen(promise)` already ends live followers, and a
             // later subscribe finds no channel (job terminal) and emits a single settling frame.
-            // Registered before the fork (see `runningFibers`) so the fiber handle is addressable the instant the job is
-            // live; `fiberSlot` is completed with the fiber below.
-            fiberSlot <- Promise.make[Nothing, Fiber.Runtime[Throwable, Unit]]
+            // Registered before the fork (see `runningJobs`) so the job is addressable the instant it is live;
+            // `fiberSlot` is completed with the fiber below.
+            fiberSlot    <- Promise.make[Nothing, Fiber.Runtime[Nothing, Unit]]
+            cancelSignal <- Promise.make[Nothing, Unit]
             release = for {
               _ <- sink.close()
               _ <- promise.succeed(())
               _ <- completions.update(_ - id)
               _ <- jobChannels.update(_ - id)
-              _ <- runningFibers.update(_ - id)
-              _ <- cancelRequested.update(_ - id)
+              _ <- runningJobs.update(_ - id)
             } yield ()
             // Before the fork, so a log-tail subscribe sees the promise the instant submit returns. `release` completes
             // and de-registers it in the child, which is why a single `acquireRelease` doesn't fit.
             _ <- completions.update(_ + (id -> promise))
             _ <- jobChannels.update(_ + (id -> channel))
-            _ <- runningFibers.update(_ + (id -> fiberSlot))
+            _ <- runningJobs.update(_ + (id -> RunningJob(fiberSlot, cancelSignal)))
             // `logAsJob`'s `installLogger` forces ProgressDisplay's ZLogger onto the job fiber itself, so the per-job
             // FileSink is written regardless of which fiber submitted the job. `forkIn` inherits the submitter's
             // loggers, which needn't include it: an HTTP request handler's didn't until #334, and HTTP-submitted jobs'
@@ -255,7 +282,7 @@ object JobRunner {
             // inherit the FiberRef), mirroring `currentSink` for log lines.
             fiber <- logAsJob(display, label, sink)(
               ProgressDisplay.currentChannel.locally(Some(channel))(
-                restore(runJob(id, effect(Some(id)))).onInterrupt(onCancelled(id))
+                restore(runJob(id, effect(Some(id)), cancelSignal))
               )
             ).ensuring(release).forkIn(layerScope)
             _ <- fiberSlot.succeed(fiber)
@@ -269,76 +296,90 @@ object JobRunner {
       }
     }
 
-    private def runJob(
-      id: JobRunId,
-      effect: RIO[JobEnv, Any]
-    ): UIO[Unit] =
-      def onFailure(error: Throwable): UIO[Unit] = {
-        val msg = error.safeMessage
-        Clock.instant.flatMap { now =>
-          JobRun.updateStatus(id, JobRunStatus.Failed, Some(now), Some(msg))
-            .provideEnvironment(env)
-            .unit.catchAll(e => ZIO.logError(s"Failed to record job failure: ${e.safeMessage}"))
-        }
+    // The work runs on a child fiber, so a cancel stops only the work, and the job goes on to record how it ended. The
+    // outcome is saved beside the job's log first and removed once it lands, so a shutdown while the database refuses
+    // it leaves it for the next boot (ADR 0033).
+    private def runJob(id: JobRunId, effect: RIO[JobEnv, Any], cancelSignal: Promise[Nothing, Unit]): UIO[Unit] =
+      ZIO.uninterruptibleMask { restore =>
+        for {
+          // A cancel that arrived before the job's first step runs none of its work (#335).
+          exit <- ZIO.ifZIO(cancelSignal.isDone)(
+            onTrue = ZIO.succeed(Exit.interrupt(FiberId.None)),
+            onFalse = runWork(restore, effect.provideEnvironment(env), cancelSignal)
+          )
+          completedAt <- Clock.instant
+          cancelled   <- cancelSignal.isDone
+          outcome = outcomeOf(exit, cancelled, completedAt)
+          _ <- OutcomeFile.save(logDir, id, outcome).catchAll { e =>
+            ZIO.logWarning(s"Could not save the job's outcome beside its log: ${e.safeMessage}")
+          }
+          _ <- restore(recordOutcome(id, outcome))
+          _ <- OutcomeFile.delete(logDir, id).catchAll { e =>
+            ZIO.logWarning(s"Could not remove the job's saved outcome: ${e.safeMessage}")
+          }
+        } yield ()
       }
 
-      def onSuccess: UIO[Unit] =
-        Clock.instant.flatMap { now =>
-          JobRun.updateStatus(id, JobRunStatus.Completed, Some(now), None)
-            .provideEnvironment(env)
-            .unit.catchAll(e => ZIO.logError(s"Failed to record job completion: ${e.safeMessage}"))
-        }
+    // Waits for the work to end or a cancel to arrive, then interrupts the work, waiting for it to unwind, and returns
+    // how it ended. A shutdown's interrupt stops the work before the job's `release` closes its log, which ZIO's own
+    // interruption of a fiber's children would not: it comes after the fiber's finalisers.
+    private def runWork(
+      restore: ZIO.InterruptibilityRestorer,
+      work: Task[Any],
+      cancelSignal: Promise[Nothing, Unit]
+    ): UIO[Exit[Throwable, Any]] =
+      for {
+        worker <- restore(work.tapDefect(ZIO.logErrorCause("Job died", _))).fork
+        _      <- restore(worker.await.unit.raceFirst(cancelSignal.await)).onInterrupt(worker.interrupt)
+        exit   <- worker.interrupt
+      } yield exit
 
-      // A defect bypasses `foldZIO` as interruption does, but nothing else records it: the job would stay `Running`,
-      // blocking its kind and club, until the next boot. Log it with its trace, then record it as a failure.
-      effect
+    // Work that stopped on nothing but an interruption, with no cancel asked for, interrupted itself: recorded as a
+    // failure, since leaving the row `Running` would hold its kind and club until the next boot.
+    private def outcomeOf(exit: Exit[Throwable, Any], cancelled: Boolean, completedAt: Instant): JobOutcome =
+      exit match {
+        case Exit.Success(_) => JobOutcome(JobRunStatus.Completed, completedAt, None)
+        case Exit.Failure(cause) =>
+          if (cancelled && cause.isInterrupted) {
+            JobOutcome(JobRunStatus.Cancelled, completedAt, Some("Cancelled by operator"))
+          } else {
+            val message = if (cause.isInterruptedOnly) { "Interrupted from within the job" }
+            else { cause.squash.safeMessage }
+            // Postgres refuses U+0000 in text on every attempt, so a message holding one would never land.
+            JobOutcome(JobRunStatus.Failed, completedAt, Some(message.replace("\u0000", "")))
+          }
+      }
+
+    // Defects are retried too: giving up on one would leave the row `Running` as surely as giving up on an error.
+    private def recordOutcome(id: JobRunId, outcome: JobOutcome): UIO[Unit] =
+      JobRun
+        .recordOutcome(id, outcome)
         .provideEnvironment(env)
-        .catchAllDefect(defect => ZIO.logErrorCause("Job died", Cause.die(defect)) *> ZIO.fail(defect))
-        .foldZIO(onFailure, _ => onSuccess)
+        .resurrect
+        .tapError(e => ZIO.logWarning(s"Could not record the job as ${outcome.status}; retrying: ${e.safeMessage}"))
+        .retry(OutcomeRetry)
+        .unit
+        .orDie
 
-    // Interruption is a `Cause`, not a typed error, so it bypasses `runJob`'s `foldZIO` entirely. This hook fires on
-    // ANY interruption — but only an operator `cancel` (which registers the id in `cancelRequested` before
-    // interrupting) should record `Cancelled`. The other source is a shutdown (`interruptAll`, or `layerScope`'s
-    // close), whose jobs must be left `Running` so the next boot's `markOrphansAsFailed` records them as
-    // `Failed`/"Service restarted", not "Cancelled by operator". The finalizer runs uninterruptibly so the write lands;
-    // `markCancelled`'s `WHERE status = Running` guard makes it a no-op if the job reached a terminal state first.
-    private def onCancelled(id: JobRunId): UIO[Unit] =
-      ZIO.whenZIODiscard(cancelRequested.get.map(_.contains(id))) {
-        Clock.instant.flatMap { now =>
-          JobRun.markCancelled(id, now)
-            .provideEnvironment(env)
-            .unit.catchAll(e => ZIO.logError(s"Failed to record job cancellation: ${e.safeMessage}"))
-        }
-      }
+    private def cancelRequested(id: JobRunId): UIO[Boolean] =
+      runningJobs.get.flatMap(_.get(id).fold(ZIO.succeed(false))(_.cancelSignal.isDone))
 
     override def status(id: JobRunId): RIO[PostgresClient, Option[JobRun]] =
       JobRun.selectId(id)
 
-    // Interrupt the job's fiber if it is running in this process. Registers the id in `cancelRequested` first so the
-    // fiber's `onInterrupt` knows this is an operator cancel (not a shutdown) and records `Cancelled`; then
-    // `interruptFork` dispatches the interrupt in the background so the caller (the HTTP handler) returns promptly
-    // rather than blocking until the fiber unwinds. `slot.await` resolves the fiber the instant the fork registered it.
-    // `fiber.poll` guards the narrow window where the job already finished but `release` hasn't de-registered the slot
-    // yet: a completed fiber returns `false` (nothing to cancel) rather than a misleading `true`.
     override def cancel(id: JobRunId): UIO[Boolean] =
-      runningFibers.get.map(_.get(id)).flatMap {
-        case None => ZIO.succeed(false)
-        case Some(slot) =>
-          slot.await.flatMap { fiber =>
-            fiber.poll.flatMap {
-              case Some(_) => ZIO.succeed(false) // already terminal — release just hasn't cleared the slot yet
-              case None    => (cancelRequested.update(_ + id) *> fiber.interruptFork).as(true)
-            }
-          }
+      runningJobs.get.map(_.get(id)).flatMap {
+        case None      => ZIO.succeed(false)
+        case Some(job) => job.cancelSignal.succeed(()).as(true)
       }
 
-    // Leaves `cancelRequested` alone, so `onCancelled` writes nothing. `interrupt`, unlike `cancel`'s `interruptFork`,
-    // waits for the job to unwind, by which time `release` has de-registered it. So going round again finds only jobs
-    // submitted meanwhile, which can still arrive: the HTTP server is taking requests.
+    // Records nothing, so each row stays `Running`. `interrupt`, unlike a cancel, waits for the job to unwind, by which
+    // time `release` has de-registered it. So going round again finds only jobs submitted meanwhile, which can still
+    // arrive: the HTTP server is taking requests.
     override def interruptAll: UIO[Unit] =
-      runningFibers.get.flatMap { running =>
+      runningJobs.get.flatMap { running =>
         ZIO.whenDiscard(running.nonEmpty) {
-          ZIO.foreachParDiscard(running.values)(_.await.flatMap(_.interrupt)) *> interruptAll
+          ZIO.foreachParDiscard(running.values)(_.fiber.await.flatMap(_.interrupt)) *> interruptAll
         }
       }
 
@@ -368,7 +409,7 @@ object JobRunner {
           days   <- AppSetting.get(AppSetting.JobLogRetentionDays)
           window <- retentionWindow(days)
           now    <- Clock.instant
-          // `completions` and not `runningFibers`: `release` closes the sink before de-registering (see `submit`),
+          // `completions` and not `runningJobs`: `release` closes the sink before de-registering (see `submit`),
           // so an id is present here for at least as long as its log file is open.
           live  <- completions.get.map(_.keySet.map(JobRunId.unwrap))
           swept <- FileSink.sweepBefore(logDir, now.minus(window.toLong, ChronoUnit.DAYS), live)

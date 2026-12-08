@@ -9,8 +9,9 @@ import java.util.concurrent.Executors
 
 import scala.jdk.CollectionConverters.*
 
+import com.augustnagro.magnum.sql
 import com.typesafe.config.ConfigFactory
-import zio.{durationInt, Duration, Executor, Promise, Ref, UIO, ZIO, ZLayer}
+import zio.{durationInt, Clock, Duration, Executor, Promise, Ref, Task, UIO, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.tables.{AppSetting, Club, RunTrigger}
@@ -23,6 +24,7 @@ import ccas.utils.config.Settings
 import ccas.utils.errors.ConflictException
 import ccas.utils.sql.{FreshSchemaLayer, TestDbCleanup}
 import ccas.utils.sql.PostgresClient
+import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestJobRunner extends ZIOSpecDefault {
 
@@ -30,6 +32,7 @@ object TestJobRunner extends ZIOSpecDefault {
     testSubmitSucceeds,
     testSubmitRecordsFailed,
     testSubmitRecordsFailedOnDefect,
+    testFailureMessageLosesItsNulByte,
     testSubmitRejectsDuplicate,
     testConflictWhileCancelInFlight,
     testConcurrentSubmitConflict,
@@ -38,7 +41,19 @@ object TestJobRunner extends ZIOSpecDefault {
     testStatusUnknown,
     testCancelInterruptsRunningJob,
     testCancelUnknownReturnsFalse,
-    testNonOperatorInterruptDoesNotMarkCancelled,
+    testSelfInterruptIsRecordedFailed,
+    testRefusedOutcomeIsRetriedAndHoldsTheKind,
+    testCompletionTimeIsWhenTheWorkEnded,
+    testRefusedOutcomeIsSavedUntilItLands,
+    testRefusedCancellationIsRetried,
+    testCancelDuringRetryLeavesTheRealOutcome,
+    testShutdownDuringRetryKeepsTheSavedOutcome,
+    testBootRecordsASavedOutcome,
+    testBootRemovesASavedOutcomeAlreadyRecorded,
+    testBootLeavesAnUnreadableSavedOutcome,
+    testBootLeavesASavedOutcomeItCannotRecord,
+    testBootLeavesAnotherDatabasesSavedOutcome,
+    testShutdownUnwindsTheWorkBeforeTheLogCloses,
     testInterruptAllEndsFollowsAndLeavesRunning,
     testInterruptAllCatchesAJobSubmittedWhileItWaits,
     testCancelBeforeFirstRunEndsFollow,
@@ -83,6 +98,8 @@ object TestJobRunner extends ZIOSpecDefault {
 
   private object Times {
     val t0: Instant = Instant.parse("2025-06-01T00:00:00Z")
+    val t1: Instant = t0.plus(1, ChronoUnit.DAYS)
+    val t2: Instant = t0.plus(2, ChronoUnit.DAYS)
   }
 
   private val clubIdA = ClubId(200)
@@ -145,6 +162,17 @@ object TestJobRunner extends ZIOSpecDefault {
       } yield assertTrue(job.status == JobRunStatus.Failed, job.error.contains("crash"), again.isRight)
     }
 
+  // Postgres refuses U+0000 in text, so the message would be refused on every retry and the job hold its kind.
+  private def testFailureMessageLosesItsNulByte =
+    test("a failure whose message holds a NUL byte is recorded without it, rather than retried forever") {
+      for {
+        _      <- deleteAllJobRuns
+        runner <- ZIO.service[JobRunner]
+        id <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.fail(new Exception("bad\u0000byte")))
+        job <- awaitStatus(runner, id)
+      } yield assertTrue(job.status == JobRunStatus.Failed, job.error.contains("badbyte"))
+    }
+
   private def testSubmitRejectsDuplicate = test("submit rejects duplicate running job") {
     for {
       _      <- deleteAllJobRuns
@@ -157,11 +185,8 @@ object TestJobRunner extends ZIOSpecDefault {
     )
   }
 
-  // #170: a resubmit that races an in-flight cancel of the same (kind, club) must read the self-resolving "finishing
-  // cancellation — retry in a moment" wording, not the baffling "already running". The job parks in an UNINTERRUPTIBLE
-  // await so, after `cancel` registers it in `cancelRequested` and forks the interrupt, the interrupt stays pending: the
-  // row is still Running AND the id sits in `cancelRequested` — the exact window `submit` special-cases. Releasing the
-  // gate ends the uninterruptible region, the pending interrupt lands, and the job settles to Cancelled.
+  // #170. The work parks in an UNINTERRUPTIBLE await, so after `cancel` the job waits on its unwinding: the row is still
+  // Running AND a cancel is requested, the window `submit` special-cases. Releasing the gate lets the interrupt land.
   private def testConflictWhileCancelInFlight =
     test("a resubmit racing an in-flight cancel gets the 'finishing cancellation' message") {
       for {
@@ -176,10 +201,10 @@ object TestJobRunner extends ZIOSpecDefault {
           trigger = RunTrigger.Cli,
           effect = _ => (started.succeed(()) *> gate.await).uninterruptible
         )
-        _ <- started.await
-        _ <- runner.cancel(id) // registers id in cancelRequested; the forked interrupt can't land (uninterruptible)
+        _      <- started.await
+        _      <- runner.cancel(id) // the work's interrupt can't land while it is uninterruptible
         result <- runner.submit(JobKind.Membership, Some(clubIdA), None, RunTrigger.Cli, _ => ZIO.unit).either
-        _      <- gate.succeed(()) // release the await → pending interrupt lands → job settles Cancelled
+        _      <- gate.succeed(())  // release the await → pending interrupt lands → job settles Cancelled
         _      <- awaitStatus(runner, id)
       } yield assertTrue(
         result.left.exists {
@@ -247,7 +272,7 @@ object TestJobRunner extends ZIOSpecDefault {
       id        <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => started.succeed(()) *> ZIO.never)
       _         <- started.await
       cancelled <- runner.cancel(id)
-      job       <- awaitStatus(runner, id) // returns once the job leaves Running (here: Cancelled via onInterrupt)
+      job       <- awaitStatus(runner, id) // returns once the job leaves Running
     } yield assertTrue(
       cancelled,
       job.status == JobRunStatus.Cancelled,
@@ -263,21 +288,275 @@ object TestJobRunner extends ZIOSpecDefault {
     } yield assertTrue(!result)
   }
 
-  // Guards the cancel-vs-shutdown distinction: the job interrupts ITSELF (stands in for a shutdown's interrupt of every
-  // in-flight job), so no operator `cancel` ran and no id is in `cancelRequested`. The onInterrupt hook must therefore
-  // NOT write Cancelled — the row stays Running for the next boot's orphan sweep. Were the gate absent, this would flip
-  // to Cancelled/"Cancelled by operator", mislabelling a shutdown as an operator cancel.
-  private def testNonOperatorInterruptDoesNotMarkCancelled =
-    test("a job interrupted without an operator cancel is left Running, not marked Cancelled") {
+  // Work that interrupts itself, say by joining an interrupted fiber, ends with no live job to record it: left Running,
+  // the row would hold its kind and club until the next boot (#580).
+  private def testSelfInterruptIsRecordedFailed =
+    test("a job whose work interrupts itself is recorded Failed, so it can run again") {
       for {
         _      <- deleteAllJobRuns
         runner <- ZIO.service[JobRunner]
         id     <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.interrupt)
-        // The fiber self-interrupts immediately; wait past its unwind + release, then confirm the row never left Running.
-        _   <- ZIO.sleep(300.millis)
-        job <- runner.status(id)
-      } yield assertTrue(job.exists(j => j.status == JobRunStatus.Running && j.completedAt.isEmpty))
+        job    <- awaitStatus(runner, id)
+        again  <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.unit).either
+      } yield assertTrue(
+        job.status == JobRunStatus.Failed,
+        job.error.contains("Interrupted from within the job"),
+        again.isRight
+      )
     }
+
+  // The tests from here to the boot's use a trigger to refuse every status change, as an unreachable database would.
+  private def testRefusedOutcomeIsRetriedAndHoldsTheKind =
+    test("an outcome the database refuses is retried until it lands, and the job holds its kind until then") {
+      whileOutcomesAreRefused {
+        for {
+          _       <- deleteAllJobRuns
+          runner  <- ZIO.service[JobRunner]
+          id      <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.unit)
+          _       <- awaitRetry(id, JobRunStatus.Completed)
+          held    <- runner.status(id)
+          blocked <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.unit).either
+          _       <- allowOutcomes
+          job     <- awaitStatus(runner, id)
+          again   <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.unit).either
+        } yield assertTrue(
+          held.exists(_.status == JobRunStatus.Running),
+          blocked.left.exists(_.isInstanceOf[ConflictException]),
+          job.status == JobRunStatus.Completed,
+          again.isRight
+        )
+      }
+    }
+
+  private def testCompletionTimeIsWhenTheWorkEnded =
+    test("a job's completion time is when its work ended, not when its outcome landed") {
+      whileOutcomesAreRefused {
+        for {
+          _         <- deleteAllJobRuns
+          runner    <- ZIO.service[JobRunner]
+          workEnded <- Promise.make[Nothing, Instant]
+          id <- runner.submit(
+            JobKind.MatchRef,
+            None,
+            None,
+            RunTrigger.Cli,
+            _ => Clock.instant.flatMap(workEnded.succeed)
+          )
+          _         <- awaitRetry(id, JobRunStatus.Completed)
+          allowedAt <- Clock.instant
+          _         <- allowOutcomes
+          job       <- awaitStatus(runner, id)
+          ended     <- workEnded.await
+        } yield assertTrue(
+          job.completedAt.exists(at => !at.isBefore(ended.truncatedTo(ChronoUnit.MICROS)) && at.isBefore(allowedAt))
+        )
+      }
+    }
+
+  private def testRefusedOutcomeIsSavedUntilItLands =
+    test("a job's outcome is saved beside its log until it lands, and the file goes then") {
+      whileOutcomesAreRefused {
+        for {
+          _      <- deleteAllJobRuns
+          runner <- ZIO.service[JobRunner]
+          id     <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.fail(new Exception("boom")))
+          _      <- awaitRetry(id, JobRunStatus.Failed)
+          saved  <- OutcomeFile.read(logDir, id)
+          _      <- allowOutcomes
+          _      <- awaitJobEnd(runner, id)
+          kept   <- outcomeSaved(id)
+        } yield assertTrue(saved.status == JobRunStatus.Failed, saved.error.contains("boom"), !kept)
+      }
+    }
+
+  private def testRefusedCancellationIsRetried =
+    test("a cancelled job's outcome is retried until it lands") {
+      whileOutcomesAreRefused {
+        for {
+          _       <- deleteAllJobRuns
+          runner  <- ZIO.service[JobRunner]
+          started <- Promise.make[Nothing, Unit]
+          id      <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => started.succeed(()) *> ZIO.never)
+          _       <- started.await
+          _       <- runner.cancel(id)
+          _       <- awaitRetry(id, JobRunStatus.Cancelled)
+          _       <- allowOutcomes
+          job     <- awaitStatus(runner, id)
+        } yield assertTrue(job.status == JobRunStatus.Cancelled, job.error.contains("Cancelled by operator"))
+      }
+    }
+
+  private def testCancelDuringRetryLeavesTheRealOutcome =
+    test("a cancel while a finished job's outcome is being retried leaves the real outcome") {
+      whileOutcomesAreRefused {
+        for {
+          _         <- deleteAllJobRuns
+          runner    <- ZIO.service[JobRunner]
+          id        <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.unit)
+          _         <- awaitRetry(id, JobRunStatus.Completed)
+          cancelled <- runner.cancel(id)
+          _         <- allowOutcomes
+          job       <- awaitStatus(runner, id)
+        } yield assertTrue(cancelled, job.status == JobRunStatus.Completed)
+      }
+    }
+
+  private def testShutdownDuringRetryKeepsTheSavedOutcome =
+    test("a shutdown stops a job whose outcome is being retried, leaves it Running, and keeps its saved outcome") {
+      whileOutcomesAreRefused {
+        for {
+          _       <- deleteAllJobRuns
+          runner  <- ZIO.service[JobRunner]
+          id      <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.unit)
+          _       <- awaitRetry(id, JobRunStatus.Completed)
+          logs    <- runner.logStream(id)
+          stream  <- streamingLines(logs)
+          follow  <- stream.runDrain.fork
+          stopped <- runner.interruptAll.timeout(5.seconds)
+          ended   <- follow.join.timeout(5.seconds)
+          job     <- runner.status(id)
+          saved   <- OutcomeFile.read(logDir, id).ensuring(OutcomeFile.delete(logDir, id).orDie)
+        } yield assertTrue(
+          stopped.isDefined,
+          ended.isDefined,
+          job.exists(_.status == JobRunStatus.Running),
+          saved.status == JobRunStatus.Completed
+        )
+      }
+    }
+
+  private def testBootRecordsASavedOutcome =
+    test("the boot records a saved outcome instead of \"Service restarted\", and removes the file") {
+      val id = JobRunId.generate()
+      for {
+        _    <- deleteAllJobRuns
+        _    <- JobRun.insert(runningRow(id))
+        _    <- OutcomeFile.save(logDir, id, JobOutcome(JobRunStatus.Completed, Times.t1, None))
+        _    <- JobRunner.settleSavedOutcomes(logDir)
+        _    <- JobRun.markOrphansAsFailed(Times.t2)
+        job  <- JobRun.selectId(id)
+        kept <- outcomeSaved(id)
+      } yield assertTrue(
+        job.exists(j => j.status == JobRunStatus.Completed && j.completedAt.contains(Times.t1) && j.error.isEmpty),
+        !kept
+      )
+    }
+
+  private def testBootRemovesASavedOutcomeAlreadyRecorded =
+    test("the boot removes a saved outcome whose job was already recorded, and leaves the row alone") {
+      val id = JobRunId.generate()
+      val completed =
+        runningRow(id).copy(status = JobRunStatus.Completed, completedAt = Some(Times.t1))
+      for {
+        _    <- deleteAllJobRuns
+        _    <- JobRun.insert(completed)
+        _    <- OutcomeFile.save(logDir, id, JobOutcome(JobRunStatus.Failed, Times.t2, Some("late")))
+        _    <- JobRunner.settleSavedOutcomes(logDir)
+        job  <- JobRun.selectId(id)
+        kept <- outcomeSaved(id)
+      } yield assertTrue(job.contains(completed), !kept)
+    }
+
+  private def testBootLeavesAnUnreadableSavedOutcome =
+    test("the boot leaves a saved outcome it cannot read in place, and its job falls to \"Service restarted\"") {
+      val id = JobRunId.generate()
+      (for {
+        _    <- deleteAllJobRuns
+        _    <- JobRun.insert(runningRow(id))
+        _    <- ZIO.attemptBlocking(Files.writeString(OutcomeFile.path(logDir, id), "{not json"))
+        _    <- JobRunner.settleSavedOutcomes(logDir)
+        _    <- JobRun.markOrphansAsFailed(Times.t2)
+        job  <- JobRun.selectId(id)
+        kept <- outcomeSaved(id)
+      } yield assertTrue(job.exists(_.error.contains("Service restarted")), kept))
+        .ensuring(OutcomeFile.delete(logDir, id).orDie)
+    }
+
+  private def testBootLeavesASavedOutcomeItCannotRecord =
+    test("the boot leaves a saved outcome it cannot record in place") {
+      val id = JobRunId.generate()
+      (for {
+        _    <- deleteAllJobRuns
+        _    <- JobRun.insert(runningRow(id))
+        _    <- OutcomeFile.save(logDir, id, JobOutcome(JobRunStatus.Completed, Times.t1, None))
+        _    <- whileOutcomesAreRefused(JobRunner.settleSavedOutcomes(logDir))
+        kept <- outcomeSaved(id)
+      } yield assertTrue(kept)).ensuring(OutcomeFile.delete(logDir, id).orDie)
+    }
+
+  // Servers on one machine share the log directory by default (ADR 0024), so a job this database lacks may be
+  // another server's, whose own boot is to record it.
+  private def testBootLeavesAnotherDatabasesSavedOutcome =
+    test("the boot leaves a saved outcome whose job this database doesn't have") {
+      val id = JobRunId.generate()
+      (for {
+        _    <- deleteAllJobRuns
+        _    <- OutcomeFile.save(logDir, id, JobOutcome(JobRunStatus.Completed, Times.t1, None))
+        _    <- JobRunner.settleSavedOutcomes(logDir)
+        kept <- outcomeSaved(id)
+      } yield assertTrue(kept)).ensuring(OutcomeFile.delete(logDir, id).orDie)
+    }
+
+  // ZIO interrupts a fiber's children only after its finalisers, which close the job's log, so the work's last lines
+  // would be lost without the job interrupting its work first.
+  private def testShutdownUnwindsTheWorkBeforeTheLogCloses =
+    test("a shutdown lets the work unwind before the job's log closes") {
+      for {
+        _       <- deleteAllJobRuns
+        runner  <- ZIO.service[JobRunner]
+        started <- Promise.make[Nothing, Unit]
+        id <- runner.submit(
+          kind = JobKind.MatchRef,
+          clubIdOption = None,
+          params = None,
+          trigger = RunTrigger.Cli,
+          effect = _ => (started.succeed(()) *> ZIO.never).onInterrupt(ZIO.logInfo("work unwound"))
+        )
+        _     <- started.await
+        _     <- runner.interruptAll
+        lines <- ZIO.attemptBlocking(Files.readAllLines(logPath(id)).asScala.toList)
+      } yield assertTrue(lines.exists(_.contains("work unwound")))
+    }
+
+  private def runningRow(id: JobRunId): JobRun =
+    JobRun(id, JobKind.MatchRef, None, RunTrigger.Cli, JobRunStatus.Running, None, Times.t0, None, None)
+
+  private val refuseOutcomes = connectZIO {
+    sql"""CREATE OR REPLACE FUNCTION refuse_job_outcome() RETURNS trigger LANGUAGE plpgsql
+          AS 'BEGIN RAISE EXCEPTION ''job outcome refused''; END'""".update.run()
+    sql"DROP TRIGGER IF EXISTS refuse_job_outcome ON job_run".update.run()
+    sql"""CREATE TRIGGER refuse_job_outcome BEFORE UPDATE OF status ON job_run
+          FOR EACH ROW EXECUTE FUNCTION refuse_job_outcome()""".update.run()
+  }
+
+  private val allowOutcomes = connectZIO {
+    sql"DROP TRIGGER IF EXISTS refuse_job_outcome ON job_run".update.run()
+    sql"DROP FUNCTION IF EXISTS refuse_job_outcome()".update.run()
+  }
+
+  // The body may allow outcomes itself; they are allowed again however it ends.
+  private def whileOutcomesAreRefused[R, A](body: ZIO[R, Throwable, A]): ZIO[R & PostgresClient, Throwable, A] =
+    ZIO.acquireReleaseWith(refuseOutcomes)(_ => allowOutcomes.orDie)(_ => body)
+
+  private def awaitRetry(id: JobRunId, status: JobRunStatus): Task[Unit] = {
+    val warning = s"Could not record the job as $status; retrying"
+    def poll: Task[Unit] =
+      ZIO.attemptBlocking(Files.exists(logPath(id)) && Files.readString(logPath(id)).contains(warning)).flatMap {
+        case true  => ZIO.unit
+        case false => ZIO.sleep(50.millis) *> poll
+      }
+    poll.timeoutFail(new Exception(s"Job $id logged no retry of $status"))(10.seconds)
+  }
+
+  // The follow ends once the job's `release` has run, after its saved outcome is removed.
+  private def awaitJobEnd(runner: JobRunner, id: JobRunId): ZIO[PostgresClient, Throwable, Unit] =
+    runner.logStream(id).flatMap(streamingLines).flatMap(_.runDrain)
+      .timeoutFail(new Exception(s"Job $id did not end in time"))(10.seconds)
+
+  private def logPath(id: JobRunId): Path = logDir.resolve(s"${JobRunId.unwrap(id)}.log")
+
+  private def outcomeSaved(id: JobRunId): Task[Boolean] =
+    ZIO.attemptBlocking(Files.exists(OutcomeFile.path(logDir, id)))
 
   // What a shutdown relies on before it stops the HTTP server: the follower's stream ends, so the server's drain has
   // nothing to wait for (#334), and the row stays Running for the next boot's orphan sweep.
@@ -381,9 +660,9 @@ object TestJobRunner extends ZIOSpecDefault {
 
   private final case class EarlyInterrupt(id: JobRunId, ran: Boolean, followEnded: Boolean)
 
-  // On one thread, a forked job can't start until its submitter lets go of the thread. `cancel`, and `interruptAll` on
-  // a lone job, queue the interrupt before letting go, so it is pending before the job's first step (#335). The follow
-  // runs to its end before the thread shuts down, since the job unwinds there.
+  // On one thread, a forked job can't start until its submitter lets go of the thread. `cancel` signals, and
+  // `interruptAll` on a lone job queues its interrupt, before letting go, so either is in place before the job's first
+  // step (#335). The follow runs to its end before the thread shuts down, since the job unwinds there.
   private def interruptBeforeFirstRun(
     runner: JobRunner,
     interrupt: JobRunId => UIO[Any]
