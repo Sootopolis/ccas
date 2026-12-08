@@ -186,8 +186,7 @@ private[membership] object MembershipReport {
     for {
       summary <- summaries
       change  <- namedEvents(summary.changes)
-      // One sent after a join did not lead to it.
-      invitedAtOption    = invitations.getOrElse(summary.playerId, Nil).filter(!_.isAfter(change.timestamp)).maxOption
+      invitedAtOption    = inviteBehind(change, invitations.getOrElse(summary.playerId, Nil))
       (section, details) = changeLine(change, invitedAtOption, runStartOption)
     } yield ReportLine(
       section = section,
@@ -206,21 +205,48 @@ private[membership] object MembershipReport {
       memberLines(settlementChanges(result.settlement), Map.empty, runStartOption)
   }
 
+  /** The latest of `invites` that could have led to `change`: none sent after it, nor, for a rejoin, before the player
+    * was last known to be in the membership before it.
+    */
+  private def inviteBehind(change: MemberChange, invites: List[Instant]): Option[Instant] = {
+    val notBeforeOption = change match {
+      case Rejoined(_, previous) => Some(previous.lastKnownIn)
+      case _                     => None
+    }
+    invites.filter(at => !at.isAfter(change.timestamp) && notBeforeOption.forall(!at.isBefore(_))).maxOption
+  }
+
   /** Those of one player's `changes` a report names, one per event: a closure a row names covers the status change
     * behind it, and an account turning active covers the row it reopens.
     */
   private def namedEvents(changes: Chunk[MemberChange]): Chunk[MemberChange] = {
-    val closureNamed = changes.exists(_.isInstanceOf[AccountClosed])
+    val explained = closuresBehindRows(changes)
     val reactivated = changes.exists {
       case StatusChange(_, _, newStatus) => newStatus == PlayerStatusCategory.Active
       case _                             => false
     }
     changes.filterNot {
-      case _: Reopened => reactivated
-      case StatusChange(_, oldStatus, newStatus) =>
-        closureNamed && oldStatus == PlayerStatusCategory.Active && newStatus != PlayerStatusCategory.Active
-      case _ => false
+      case _: Reopened          => reactivated
+      case change: StatusChange => explained.contains(change)
+      case _                    => false
     }
+  }
+
+  /** The status change behind each closure a row names in `changes`: the account's first across active since the row
+    * was last seen, if a closing, as a closed account drops off the roster. If none, or a reopening, the account was
+    * closed by then, so the last before it, if a closing: the sighting takes the account's last visit, which can follow
+    * a closed status we recorded earlier. Any other closing is a closure of its own.
+    */
+  private def closuresBehindRows(changes: Chunk[MemberChange]): Set[StatusChange] = {
+    // A refusal's changes come in two parts, unsorted.
+    val crossings = changes.collect { case change: StatusChange if change.loses || change.gains => change }
+      .sortBy(_.timestamp)
+    changes.flatMap {
+      case AccountClosed(lastSeen, _) =>
+        val (before, since) = crossings.partition(_.timestamp.isBefore(lastSeen))
+        since.headOption.filter(_.loses).orElse(before.lastOption.filter(_.loses))
+      case _ => None
+    }.toSet
   }
 
   /** Who a change happened to: `username`, or for a rename both its names, as the player may have been renamed since. */

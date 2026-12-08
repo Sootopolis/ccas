@@ -76,6 +76,12 @@ object MembershipChange {
 
     /** One inferred from the matches the player played for the club (ADR 0023). */
     case Inferred(firstMatch: Instant, lastMatch: Instant)
+
+    /** The last time the player is known to have been in it. */
+    def lastKnownIn: Instant = this match {
+      case Recorded(lastSeen, _)  => lastSeen
+      case Inferred(_, lastMatch) => lastMatch
+    }
   }
 
   object PreviousMembership {
