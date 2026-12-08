@@ -16,12 +16,15 @@ import ccas.utils.sql.PostgresClient
   */
 object StatsApp {
 
+  /** How long ago a period must end, for Chess.com's data on it to have settled. */
+  val SettleHours = 12
+
   /** The matches that ended from `since` up to, but not at, `until`. */
   final case class Period(since: Instant, until: Instant)
 
   /** The period a request asks for, or none for all-time. One of `since` and `until` without the other is refused, and
-    * so is a period that does not run forwards, or that ends within 12 hours of now, before Chess.com's data has
-    * settled.
+    * so is a period that does not run forwards, or that ends within [[SettleHours]] hours of now, before Chess.com's data
+    * has settled.
     */
   def period(since: Option[String], until: Option[String]): IO[BadRequestException, Option[Period]] =
     (since, until) match {
@@ -38,11 +41,11 @@ object StatsApp {
 
   private def requireSettled(until: Instant): IO[BadRequestException, Unit] =
     Clock.instant.flatMap { now =>
-      val latestUntil = now.minus(Duration.ofHours(12))
+      val latestUntil = now.minus(Duration.ofHours(SettleHours))
       ZIO.whenDiscard(until.isAfter(latestUntil)) {
         ZIO.fail(
           BadRequestException(
-            s"'until' must be at least 12 hours before now to account for API data lag (latest allowed: $latestUntil)"
+            s"'until' must be at least $SettleHours hours before now to account for API data lag (latest allowed: $latestUntil)"
           )
         )
       }

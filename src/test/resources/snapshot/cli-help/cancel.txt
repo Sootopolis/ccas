@@ -1,0 +1,11 @@
+Usage: ccas cancel [options] <job-id>
+
+Request cancellation of a running job (the job stops as soon as it reaches an
+interruptible point)
+
+Arguments:
+  <job-id>  Job run id to cancel
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  -h, --help      Show this help

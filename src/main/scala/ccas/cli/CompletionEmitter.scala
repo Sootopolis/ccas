@@ -13,14 +13,20 @@ import ccas.server.config.ServerEnvKeys
   */
 object CompletionEmitter {
 
-  def render(shell: String): Either[String, String] = shell match {
-    case "bash" => Right(bash)
-    case "zsh"  => Right(zsh)
-    case "fish" => Right(fish)
-    case other  => Left(s"unknown shell '$other' (expected one of: bash, zsh, fish)")
-  }
+  def render(shell: String): Either[String, String] =
+    CompletionShell.values
+      .find(_.name == shell)
+      .map {
+        case CompletionShell.Bash => bash
+        case CompletionShell.Zsh  => zsh
+        case CompletionShell.Fish => fish
+      }
+      .toRight(s"unknown shell '$shell' (expected one of: ${CompletionShell.names})")
 
   // --- shared spec-derived fragments ---
+
+  /** What completion offers as `ccas completion`'s argument. */
+  private val shellWords: String = CompletionShell.values.map(_.name).mkString(" ")
 
   private def posTag(k: PositionalKind): String = k match {
     case PositionalKind.Slug       => "slug"
@@ -223,7 +229,7 @@ object CompletionEmitter {
       "  case \"$pos\" in",
       "    slug)   (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$(_ccas_cache clubs.txt)\" -- \"$cur\") ) ;;",
       "    jobid)  (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$(_ccas_cache recent-jobs.txt)\" -- \"$cur\") ) ;;",
-      "    shell)  (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"$cur\") ) ;;",
+      "    shell)  (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"" + shellWords + "\" -- \"$cur\") ) ;;",
       "    envkey) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$envkeys\" -- \"$cur\") ) ;;",
       // `config set` takes no flags, so the word before its value is always the key.
       "    envset) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$envkeys\" -- \"$cur\") )",
@@ -308,7 +314,7 @@ object CompletionEmitter {
       "  case \"$pos\" in",
       "    slug)   (( posIndex == 0 )) && compadd -- ${(f)\"$(_ccas_cache clubs.txt)\"} ;;",
       "    jobid)  (( posIndex == 0 )) && compadd -- ${(f)\"$(_ccas_cache recent-jobs.txt)\"} ;;",
-      "    shell)  (( posIndex == 0 )) && compadd -- bash zsh fish ;;",
+      s"    shell)  (( posIndex == 0 )) && compadd -- $shellWords ;;",
       "    envkey) (( posIndex == 0 )) && compadd -- ${=envkeys} ;;",
       "    envset) (( posIndex == 0 )) && compadd -- ${=envkeys}",
       "            (( posIndex == 1 )) && compadd -- ${=$(_ccas_env_values \"$prev\")} ;;",
@@ -354,7 +360,7 @@ object CompletionEmitter {
     leaf.positional match {
       case PositionalKind.Slug   => List(fishArgLine(cond, "(__fish_ccas_cache clubs.txt)"))
       case PositionalKind.JobId  => List(fishArgLine(cond, "(__fish_ccas_cache recent-jobs.txt)"))
-      case PositionalKind.Shell  => List(fishArgLine(cond, "bash zsh fish"))
+      case PositionalKind.Shell  => List(fishArgLine(cond, shellWords))
       case PositionalKind.EnvKey => List(fishArgLine(cond, envKeys))
       case PositionalKind.EnvSetting =>
         fishArgLine(cond + "; and not __fish_seen_subcommand_from " + envKeys, envKeys) :: envValueGroups.map {

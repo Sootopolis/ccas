@@ -1,0 +1,15 @@
+Usage: ccas club <command>
+
+Manage the set of clubs you run CCAS for (pick the one commands target with
+'ccas use-club')
+
+Commands:
+  add     Mark a club as one you manage with CCAS
+  remove  Remove a club from the ones you manage
+  list    List the clubs you manage with CCAS
+  show    Show which club a name or id reaches, without acting on it
+
+Options:
+  -h, --help  Show this help
+
+Run 'ccas club <command> --help' for a command's arguments and options.

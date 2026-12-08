@@ -20,6 +20,7 @@ import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{ClubDataRequest, ClubJobResult, JobResult, MatchRefRequest, MembershipRequest}
 import ccas.server.routes.ManagedClubRoutes.{ManagedClubResponse, MarkManagedRequest}
+import ccas.server.scheduler.MisfirePolicy
 
 /** Runs whole commands through [[Dispatcher.dispatch]] against a [[FakeCcasServer]] and a [[TempWiring]], and pins what
   * each leaves behind: the `current_club` stored, the club list cached for completion, and the job ids recorded.
@@ -220,6 +221,15 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     CompletionCache.writeClubs(wiring.clubsFile, slugs).unit
 
   override def spec: Spec[Any, Throwable] = suite("TestDispatcherEndToEnd")(
+    test("--misfire reads each policy as the server spells it, or without its underscore, and refuses another") {
+      for {
+        read    <- ZIO.foreach(List("skip", "catch_up", "CatchUp", " catchup "))(Dispatcher.parseMisfire)
+        refused <- Dispatcher.parseMisfire("later").either
+      } yield assertTrue(
+        read == List(MisfirePolicy.Skip, MisfirePolicy.CatchUp, MisfirePolicy.CatchUp, MisfirePolicy.CatchUp),
+        refused == Left(CliError("invalid --misfire 'later' (expected skip or catch_up)", 2))
+      )
+    },
     suite("current_club")(
       test("an id pointer to a renamed club is rewritten with the name the club holds now") {
         val renamed = NamedClub(ClubId(1), ClubSlug("new-name"))

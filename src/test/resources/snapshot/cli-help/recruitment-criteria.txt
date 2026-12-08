@@ -1,0 +1,15 @@
+Usage: ccas recruitment-criteria <command>
+
+Show, set and list the named criteria a club's recruit runs judge players by
+
+Commands:
+  show  Show a club's recruitment criteria, one setting per line
+  set   Set a club's recruitment criteria, asking for each setting; a save makes
+        a new version
+  list  List a club's named recruitment criteria, each with its version
+
+Options:
+  -h, --help  Show this help
+
+Run 'ccas recruitment-criteria <command> --help' for a command's arguments and
+options.

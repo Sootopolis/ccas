@@ -40,7 +40,7 @@ import ccas.server.routes.JobRoutes.{
 import ccas.server.routes.ManagedClubRoutes.{ManagedClubResponse, MarkManagedRequest}
 import ccas.server.routes.RecruitmentCriteriaRoutes.CriteriaView
 import ccas.server.routes.ScheduleRoutes.{CreateScheduleRequest, CreateScheduleResponse, ScheduleResponse}
-import ccas.server.scheduler.{MisfirePolicy, TriggerType}
+import ccas.server.scheduler.{MisfirePolicy, ScheduleTrigger, TriggerType}
 import ccas.utils.{Question, YesNo}
 import ccas.utils.errors.safeMessage
 
@@ -1123,18 +1123,25 @@ object Dispatcher {
       ).orDie
     }
 
-  private def parseMisfire(s: String): IO[CliError, MisfirePolicy] =
-    s.trim.toLowerCase match {
-      case "skip"                 => ZIO.succeed(MisfirePolicy.Skip)
-      case "catch_up" | "catchup" => ZIO.succeed(MisfirePolicy.CatchUp)
-      case other                  => ZIO.fail(CliError(s"invalid --misfire '$other' (expected skip or catch_up)", 2))
-    }
+  // A policy is also read without its underscore, as `catchup`.
+  private[cli] def parseMisfire(s: String): IO[CliError, MisfirePolicy] = {
+    val typed = s.trim.toLowerCase
+    val names = MisfirePolicy.values.map(_.wireName)
+    ZIO
+      .fromOption(
+        MisfirePolicy.values.find(policy => Set(policy.wireName, policy.wireName.replace("_", "")).contains(typed))
+      )
+      .orElseFail(CliError(s"invalid --misfire '$typed' (expected ${names.mkString(" or ")})", 2))
+  }
 
   // One-line trigger description for a schedule response (interval vs cron).
   private def triggerSummary(s: ScheduleResponse): String =
     s.cron match {
-      case Some(c) => s"cron '$c' (${s.timezone.getOrElse("UTC")}, misfire ${s.misfire.getOrElse("skip")})"
-      case None    => s"every ${s.intervalHours.getOrElse(0)}h"
+      case Some(c) =>
+        val zone    = s.timezone.getOrElse(ScheduleTrigger.DefaultZone)
+        val misfire = s.misfire.getOrElse(MisfirePolicy.Default.wireName)
+        s"cron '$c' ($zone, misfire $misfire)"
+      case None => s"every ${s.intervalHours.getOrElse(0)}h"
     }
 
   // `--csv` prints nothing else to stdout, so it can be redirected or piped as it is. The server refuses one of `since`

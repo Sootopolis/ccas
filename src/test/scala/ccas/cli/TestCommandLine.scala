@@ -170,7 +170,7 @@ object TestCommandLine extends ZIOSpecDefault {
         membership.exists(_.contains("trust-usernames")),
         short == membership,
         add.exists(_.contains("Username(s) to blacklist")),
-        mistyped.exists(_.contains("Maximum number of recent jobs")),
+        mistyped.exists(_.contains("List only the N most recent jobs")),
         set.isDefined,
         asValue == membership,
         afterBad == mistyped

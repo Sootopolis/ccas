@@ -1,0 +1,25 @@
+Usage: ccas history [options]
+
+Submit a match-history crawl job (current club, --club a,b, or --all managed
+clubs)
+
+Options:
+  --server <url>           Base URL of the ccas server (default
+                           http://127.0.0.1:8080)
+  --full                   Clear member-query history and re-crawl all members
+  --include-finished       Re-queue recently finished matches for refresh
+  --refresh                Refresh already-stored matches, not just newly seen
+                           ones
+  --refresh-min-hours <n>  Refresh as --refresh does, but skip a match seen
+                           within the last N hours
+  --club <slugs>           Comma-separated club slugs; falls back to the current
+                           club (set with 'ccas use-club')
+  --club-id <id>           Chess.com club id to target instead of a name
+                           (settles a name several clubs have held)
+  --all                    Run for every managed club instead of the current one
+                           (not with --club or --club-id)
+  --no-progress            Don't render progress bars while following the job
+                           (plain log lines only)
+  --detach                 Submit the job and return immediately without
+                           following it (reattach with 'ccas logs <job-id>')
+  -h, --help               Show this help

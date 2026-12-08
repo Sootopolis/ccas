@@ -19,7 +19,7 @@ For every symbol, setting, column, JSON field, CLI option and behaviour the chan
 
 - **Callers and readers**, tests included. When a row can take a new state, or a column a new value, that means every query filtering on those columns, which may now leave the new rows on the wrong side.
 - **What the change leaves without a caller or reader**: a method, setting or column whose last use it removes is deleted with it. `-Wunused` never reports a public member, which is how `JobFollower.handleSingle` outlived its last caller by nearly four months (#159 to #392).
-- **Prose describing the old behaviour**: scaladoc, `README.md`, `docs/architecture.md`, `docs/chess-com-api.md`, `CLAUDE.md`, the skills, the ADRs. An ADR the change contradicts is superseded or amended in place, as `docs/adr/README.md` says.
+- **Prose describing the old behaviour**: scaladoc, CLI help text (`CliCommand`, read whole in `src/test/resources/snapshot/cli-help/`), `README.md`, `docs/architecture.md`, `docs/chess-com-api.md`, `CLAUDE.md`, the skills, the ADRs. An ADR the change contradicts is superseded or amended in place, as `docs/adr/README.md` says.
 - **Tests whose names state the old guarantee.**
 - **Build and CI**: `.github/workflows/`, `.githooks/`, `scripts/`, `build.sbt`, `project/`.
 - **Schema**: an edited `createTable` needs a hand-written `ALTER` for every existing database (`/migrate`). Name each one in the report.

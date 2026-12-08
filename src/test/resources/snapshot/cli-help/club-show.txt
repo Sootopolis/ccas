@@ -1,0 +1,12 @@
+Usage: ccas club show [options] [<slug>]
+
+Show which club a name or id reaches, without acting on it
+
+Arguments:
+  [<slug>]  Club slug (URL name) to look up
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  --club-id <id>  Chess.com club id to target instead of a name (settles a name
+                  several clubs have held)
+  -h, --help      Show this help

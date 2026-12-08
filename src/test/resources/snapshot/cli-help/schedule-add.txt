@@ -1,0 +1,19 @@
+Usage: ccas schedule add --kind <kind> [options]
+
+Create a scheduled job (interval via --interval-hours, or wall-clock via --cron)
+
+Options:
+  --server <url>        Base URL of the ccas server (default
+                        http://127.0.0.1:8080)
+  --kind <kind>         (required) Job kind: Recruitment, Membership, MatchRef,
+                        History, ClubData
+  --interval-hours <n>  Interval trigger: run the job every N hours
+  --cron <expr>         Cron trigger: 5-field expression, e.g. '0 9 * * MON'
+  --tz <zone>           Cron timezone (IANA, e.g. Europe/London; default UTC)
+  --misfire <policy>    Cron misfire policy: skip (default) or catch_up
+  --club <slug>         Club slug the job targets (when the kind needs one)
+  --club-id <id>        Chess.com club id to target instead of a name (settles a
+                        name several clubs have held)
+  --params <json>       Options as JSON, e.g. '{"trustUsernames":false}'
+                        (Membership)
+  -h, --help            Show this help

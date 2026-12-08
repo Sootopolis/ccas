@@ -1,0 +1,16 @@
+Usage: ccas admin match-ref [options]
+
+Submit a job that finds each club and player a match or tournament to trace a
+rename by
+
+Options:
+  --server <url>   Base URL of the ccas server (default http://127.0.0.1:8080)
+  --force-skipped  Also retry the clubs and players earlier runs found nothing
+                   for
+  --upgrade-refs   Also look for a match, or a smaller tournament, for players
+                   with only a tournament
+  --no-progress    Don't render progress bars while following the job (plain log
+                   lines only)
+  --detach         Submit the job and return immediately without following it
+                   (reattach with 'ccas logs <job-id>')
+  -h, --help       Show this help

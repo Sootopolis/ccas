@@ -1,0 +1,19 @@
+Usage: ccas config <command>
+
+Manage the local server-bootstrap config file (ccas.env)
+
+Commands:
+  get    Print one value from the server config file (ccas.env)
+  set    Set a value in the server config file (written 0600); warns on an
+         unknown key
+  unset  Remove a value from the server config file
+  list   List known settings and current values (secrets redacted unless
+         --show-secrets)
+  show   Alias for 'config list'
+  path   Print the server config file path
+  init   Interactive wizard to create the server config file (ccas.env)
+
+Options:
+  -h, --help  Show this help
+
+Run 'ccas config <command> --help' for a command's arguments and options.

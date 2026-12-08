@@ -1,7 +1,5 @@
 package ccas.cli
 
-import zio.cli.Command
-
 /** Single source of truth for shell-completion generation. Mirrors the `zio-cli` [[CliCommand]] tree so one structure
   * drives the bash/zsh/fish emitters ([[CompletionEmitter]]) and the drift guard (`TestCcasCompletion`). Keep it in
   * sync with [[CliCommand]]: the drift test fails if the tree gains a command or flag that is missing here.
@@ -250,18 +248,11 @@ object CompletionSpec {
   def summary(path: List[String]): String = helpByPath.getOrElse(path, "")
 
   /** Every command's help, read from the [[CliCommand]] tree rather than copied, so the two can't drift (#492). */
-  private[cli] val helpByPath: Map[List[String], String] = {
-    def walk(command: Command[?], prefix: List[String]): List[(List[String], String)] = command match {
-      case Command.Map(inner, _)       => walk(inner, prefix)
-      case Command.OrElse(left, right) => walk(left, prefix) ++ walk(right, prefix)
-      case Command.Subcommands(parent, child) =>
-        val own = walk(parent, prefix)
-        own ++ own.flatMap { case (path, _) => walk(child, path) }
-      case single: Command.Single[?, ?] => List((prefix :+ single.name) -> single.shortDesc)
-    }
+  private[cli] val helpByPath: Map[List[String], String] =
     // The root is `ccas` itself, whose own help no completion shows.
-    walk(CliCommand.command(CliCommand.DefaultServer), Nil).collect {
-      case (_ :: path, help) if path.nonEmpty => path -> help
-    }.toMap
-  }
+    HelpScreen
+      .tree(CliCommand.command(CliCommand.DefaultServer))
+      .flatMap(_.all)
+      .collect { case HelpScreen.Node(_ :: path, single, _) if path.nonEmpty => path -> single.shortDesc }
+      .toMap
 }

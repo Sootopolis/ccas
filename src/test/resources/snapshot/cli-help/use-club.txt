@@ -1,0 +1,11 @@
+Usage: ccas use-club [options] [<slug>]
+
+Show, set, or clear the current club used by commands that omit --club
+
+Arguments:
+  [<slug>]  Club slug (URL name) to set as the current club; omit to print the
+            current one
+
+Options:
+  --clear     Clear the current club instead of setting one
+  -h, --help  Show this help

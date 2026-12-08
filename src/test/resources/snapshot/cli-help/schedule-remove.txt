@@ -1,0 +1,10 @@
+Usage: ccas schedule remove [options] <id>
+
+Delete a scheduled job by id
+
+Arguments:
+  <id>  Schedule id to delete
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  -h, --help      Show this help

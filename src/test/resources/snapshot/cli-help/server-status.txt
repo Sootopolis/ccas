@@ -1,0 +1,8 @@
+Usage: ccas server status [options]
+
+Report whether the local ccas server is running and ready
+
+Options:
+  --port <port>  Port of the server to act on, instead of this shell's
+                 (SERVER_PORT, from the environment or ccas.env)
+  -h, --help     Show this help

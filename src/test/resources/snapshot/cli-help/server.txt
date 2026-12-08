@@ -1,0 +1,16 @@
+Usage: ccas server <command>
+
+Run and manage the ccas backend HTTP server
+
+Commands:
+  up      Run the ccas backend HTTP server (foreground by default; --detach/-d
+          to background it)
+  down    Stop a detached ccas server (reads the pid file and sends SIGTERM)
+  status  Report whether the local ccas server is running and ready
+  list    List the detached ccas servers on this machine, and a foreground one
+          on this shell's port
+
+Options:
+  -h, --help  Show this help
+
+Run 'ccas server <command> --help' for a command's arguments and options.

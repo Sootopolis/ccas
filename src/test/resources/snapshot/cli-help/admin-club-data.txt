@@ -1,0 +1,18 @@
+Usage: ccas admin club-data [options]
+
+Submit a job that refreshes the profile and admins of every known club, or of
+those named
+
+Options:
+  --server <url>       Base URL of the ccas server (default
+                       http://127.0.0.1:8080)
+  --club <slugs>       Comma-separated club slugs to refresh (default: every
+                       known club)
+  --club-id <id>       Chess.com club id to target instead of a name (settles a
+                       name several clubs have held)
+  --min-age-hours <n>  Skip clubs refreshed within the last N hours
+  --no-progress        Don't render progress bars while following the job (plain
+                       log lines only)
+  --detach             Submit the job and return immediately without following
+                       it (reattach with 'ccas logs <job-id>')
+  -h, --help           Show this help

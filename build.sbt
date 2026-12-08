@@ -43,7 +43,7 @@ libraryDependencies ++= Seq(
   // ulid
   "com.github.f4b6a3" % "ulid-creator" % vUlidCreator,
 
-  // zio-cli (CLI parsing — ZIO-native, also generates shell completions)
+  // zio-cli (CLI parsing — ZIO-native; our own code draws the help screens and the shell completions)
   "dev.zio" %% "zio-cli" % vZioCli,
 
   // cron4s — wall-clock CRON schedule triggers (6-field; java.time next/prev via cron4s.lib.javatime)

@@ -58,7 +58,7 @@ object JobOptions {
           cumulative = cumulative.getOrElse(false),
           sourceClubs = sourceClubs.getOrElse(Nil),
           timeLimitMinutes = Some(cappedTimeLimitMinutes),
-          explore = explore.getOrElse(true),
+          explore = explore.getOrElse(RecruitmentOptions.DefaultExplore),
           trigger = trigger,
           autoConfirm = autoConfirm,
           jobRunIdOption = jobRunIdOption,
@@ -68,6 +68,9 @@ object JobOptions {
   object RecruitmentOptions {
     given JsonCodec[RecruitmentOptions] = DeriveJsonCodec.gen
     val Default: RecruitmentOptions     = RecruitmentOptions(None, None, None, None, None, None)
+
+    /** Whether a run scouts beyond its source clubs when not told; `ccas recruit --help` names it. */
+    val DefaultExplore = true
   }
 
   @jsonNoExtraFields
@@ -77,7 +80,7 @@ object JobOptions {
     until: Option[String]
   ) {
 
-    private def trusts: Boolean = trustUsernames.getOrElse(true)
+    private def trusts: Boolean = trustUsernames.getOrElse(MembershipOptions.DefaultTrustUsernames)
 
     /** A reconcile and its report, or with `since` a report on those dates. Dates that make no range are refused here,
       * before a job is submitted.
@@ -98,6 +101,9 @@ object JobOptions {
   object MembershipOptions {
     given JsonCodec[MembershipOptions] = DeriveJsonCodec.gen
     val Default: MembershipOptions     = MembershipOptions(None, None, None)
+
+    /** Whether a run trusts stored usernames when not told; `ccas membership --help` names it. */
+    val DefaultTrustUsernames = true
   }
 
   @jsonNoExtraFields

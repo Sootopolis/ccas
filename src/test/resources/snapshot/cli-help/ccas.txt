@@ -1,0 +1,70 @@
+Usage: ccas <command>
+
+Chess Club Admin System
+
+Commands:
+  server up                  Run the ccas backend HTTP server (foreground by
+                             default; --detach/-d to background it)
+  server down                Stop a detached ccas server (reads the pid file and
+                             sends SIGTERM)
+  server status              Report whether the local ccas server is running and
+                             ready
+  server list                List the detached ccas servers on this machine, and
+                             a foreground one on this shell's port
+  use-club                   Show, set, or clear the current club used by
+                             commands that omit --club
+  membership                 Submit a job that syncs the club's members and
+                             reports what changed (current club, --club a,b, or
+                             --all managed clubs)
+  history                    Submit a match-history crawl job (current club,
+                             --club a,b, or --all managed clubs)
+  recruit                    Submit a recruitment scouting job for a club, or
+                             show a past run's report with --report (interactive
+                             runs confirm the criteria first, and invites before
+                             marking them)
+  recruitment-criteria show  Show a club's recruitment criteria, one setting per
+                             line
+  recruitment-criteria set   Set a club's recruitment criteria, asking for each
+                             setting; a save makes a new version
+  recruitment-criteria list  List a club's named recruitment criteria, each with
+                             its version
+  stats                      Show each player's results for the club, all-time
+                             or over a date window, best first
+  jobs                       List recent jobs and their status
+  logs                       Poll a job's status and logs until it finishes
+  cancel                     Request cancellation of a running job (the job
+                             stops as soon as it reaches an interruptible point)
+  blacklist add              Blacklist one or more usernames for a club
+  blacklist list             List a club's blacklist entries
+  blacklist remove           Remove a username from a club's blacklist
+  schedule list              List scheduled jobs
+  schedule add               Create a scheduled job (interval via
+                             --interval-hours, or wall-clock via --cron)
+  schedule remove            Delete a scheduled job by id
+  club add                   Mark a club as one you manage with CCAS
+  club remove                Remove a club from the ones you manage
+  club list                  List the clubs you manage with CCAS
+  club show                  Show which club a name or id reaches, without
+                             acting on it
+  admin club-data            Submit a job that refreshes the profile and admins
+                             of every known club, or of those named
+  admin match-ref            Submit a job that finds each club and player a
+                             match or tournament to trace a rename by
+  config get                 Print one value from the server config file
+                             (ccas.env)
+  config set                 Set a value in the server config file (written
+                             0600); warns on an unknown key
+  config unset               Remove a value from the server config file
+  config list                List known settings and current values (secrets
+                             redacted unless --show-secrets)
+  config show                Alias for 'config list'
+  config path                Print the server config file path
+  config init                Interactive wizard to create the server config file
+                             (ccas.env)
+  completion                 Emit a shell completion script (bash, zsh, fish)
+
+Options:
+  -h, --help     Show this help
+  -V, --version  Print the version
+
+Run 'ccas <command> --help' for a command's arguments and options.

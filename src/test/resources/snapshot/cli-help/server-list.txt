@@ -1,0 +1,7 @@
+Usage: ccas server list
+
+List the detached ccas servers on this machine, and a foreground one on this
+shell's port
+
+Options:
+  -h, --help  Show this help
