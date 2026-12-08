@@ -1,6 +1,6 @@
 package ccas.analysis.apps.membership
 
-import java.time.Instant
+import java.time.{Duration, Instant}
 
 import zio.Chunk
 import zio.test.{assertTrue, check, Gen, Spec, TestAspect, ZIOSpecDefault}
@@ -993,10 +993,15 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     testADateRangeReportSaysByWhenAChangeWasNoticed,
     testEachRenameIsNamedByItsOwnNames,
     testAClosureReadFromARowAndAStatusIsNamedOnce,
+    testEachOfTwoClosuresInARangeIsNamed,
+    testAClosureRecordedBeforeTheLastSightingIsNamedOnce,
+    testAClosureAReopeningFollowedIsNamedApart,
+    testAClosureAfterAReopeningPastTheLastSightingIsNamedApart,
     testShowsMemberCountDelta,
     testShowsInvitationDateOnJoinChanges,
     testShowsInvitationDateOnRejoinedChanges,
     testAJoinShowsTheLatestInviteBeforeIt,
+    testARejoinShowsNoInviteFromItsPreviousMembership,
     testRejoinAfterEndsThatMeet,
     testRejoinAfterAnInferredMembership,
     testListsInferredMemberships,
@@ -1090,6 +1095,87 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       assertTrue(output.endsWith(s"[ACCOUNT CLOSED]\n  unknown — status: closed, after ${Times.t1}\n"))
     }
 
+  private def testEachOfTwoClosuresInARangeIsNamed =
+    test("an account closed, reopened and closed again in the range has both closures named, and the reopening") {
+      val firstClosure = Times.t1.plus(Duration.ofDays(1))
+      val reopening    = Times.t1.plus(Duration.ofDays(2))
+      val member       = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0).hidden(Times.t2)
+      val states = List(
+        PlayerSnapshot(pid0, Times.t0, Active, None),
+        PlayerSnapshot(pid0, firstClosure, Closed, None),
+        PlayerSnapshot(pid0, reopening, Active, None),
+        PlayerSnapshot(pid0, Times.t2.plus(Duration.ofDays(1)), Closed, None)
+      )
+      val summaries =
+        MembershipReport.classifyFromDb(clubId, List(member), Nil, states, Nil, ReportRange(Times.t1, Some(Times.t3)))
+      val output = rangeText(MembershipReport.ReportResult(summaries, Nil, 1, 0, Map.empty))
+      assertTrue(
+        output.contains(
+          s"[ACCOUNT CLOSED]\n  unknown — status: closed, by $firstClosure\n" +
+            s"  unknown — status: closed, after ${Times.t2}\n\n[ACCOUNT REOPENED]\n  unknown — by $reopening\n"
+        ),
+        "status: closed".r.findAllIn(output).size == 2
+      )
+    }
+
+  private def testAClosureRecordedBeforeTheLastSightingIsNamedOnce =
+    test("a closure the account's status shows before the row's last sighting is named once, by the row") {
+      val member = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0).hidden(Times.t2)
+      val states =
+        List(PlayerSnapshot(pid0, Times.t0, Active, None), PlayerSnapshot(pid0, Times.t1.plusSeconds(1), Closed, None))
+      val summaries =
+        MembershipReport.classifyFromDb(clubId, List(member), Nil, states, Nil, ReportRange(Times.t1, Some(Times.t3)))
+      val output = rangeText(MembershipReport.ReportResult(summaries, Nil, 1, 0, Map.empty))
+      assertTrue(output.endsWith(s"[ACCOUNT CLOSED]\n  unknown — status: closed, after ${Times.t2}\n"))
+    }
+
+  private def testAClosureAfterAReopeningPastTheLastSightingIsNamedApart =
+    test("a closure after a reopening since the row's last sighting is named apart from the row's closure") {
+      val reopening   = Times.t2.plus(Duration.ofDays(1))
+      val nextClosure = Times.t2.plus(Duration.ofDays(2))
+      // The row stays hidden though the account reopened: no roster has listed it since.
+      val member = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0).hidden(Times.t2)
+      val states = List(
+        PlayerSnapshot(pid0, Times.t0, Active, None),
+        PlayerSnapshot(pid0, Times.t1.plusSeconds(1), Closed, None),
+        PlayerSnapshot(pid0, reopening, Active, None),
+        PlayerSnapshot(pid0, nextClosure, Closed, None)
+      )
+      val summaries =
+        MembershipReport.classifyFromDb(clubId, List(member), Nil, states, Nil, ReportRange(Times.t1, Some(Times.t3)))
+      val output = rangeText(MembershipReport.ReportResult(summaries, Nil, 1, 0, Map.empty))
+      assertTrue(
+        output.contains(
+          s"[ACCOUNT CLOSED]\n  unknown — status: closed, after ${Times.t2}\n" +
+            s"  unknown — status: closed, by $nextClosure\n\n[ACCOUNT REOPENED]\n  unknown — by $reopening\n"
+        ),
+        "status: closed".r.findAllIn(output).size == 2
+      )
+    }
+
+  private def testAClosureAReopeningFollowedIsNamedApart =
+    test("a closure the account reopened from before the row's last sighting is named apart from the row's closure") {
+      val firstClosure = Times.t1.plus(Duration.ofDays(1))
+      val reopening    = Times.t1.plus(Duration.ofDays(2))
+      val member       = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0).hidden(Times.t2)
+      // The closure behind the row is recorded after the range, so only the row names it.
+      val states = List(
+        PlayerSnapshot(pid0, Times.t0, Active, None),
+        PlayerSnapshot(pid0, firstClosure, Closed, None),
+        PlayerSnapshot(pid0, reopening, Active, None),
+        PlayerSnapshot(pid0, Times.t3.plus(Duration.ofDays(1)), Closed, None)
+      )
+      val summaries =
+        MembershipReport.classifyFromDb(clubId, List(member), Nil, states, Nil, ReportRange(Times.t1, Some(Times.t3)))
+      val output = rangeText(MembershipReport.ReportResult(summaries, Nil, 1, 0, Map.empty))
+      assertTrue(
+        output.contains(
+          s"[ACCOUNT CLOSED]\n  unknown — status: closed, by $firstClosure\n" +
+            s"  unknown — status: closed, after ${Times.t2}\n\n[ACCOUNT REOPENED]\n  unknown — by $reopening\n"
+        )
+      )
+    }
+
   private def testShowsMemberCountDelta = test("shows member count delta") {
     val rr     = MembershipReport.ReportResult(Nil, Nil, 12, 10, Map.empty)
     val output = rangeText(rr)
@@ -1145,6 +1231,23 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       assertTrue(
         output.contains(s"  alice — at ${Times.t2} — invited at ${Times.t1}\n"),
         output.contains(s"  bob — at ${Times.t2}\n")
+      )
+    }
+
+  private def testARejoinShowsNoInviteFromItsPreviousMembership =
+    test("a rejoin shows no invite sent before its previous membership was last known, only one since") {
+      val recorded    = Rejoined(ts = Times.t3, previous = PreviousMembership.Recorded(Times.t1, until = Times.t2))
+      val inferred    = Rejoined(ts = Times.t3, previous = PreviousMembership.Inferred(Times.t0, Times.t1))
+      val summaries   = summariesOf("alice" -> recorded, "bob" -> recorded, "carol" -> inferred).toList
+      val invitations = Map(pid0 -> List(Times.t0), pid1 -> List(Times.t0, Times.t2), pid2 -> List(Times.t0))
+      val output      = rangeText(MembershipReport.ReportResult(summaries, Nil, 10, 10, invitations))
+      assertTrue(
+        output.contains(s"  alice — at ${Times.t3} — previous membership ended between ${Times.t1} and ${Times.t2}\n"),
+        output.contains(
+          s"  bob — at ${Times.t3} — previous membership ended between ${Times.t1} and ${Times.t2} — " +
+            s"invited at ${Times.t2}\n"
+        ),
+        output.contains(s"  carol — at ${Times.t3} — previously played for the club from ${Times.t0} to ${Times.t1}\n")
       )
     }
 
