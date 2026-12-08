@@ -1,0 +1,36 @@
+Usage: ccas recruit [options] [<run-id>]
+
+Submit a recruitment scouting job for a club, or show a past run's report with
+--report (interactive runs confirm the criteria first, and invites before
+marking them)
+
+Arguments:
+  [<run-id>]  With --report, the run id to show (default: the club's latest run)
+
+Options:
+  --server <url>            Base URL of the ccas server (default
+                            http://127.0.0.1:8080)
+  --criteria <name>         Which of the club's named criteria to use (default:
+                            "default")
+  --target <n>              Stop once N candidates have been found (at most 40)
+  --cumulative              Count candidates already found earlier today toward
+                            the target
+  --source-clubs <slugs>    Comma-separated club slugs to scout for candidates
+  --time-limit-minutes <n>  Stop scouting after roughly N minutes (at most, and
+                            by default, 30)
+  --explore                 Scout players from clubs beyond the listed source
+                            clubs (the default)
+  --no-explore              Restrict scouting to the given source clubs only
+  --club <slug>             Club slug (URL name); falls back to the current club
+                            (set with 'ccas use-club')
+  --club-id <id>            Chess.com club id to target instead of a name
+                            (settles a name several clubs have held)
+  --stdout                  Print invited usernames (bare, newline-separated) to
+                            stdout for piping to a clipboard tool (e.g.
+                            wl-copy); logs go to stderr. Auto-confirms invites
+  --report                  Show a past run's criteria, counts, rejections and
+                            invited usernames instead of scouting (the club's
+                            latest run, or the run id given as an argument)
+  --no-progress             Don't render progress bars while following the job
+                            (plain log lines only)
+  -h, --help                Show this help

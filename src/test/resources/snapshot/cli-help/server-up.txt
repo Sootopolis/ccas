@@ -1,0 +1,12 @@
+Usage: ccas server up [options]
+
+Run the ccas backend HTTP server (foreground by default; --detach/-d to
+background it)
+
+Options:
+  -d, --detach  Run the server as a detached background process (writes a pid
+                file; stop with 'ccas server down')
+  --ready-timeout-seconds <n>
+                Seconds --detach waits for readiness (default 30; overrides
+                ready_timeout_seconds in the CLI config file)
+  -h, --help    Show this help

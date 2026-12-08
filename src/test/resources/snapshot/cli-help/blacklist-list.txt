@@ -1,0 +1,11 @@
+Usage: ccas blacklist list [options]
+
+List a club's blacklist entries
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  --club <slug>   Club slug (URL name); falls back to the current club (set with
+                  'ccas use-club')
+  --club-id <id>  Chess.com club id to target instead of a name (settles a name
+                  several clubs have held)
+  -h, --help      Show this help

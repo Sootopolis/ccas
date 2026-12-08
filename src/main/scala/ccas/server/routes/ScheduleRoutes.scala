@@ -80,7 +80,7 @@ object ScheduleRoutes {
         intervalHours = s.intervalHours.map(_.toInt),
         cron = s.cronExpr.map(denormalizeCron),
         timezone = s.timezone,
-        misfire = s.misfirePolicy.map(mp => SnakeCase(mp.toString)),
+        misfire = s.misfirePolicy.map(_.wireName),
         enabled = s.enabled,
         lastRunAt = s.lastRunAt.map(_.toString)
       )
@@ -155,8 +155,8 @@ object ScheduleRoutes {
           _    <- Either.cond(body.intervalHours.isEmpty, (), "cron trigger does not take intervalHours")
           raw  <- body.cron.toRight("cron is required for a cron trigger")
           norm <- ScheduleTrigger.validateCron(raw)
-          tz   <- ScheduleTrigger.validateZone(body.timezone.getOrElse("UTC"))
-          misfire = body.misfire.getOrElse(MisfirePolicy.Skip)
+          tz   <- ScheduleTrigger.validateZone(body.timezone.getOrElse(ScheduleTrigger.DefaultZone))
+          misfire = body.misfire.getOrElse(MisfirePolicy.Default)
         } yield JobSchedule.cron(
           id = 0L,
           kind = kind,

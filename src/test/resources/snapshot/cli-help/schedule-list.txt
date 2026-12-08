@@ -1,0 +1,7 @@
+Usage: ccas schedule list [options]
+
+List scheduled jobs
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  -h, --help      Show this help

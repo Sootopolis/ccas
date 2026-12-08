@@ -1,7 +1,7 @@
 package ccas.cli
 
 import zio.IO
-import zio.cli.{BuiltInOption, CommandDirective}
+import zio.cli.CommandDirective
 
 /** Parses a command line as `Main.runLine` does: [[CommandLine]] first, then zio-cli, whose `CliApp.run` puts the top
   * command's own name before the arguments.
@@ -27,10 +27,12 @@ object ParsedLine {
       case _                                      => None
     }
 
-  /** The help the line shows, without colours; `None` if it shows none. */
-  def help(defaultServer: String, args: List[String]): IO[Exception, Option[String]] =
-    directive(defaultServer, args).map {
-      case CommandDirective.BuiltIn(BuiltInOption.ShowHelp(_, doc)) => Some(doc.toPlaintext(200, color = false))
-      case _                                                        => None
-    }
+  /** The help screen the line shows; `None` if it shows none. */
+  def help(defaultServer: String, args: List[String]): IO[Exception, Option[String]] = {
+    val command = CliCommand.command(defaultServer)
+    CommandLine
+      .check(command, args)
+      .mapError(new IllegalArgumentException(_))
+      .flatMap(HelpScreen.requested(command, _))
+  }
 }

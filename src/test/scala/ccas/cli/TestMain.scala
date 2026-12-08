@@ -27,6 +27,8 @@ object TestMain extends ZIOSpecDefault {
   /** For a line with a blank word, which `run`'s split can't give. */
   private def runWords(words: List[String]): Task[Ran] =
     for {
+      // A test may run more than one line, and each reads only its own output.
+      _        <- TestConsole.clearOutput
       askedRef <- Ref.make(Chunk.empty[String])
       // An empty list answers the jobs list and the managed clubs that refresh the completion cache alike.
       routes = Routes(Method.ANY / trailing -> handler { (req: Request) =>
@@ -61,6 +63,29 @@ object TestMain extends ZIOSpecDefault {
       run("membership --all --help").map { ran =>
         assertTrue(ran.code == ExitCode.success, ran.asked.isEmpty, ran.out.contains("trust-usernames"))
       }
+    },
+    test("a bare group shows its help and exits 0") {
+      run("blacklist").map { ran =>
+        assertTrue(
+          ran.code == ExitCode.success,
+          ran.asked.isEmpty,
+          ran.out.startsWith("Usage: ccas blacklist <command>\n"),
+          ran.out.contains("List a club's blacklist entries")
+        )
+      }
+    },
+    test("-h shows the same help as --help") {
+      for {
+        short <- run("blacklist add -h")
+        long  <- run("blacklist add --help")
+      } yield assertTrue(
+        short.code == ExitCode.success,
+        short.out.startsWith("Usage: ccas blacklist add"),
+        short.out == long.out
+      )
+    },
+    test("help carries no terminal colour codes") {
+      run("recruit --help").map(ran => assertTrue(ran.out.contains("Usage:"), !ran.out.contains("\u001b")))
     },
     test("a valid line reaches the server it names") {
       run("jobs --server http://named.test --limit 5").map { ran =>

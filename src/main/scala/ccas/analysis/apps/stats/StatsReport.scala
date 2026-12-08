@@ -71,6 +71,12 @@ object StatsReport {
   /** How many players the terminal's table shows unless told otherwise. */
   val DefaultLimit = 20
 
+  /** The fewest games that rank a player all-time unless told otherwise. */
+  val DefaultMinGamesAllTime = 0
+
+  /** The fewest games that rank a player over a period unless told otherwise. */
+  val DefaultMinGamesPeriod = 1
+
   private final case class Line(rank: String, name: String, raw: PlayerBoardStats, fairPlay: PlayerBoardStats)
   private final case class Column(heading: StatsTable.Heading, cell: Line => String)
 
@@ -101,11 +107,11 @@ object StatsReport {
 
   /** Raw and fairplay-adjusted stats, with a total. Absent `minGames`, everyone with a board is ranked. */
   def allTime(contributions: List[MemberContribution], minGames: Option[Int], limit: Option[Int]): StatsTable =
-    table(allTimeColumns, contributions, minGames.getOrElse(0), limit, withTotal = true)
+    table(allTimeColumns, contributions, minGames.getOrElse(DefaultMinGamesAllTime), limit, withTotal = true)
 
   /** Raw stats alone, for picking a player of the period. Absent `minGames`, one counted game is enough. */
   def period(contributions: List[MemberContribution], minGames: Option[Int], limit: Option[Int]): StatsTable =
-    table(periodColumns, contributions, minGames.getOrElse(1), limit, withTotal = false)
+    table(periodColumns, contributions, minGames.getOrElse(DefaultMinGamesPeriod), limit, withTotal = false)
 
   private def table(
     columns: List[Column],

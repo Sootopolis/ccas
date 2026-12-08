@@ -1,0 +1,6 @@
+Usage: ccas config path
+
+Print the server config file path
+
+Options:
+  -h, --help  Show this help

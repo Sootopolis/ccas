@@ -144,6 +144,9 @@ object ServerEnvKeys {
 
   def isSecret(name: String): Boolean = byName(name).exists(_.sensitivity == Secret)
 
+  /** The names of the keys whose values are redacted, in registry order. */
+  def secretNames: List[String] = all.filter(_.sensitivity == Secret).map(_.name)
+
   /** Mask a secret value for display; pass non-secret values through unchanged. A blank value is shown verbatim. */
   def redact(name: String, value: String): String =
     if (isSecret(name) && value.nonEmpty) { "****" }

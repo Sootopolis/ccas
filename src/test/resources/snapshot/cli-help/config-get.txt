@@ -1,0 +1,9 @@
+Usage: ccas config get <key>
+
+Print one value from the server config file (ccas.env)
+
+Arguments:
+  <key>  Env var name to read
+
+Options:
+  -h, --help  Show this help

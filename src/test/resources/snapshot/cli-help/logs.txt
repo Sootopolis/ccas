@@ -1,0 +1,12 @@
+Usage: ccas logs [options] <job-id>
+
+Poll a job's status and logs until it finishes
+
+Arguments:
+  <job-id>  Job run id to poll
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  --no-progress   Don't render progress bars while following the job (plain log
+                  lines only)
+  -h, --help      Show this help

@@ -1,0 +1,8 @@
+Usage: ccas jobs [options]
+
+List recent jobs and their status
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  --limit <n>     List only the N most recent jobs (at most, and by default, 50)
+  -h, --help      Show this help

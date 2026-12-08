@@ -1,0 +1,14 @@
+Usage: ccas schedule <command>
+
+Manage scheduled jobs
+
+Commands:
+  list    List scheduled jobs
+  add     Create a scheduled job (interval via --interval-hours, or wall-clock
+          via --cron)
+  remove  Delete a scheduled job by id
+
+Options:
+  -h, --help  Show this help
+
+Run 'ccas schedule <command> --help' for a command's arguments and options.

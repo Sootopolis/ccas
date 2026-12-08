@@ -1,0 +1,27 @@
+Usage: ccas membership [options]
+
+Submit a job that syncs the club's members and reports what changed (current
+club, --club a,b, or --all managed clubs)
+
+Options:
+  --server <url>        Base URL of the ccas server (default
+                        http://127.0.0.1:8080)
+  --since <date>        Report who joined, left or changed from this date on,
+                        instead of since the last report (ISO-8601 date or
+                        instant)
+  --until <date>        End of the date window (default now; requires --since)
+  --trust-usernames     Assume stored usernames are current; skip rename
+                        re-verification (the default)
+  --no-trust-usernames  Re-verify every username against the API to catch
+                        renames
+  --club <slugs>        Comma-separated club slugs; falls back to the current
+                        club (set with 'ccas use-club')
+  --club-id <id>        Chess.com club id to target instead of a name (settles a
+                        name several clubs have held)
+  --all                 Run for every managed club instead of the current one
+                        (not with --club or --club-id)
+  --no-progress         Don't render progress bars while following the job
+                        (plain log lines only)
+  --detach              Submit the job and return immediately without following
+                        it (reattach with 'ccas logs <job-id>')
+  -h, --help            Show this help

@@ -28,14 +28,24 @@ object TriggerType extends EnumSql[TriggerType]
 @jsonHintNames(SnakeCase)
 enum MisfirePolicy derives JsonCodec {
   case Skip, CatchUp
+
+  /** As the wire and `ccas schedule add --misfire` spell it. */
+  def wireName: String = SnakeCase(toString)
 }
-object MisfirePolicy extends EnumSql[MisfirePolicy]
+object MisfirePolicy extends EnumSql[MisfirePolicy] {
+
+  /** A cron schedule's policy when it names none. */
+  val Default: MisfirePolicy = Skip
+}
 
 /** Decoded trigger of a [[JobSchedule]] — the typed view of the flat `trigger_type` / `interval_hours` /
   * `cron_expr` / `timezone` / `misfire_policy` columns.
   */
 sealed trait ScheduleTrigger
 object ScheduleTrigger {
+
+  /** A cron schedule's time zone when it names none. */
+  val DefaultZone = "UTC"
   final case class Interval(hours: Short)                                     extends ScheduleTrigger
   final case class Cron(expr: CronExpr, zone: ZoneId, misfire: MisfirePolicy) extends ScheduleTrigger
 

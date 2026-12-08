@@ -1,0 +1,8 @@
+Usage: ccas config list [options]
+
+List known settings and current values (secrets redacted unless --show-secrets)
+
+Options:
+  --show-secrets  Reveal secret values (DATABASE_URL, DB_PASSWORD,
+                  CCAS_R2_ACCESS_KEY, CCAS_R2_SECRET_KEY) instead of ****
+  -h, --help      Show this help

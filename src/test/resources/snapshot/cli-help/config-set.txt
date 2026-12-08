@@ -1,0 +1,10 @@
+Usage: ccas config set <key> <value>
+
+Set a value in the server config file (written 0600); warns on an unknown key
+
+Arguments:
+  <key>    Env var name to set
+  <value>  Value to store
+
+Options:
+  -h, --help  Show this help

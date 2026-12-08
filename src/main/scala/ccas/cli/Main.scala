@@ -15,9 +15,9 @@ import ccas.utils.errors.safeMessage
 
 /** Single entry point for the `ccas` binary.
   *
-  * `zio-cli` parses argv against the [[CliCommand]] tree, renders `--help`/usage and shell completions, then hands the
-  * parsed model to [[execute]]. `server up` boots [[CcasServer]] in this process; every other subcommand is
-  * dispatched as a thin HTTP client ([[Dispatcher]]). Exit codes: 0 success / help, 1 job failure, 2 usage error.
+  * `zio-cli` parses argv against the [[CliCommand]] tree and hands the parsed model to [[execute]]; a line it reads as
+  * asking for help shows [[HelpScreen]]'s screen instead. `server up` boots [[CcasServer]] in this process; every
+  * other subcommand is dispatched as a thin HTTP client ([[Dispatcher]]). Exit codes: 0 success / help, 1 job failure, 2 usage error.
   */
 object Main extends ZIOAppDefault {
 
@@ -28,7 +28,7 @@ object Main extends ZIOAppDefault {
     ZIOAppArgs.getArgs.flatMap { args =>
       // zio-cli has no built-in --version (its BuiltInOption is help/wizard/completions only), so handle it here,
       // before reading config — `--version` must work regardless of the config file's state.
-      if (args.headOption.exists(a => a == "--version" || a == "-V")) {
+      if (args.headOption.exists(CliCommand.VersionFlags.contains)) {
         Console.printLine(s"ccas ${BuildInfo.version}").orDie *> exit(ExitCode.success)
       } else {
         // Resolve the CLI config first: its `api_url` becomes the `--server` default (built-in fallback if absent), and
@@ -59,7 +59,7 @@ object Main extends ZIOAppDefault {
     val cliApp = CliApp.make(
       name = "ccas",
       version = BuildInfo.version,
-      summary = HelpDoc.Span.text("Chess Club Admin System"),
+      summary = HelpDoc.Span.text(CliCommand.Summary),
       command = command,
       config = CliCommand.config
     )(execute(wiring, cfg, defaultServer))
@@ -68,17 +68,24 @@ object Main extends ZIOAppDefault {
         .check(command, argList)
         .foldZIO(
           failure = message => Console.printLineError(s"error: $message").orDie.as(ExitCode(2)),
-          success = cliApp
-            .run(_)
-            .fold(
-              failure = {
-                case _: CliError.BuiltIn => ExitCode.success // --help / completions, already rendered
-                case _                   => ExitCode(2)      // parse/validation error, usage already rendered
-              },
-              success = _.getOrElse(ExitCode.success)
-            )
+          success = checked =>
+            HelpScreen.requested(command, checked).flatMap {
+              case Some(screen) => Console.print(screen).orDie.as(ExitCode.success)
+              case None         => runApp(cliApp, checked)
+            }
         )
   }
+
+  private def runApp(cliApp: CliApp[ZIOAppArgs, Nothing, ExitCode], args: List[String]): URIO[ZIOAppArgs, ExitCode] =
+    cliApp
+      .run(args)
+      .fold(
+        failure = {
+          case _: CliError.BuiltIn => ExitCode.success // a built-in other than help, already rendered
+          case _                   => ExitCode(2)      // parse/validation error, usage already rendered
+        },
+        success = _.getOrElse(ExitCode.success)
+      )
 
   private def execute(wiring: CliWiring, cfg: CliConfig, defaultServer: String)(
     cmd: CliCommand

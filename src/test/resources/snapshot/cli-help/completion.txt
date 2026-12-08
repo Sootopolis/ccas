@@ -1,0 +1,9 @@
+Usage: ccas completion <shell>
+
+Emit a shell completion script (bash, zsh, fish)
+
+Arguments:
+  <shell>  Shell to emit completions for: bash, zsh, fish
+
+Options:
+  -h, --help  Show this help

@@ -1,0 +1,7 @@
+Usage: ccas club list [options]
+
+List the clubs you manage with CCAS
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  -h, --help      Show this help

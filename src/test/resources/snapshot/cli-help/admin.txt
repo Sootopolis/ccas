@@ -1,0 +1,15 @@
+Usage: ccas admin <command>
+
+Run the jobs that keep the server's club and player data current, which it also
+runs on a schedule
+
+Commands:
+  club-data  Submit a job that refreshes the profile and admins of every known
+             club, or of those named
+  match-ref  Submit a job that finds each club and player a match or tournament
+             to trace a rename by
+
+Options:
+  -h, --help  Show this help
+
+Run 'ccas admin <command> --help' for a command's arguments and options.

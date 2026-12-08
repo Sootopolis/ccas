@@ -2,10 +2,13 @@ package ccas.cli
 
 import zio.cli.*
 
-import ccas.analysis.apps.stats.StatsReport
+import ccas.analysis.apps.stats.{StatsApp, StatsReport}
 import ccas.analysis.tables.RecruitmentAlias
-import ccas.cli.serve.HealthProbe
-import ccas.server.jobs.JobCaps
+import ccas.cli.serve.{Detach, HealthProbe}
+import ccas.server.config.ServerEnvKeys
+import ccas.server.jobs.{JobCaps, JobKind}
+import ccas.server.jobs.JobOptions.{MembershipOptions, RecruitmentOptions}
+import ccas.server.scheduler.{MisfirePolicy, ScheduleTrigger}
 
 /** Parsed `ccas` subcommand. Each variant carries the resolved server URL plus its already-validated arguments, so
   * the dispatcher only translates these into HTTP calls; zio-cli does all parsing and validation.
@@ -25,6 +28,12 @@ object CliCommand {
     * the resolved default before parsing.
     */
   val DefaultServer = "http://127.0.0.1:8080"
+
+  /** What `ccas` is, as its help gives it. */
+  val Summary = "Chess Club Admin System"
+
+  /** The words that print the version, which `Main` reads before zio-cli, as the first word only. */
+  val VersionFlags: List[String] = List("-V", "--version")
 
   /** Subcommands that reach a running server as an HTTP client; each carries the resolved base URL. Local commands
     * (`Serve`, `Completion`) are handled in-process by `Main`, don't extend this, and never reach `Dispatcher`.
@@ -177,24 +186,38 @@ object CliCommand {
   // Parameterized by the resolved default (config `api_url`, else `DefaultServer`) so an absent `--server` falls back to
   // it — zio-cli then expresses the issue's resolution order natively: explicit `--server` > config > built-in default.
   private def serverOpt(default: String): Options[String] =
-    Options.text("server").withDefault(default) ?? s"Base URL of the ccas server (default $default)"
+    Options.text("server").withDefault(default).withPseudoName(
+      "url"
+    ) ?? s"Base URL of the ccas server (default $default)"
 
-  // Two switches reduced to Option[Boolean]: --no-x wins, --x => Some(true), neither => None (server default).
-  private val trustOpt: Options[Option[Boolean]] =
-    ((Options.boolean("trust-usernames") ?? "Assume stored usernames are current; skip rename re-verification") ++
-      (Options.boolean("no-trust-usernames") ?? "Re-verify every username against the API to catch renames")).map {
+  /** A switch and its `--no-` form, reduced to Option[Boolean]: `--no-x` wins, `--x` gives Some(true), and neither
+    * gives None, for the server's default, which `default` names in the help of the switch that gives it.
+    */
+  private def switches(name: String, on: String, off: String, default: Boolean): Options[Option[Boolean]] = {
+    def described(help: String, gives: Boolean): String =
+      if (gives == default) { s"$help (the default)" }
+      else { help }
+    ((Options.boolean(name) ?? described(on, gives = true)) ++
+      (Options.boolean(s"no-$name") ?? described(off, gives = false))).map {
       case (_, true) => Some(false)
       case (true, _) => Some(true)
       case _         => None
     }
+  }
 
-  private val exploreOpt: Options[Option[Boolean]] =
-    ((Options.boolean("explore") ?? "Scout players from clubs beyond the listed source clubs") ++
-      (Options.boolean("no-explore") ?? "Restrict scouting to the given source clubs only")).map {
-      case (_, true) => Some(false)
-      case (true, _) => Some(true)
-      case _         => None
-    }
+  private val trustOpt: Options[Option[Boolean]] = switches(
+    name = "trust-usernames",
+    on = "Assume stored usernames are current; skip rename re-verification",
+    off = "Re-verify every username against the API to catch renames",
+    default = MembershipOptions.DefaultTrustUsernames
+  )
+
+  private val exploreOpt: Options[Option[Boolean]] = switches(
+    name = "explore",
+    on = "Scout players from clubs beyond the listed source clubs",
+    off = "Restrict scouting to the given source clubs only",
+    default = RecruitmentOptions.DefaultExplore
+  )
 
   // Opt out of live progress bars while following a job (plain log lines only). Bars otherwise render on an interactive
   // terminal; a non-TTY (piped/redirected) already suppresses them regardless of this flag.
@@ -205,7 +228,7 @@ object CliCommand {
   // Not offered on `recruit` (its result delivery / invite confirmation needs the follow) or `logs` (which IS the follow).
   private val detachOpt: Options[Boolean] =
     Options.boolean("detach") ??
-      "Submit the job and return immediately without following it (reattach with 'ccas logs <id>')"
+      "Submit the job and return immediately without following it (reattach with 'ccas logs <job-id>')"
 
   // `Options.integer` and `Args.integer` yield a BigInt and a bare `.toInt` WRAPS, so `--limit 4294967297` would silently
   // become 1 — a different request, not a rejected one. Out-of-range values fail as usage errors instead.
@@ -219,6 +242,7 @@ object CliCommand {
   private def intOpt(name: String): Options[Option[Int]] =
     Options
       .integer(name)
+      .withPseudoName("n")
       .mapOrFail(n => int32(s"--$name", n).left.map(ValidationError(ValidationErrorType.InvalidValue, _)))
       .optional
 
@@ -238,7 +262,8 @@ object CliCommand {
 
   // Single-club target. Absent → Dispatcher falls back to the config's `current_club`.
   private val clubOpt: Options[Option[String]] =
-    Options.text("club").optional ?? "Club slug (URL name); falls back to the current club (set with 'ccas use-club')"
+    Options.text("club").withPseudoName("slug").optional ??
+      "Club slug (URL name); falls back to the current club (set with 'ccas use-club')"
 
   // A blank slug is kept, a trailing one included (hence the -1), for `ClubResolver.refuseBlank` to refuse: dropped
   // here, `--club ""` would read as no `--club` at all (#568).
@@ -247,7 +272,7 @@ object CliCommand {
 
   // Multi-club target: comma-separated slugs. Absent (and without --all) → Dispatcher falls back to `current_club`.
   private val clubsOpt: Options[List[String]] =
-    (Options.text("club").optional ??
+    (Options.text("club").withPseudoName("slugs").optional ??
       "Comma-separated club slugs; falls back to the current club (set with 'ccas use-club')").map(slugs)
 
   private val allOpt: Options[Boolean] =
@@ -258,6 +283,7 @@ object CliCommand {
   private val clubIdOpt: Options[Option[Long]] =
     Options
       .integer("club-id")
+      .withPseudoName("id")
       .mapOrFail { n =>
         if (n.isValidLong && n > 0) { Right(n.toLong) }
         else {
@@ -281,7 +307,8 @@ object CliCommand {
     ((Options.boolean("detach").alias("d") ??
       "Run the server as a detached background process (writes a pid file; stop with 'ccas server down')") ++
       (intOpt("ready-timeout-seconds") ??
-        "How long --detach waits for readiness (default 30; overrides the config file's ready_timeout_seconds)"))
+        (s"Seconds --detach waits for readiness (default ${Detach.DefaultReadyDeadline.toSeconds}; overrides " +
+          "ready_timeout_seconds in the CLI config file)")))
       .mapOrFail {
         case (false, Some(_)) =>
           Left(
@@ -304,6 +331,7 @@ object CliCommand {
   private val portOpt: Options[Option[Int]] =
     Options
       .integer("port")
+      .withPseudoName("port")
       .mapOrFail { n =>
         if (n.isValidInt && HealthProbe.isPort(n.toInt)) { Right(n.toInt) }
         else {
@@ -353,9 +381,10 @@ object CliCommand {
     Command(
       name = "membership",
       options = serverOpt(default) ++
-        (Options.text("since").optional ??
+        (Options.text("since").withPseudoName("date").optional ??
           "Report who joined, left or changed from this date on, instead of since the last report (ISO-8601 date or instant)") ++
-        (Options.text("until").optional ?? "End of the date window (default now; requires --since)") ++
+        (Options.text("until").withPseudoName("date").optional ??
+          "End of the date window (default now; requires --since)") ++
         trustOpt ++ clubsOpt ++ clubIdOpt ++ allOpt ++ noProgressOpt ++ detachOpt
     )
       .withHelp(
@@ -383,7 +412,8 @@ object CliCommand {
         (Options.boolean("full") ?? "Clear member-query history and re-crawl all members") ++
         (Options.boolean("include-finished") ?? "Re-queue recently finished matches for refresh") ++
         (Options.boolean("refresh") ?? "Refresh already-stored matches, not just newly seen ones") ++
-        (intOptAtLeast("refresh-min-hours", 0) ?? "Skip refreshing a match seen within the last N hours") ++
+        (intOptAtLeast("refresh-min-hours", 0) ??
+          "Refresh as --refresh does, but skip a match seen within the last N hours") ++
         clubsOpt ++ clubIdOpt ++ allOpt ++ noProgressOpt ++ detachOpt
     ).withHelp("Submit a match-history crawl job (current club, --club a,b, or --all managed clubs)")
       .map {
@@ -403,15 +433,16 @@ object CliCommand {
       }
 
   private val sourceClubsOpt: Options[List[String]] =
-    (Options.text("source-clubs").optional ?? "Comma-separated club slugs to scout for candidates").map(slugs)
+    (Options.text("source-clubs").withPseudoName("slugs").optional ??
+      "Comma-separated club slugs to scout for candidates").map(slugs)
 
   private def recruit(default: String): Command[CliCommand] =
     Command(
       name = "recruit",
       options = serverOpt(default) ++
-        (Options.text("criteria").optional ??
+        (Options.text("criteria").withPseudoName("name").optional ??
           s"Which of the club's named criteria to use (default: \"${RecruitmentAlias.Default}\")") ++
-        (intOptAtLeast("target", 1) ?? "Stop once N candidates have been found") ++
+        (intOptAtLeast("target", 1) ?? s"Stop once N candidates have been found (at most ${JobCaps.MaxTarget})") ++
         (Options.boolean("cumulative") ?? "Count candidates already found earlier today toward the target") ++
         sourceClubsOpt ++
         (intOptAtLeast("time-limit-minutes", 1) ??
@@ -429,8 +460,8 @@ object CliCommand {
         .atMost(1)
         .map(_.headOption)
     ).withHelp(
-      "Submit a recruitment scouting job for a club (interactive runs confirm the criteria first, and invites before " +
-        "marking them)"
+      "Submit a recruitment scouting job for a club, or show a past run's report with --report (interactive runs " +
+        "confirm the criteria first, and invites before marking them)"
     )
       // Options and the optional `[run-id]` arg combine as (optionsTuple, argValue), so destructure the two levels.
       .map {
@@ -487,7 +518,9 @@ object CliCommand {
     Command(
       name = "set",
       options = serverOpt(default) ++ clubOpt ++ clubIdOpt ++
-        (Options.text("file").optional ?? "Read the criteria from a JSON file, as 'show --json' prints, not prompts"),
+        (Options.text("file").withPseudoName(
+          "path"
+        ).optional ?? "Read the criteria from a JSON file, as 'show --json' prints, not prompts"),
       args = criteriaNameArg
     ).withHelp("Set a club's recruitment criteria, asking for each setting; a save makes a new version")
       .map { case ((server, club, clubIdOption, fileOption), nameOption) =>
@@ -508,11 +541,13 @@ object CliCommand {
     Command(
       name = "stats",
       options = serverOpt(default) ++
-        (Options.text("since").optional ?? "Start of the date window (ISO-8601 date or instant)") ++
-        (Options.text("until").optional ??
-          "End of the date window, itself excluded; at least 12 hours ago (requires --since)") ++
+        (Options.text("since").withPseudoName("date").optional ??
+          "Start of the date window (ISO-8601 date or instant)") ++
+        (Options.text("until").withPseudoName("date").optional ??
+          s"End of the date window, itself excluded; at least ${StatsApp.SettleHours} hours ago (requires --since)") ++
         (intOptAtLeast("min-games", 0) ??
-          "Leave out players with fewer games (default 1 for a date window, else 0)") ++
+          (s"Leave out players with fewer games (default ${StatsReport.DefaultMinGamesPeriod} for a date window, " +
+            s"else ${StatsReport.DefaultMinGamesAllTime})")) ++
         (intOptAtLeast("limit", 1) ??
           s"Show only the first N players (default ${StatsReport.DefaultLimit}; with --csv, all)") ++
         (Options.boolean("csv") ?? "Print CSV instead of a table") ++
@@ -532,17 +567,21 @@ object CliCommand {
       }
 
   private def jobs(default: String): Command[CliCommand] =
-    Command("jobs", serverOpt(default) ++ (intOptAtLeast("limit", 1) ?? "Maximum number of recent jobs to list"))
+    Command(
+      "jobs",
+      serverOpt(default) ++ (intOptAtLeast("limit", 1) ??
+        s"List only the N most recent jobs (at most, and by default, ${JobCaps.RecentJobsListed})")
+    )
       .withHelp("List recent jobs and their status")
       .map { case (server, limit) => Jobs(server, limit) }
 
   private def logs(default: String): Command[CliCommand] =
-    Command("logs", serverOpt(default) ++ noProgressOpt, Args.text("jobId") ?? "Job run id to poll")
+    Command("logs", serverOpt(default) ++ noProgressOpt, Args.text("job-id") ?? "Job run id to poll")
       .withHelp("Poll a job's status and logs until it finishes")
       .map { case ((server, noProgress), jobId) => Logs(server, jobId, noProgress) }
 
   private def cancel(default: String): Command[CliCommand] =
-    Command("cancel", serverOpt(default), Args.text("jobId") ?? "Job run id to cancel")
+    Command("cancel", serverOpt(default), Args.text("job-id") ?? "Job run id to cancel")
       .withHelp("Request cancellation of a running job (the job stops as soon as it reaches an interruptible point)")
       .map { case (server, jobId) => Cancel(server, jobId) }
 
@@ -590,17 +629,30 @@ object CliCommand {
       .withHelp("List scheduled jobs")
       .map(ScheduleList.apply)
 
+  // Each policy as the server reads it, the one it takes when given none marked.
+  private val misfirePolicies: String =
+    MisfirePolicy.values
+      .map { policy =>
+        if (policy == MisfirePolicy.Default) { s"${policy.wireName} (default)" }
+        else { policy.wireName }
+      }
+      .mkString(" or ")
+
   private def scheduleAdd(default: String): Command[CliCommand] =
     Command(
       name = "add",
       options = serverOpt(default) ++
-        (Options.text("kind") ?? "Job kind: Recruitment, Membership, MatchRef, History, or ClubData") ++
+        (Options.text("kind").withPseudoName("kind") ?? s"Job kind: ${JobKind.values.mkString(", ")}") ++
         (intOpt("interval-hours") ?? "Interval trigger: run the job every N hours") ++
-        (Options.text("cron").optional ?? "Cron trigger: 5-field expression, e.g. '0 9 * * MON'") ++
-        (Options.text("tz").optional ?? "Cron timezone (IANA, e.g. Europe/London; default UTC)") ++
-        (Options.text("misfire").optional ?? "Cron misfire policy: skip (default) or catch_up") ++
-        (Options.text("club").optional ?? "Club slug the job targets (when the kind needs one)") ++ clubIdOpt ++
-        (Options.text("params").optional ?? "Options as JSON, e.g. '{\"trustUsernames\":false}' (Membership)")
+        (Options.text("cron").withPseudoName("expr").optional ??
+          "Cron trigger: 5-field expression, e.g. '0 9 * * MON'") ++
+        (Options.text("tz").withPseudoName("zone").optional ??
+          s"Cron timezone (IANA, e.g. Europe/London; default ${ScheduleTrigger.DefaultZone})") ++
+        (Options.text("misfire").withPseudoName("policy").optional ?? s"Cron misfire policy: $misfirePolicies") ++
+        (Options.text("club").withPseudoName("slug").optional ??
+          "Club slug the job targets (when the kind needs one)") ++ clubIdOpt ++
+        (Options.text("params").withPseudoName("json").optional ??
+          "Options as JSON, e.g. '{\"trustUsernames\":false}' (Membership)")
     ).withHelp("Create a scheduled job (interval via --interval-hours, or wall-clock via --cron)")
       .map { case (server, kind, intervalHours, cron, tz, misfire, club, clubIdOption, params) =>
         ScheduleAdd(
@@ -669,7 +721,8 @@ object CliCommand {
 
   // Not `clubsOpt`: left out, this one means every known club, never the current one.
   private val knownClubsOpt: Options[List[String]] =
-    (Options.text("club").optional ?? "Comma-separated club slugs to refresh (default: every known club)").map(slugs)
+    (Options.text("club").withPseudoName("slugs").optional ??
+      "Comma-separated club slugs to refresh (default: every known club)").map(slugs)
 
   private def adminClubData(default: String): Command[CliCommand] =
     Command(
@@ -714,14 +767,16 @@ object CliCommand {
       .subcommands(adminClubData(default), adminMatchRef(default))
 
   private val completion: Command[CliCommand] =
-    Command("completion", Args.text("shell") ?? "Shell to emit completions for: bash, zsh, or fish")
-      .withHelp("Emit a shell completion script (bash, zsh, or fish)")
+    Command("completion", Args.text("shell") ?? s"Shell to emit completions for: ${CompletionShell.names}")
+      .withHelp(s"Emit a shell completion script (${CompletionShell.names})")
       .map(Completion.apply)
 
   // `ccas config` — local management of the server-bootstrap env file (ccas.env). No `--server`: it edits a local file,
   // not a running server. Named `configCmd` because `config` is already the zio-cli `CliConfig` val below.
   private val showSecretsOpt: Options[Boolean] =
-    Options.boolean("show-secrets") ?? "Reveal secret values (DATABASE_URL, DB_PASSWORD) instead of ****"
+    Options.boolean(
+      "show-secrets"
+    ) ?? s"Reveal secret values (${ServerEnvKeys.secretNames.mkString(", ")}) instead of ****"
 
   private val configGet: Command[CliCommand] =
     Command("get", Args.text("key") ?? "Env var name to read")
@@ -729,7 +784,7 @@ object CliCommand {
       .map(ConfigGet.apply)
 
   private val configSet: Command[CliCommand] =
-    Command("set", Args.text("key") ++ Args.text("value"))
+    Command("set", (Args.text("key") ?? "Env var name to set") ++ (Args.text("value") ?? "Value to store"))
       .withHelp("Set a value in the server config file (written 0600); warns on an unknown key")
       .map { case (key, value) => ConfigSet(key, value) }
 
@@ -778,7 +833,7 @@ object CliCommand {
     * `api_url` (else [[DefaultServer]]) before parsing, so an absent `--server` inherits it.
     */
   def command(defaultServer: String): Command[CliCommand] =
-    Command("ccas").subcommands(
+    Command("ccas").withHelp(Summary).subcommands(
       serverGroup,
       useClub,
       membership(defaultServer),

@@ -1,0 +1,13 @@
+Usage: ccas blacklist <command>
+
+Manage a club's recruitment blacklist
+
+Commands:
+  add     Blacklist one or more usernames for a club
+  list    List a club's blacklist entries
+  remove  Remove a username from a club's blacklist
+
+Options:
+  -h, --help  Show this help
+
+Run 'ccas blacklist <command> --help' for a command's arguments and options.

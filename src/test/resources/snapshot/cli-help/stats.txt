@@ -1,0 +1,19 @@
+Usage: ccas stats [options]
+
+Show each player's results for the club, all-time or over a date window, best
+first
+
+Options:
+  --server <url>   Base URL of the ccas server (default http://127.0.0.1:8080)
+  --since <date>   Start of the date window (ISO-8601 date or instant)
+  --until <date>   End of the date window, itself excluded; at least 12 hours
+                   ago (requires --since)
+  --min-games <n>  Leave out players with fewer games (default 1 for a date
+                   window, else 0)
+  --limit <n>      Show only the first N players (default 20; with --csv, all)
+  --csv            Print CSV instead of a table
+  --club <slug>    Club slug (URL name); falls back to the current club (set
+                   with 'ccas use-club')
+  --club-id <id>   Chess.com club id to target instead of a name (settles a name
+                   several clubs have held)
+  -h, --help       Show this help

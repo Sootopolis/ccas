@@ -1,0 +1,6 @@
+Usage: ccas config init
+
+Interactive wizard to create the server config file (ccas.env)
+
+Options:
+  -h, --help  Show this help

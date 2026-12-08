@@ -12,9 +12,9 @@ import ccas.utils.sql.PostgresClient
 /** Handlers for `ccas config` — a purely local command (no server, no DB) that manages the server-bootstrap env file
   * which [[ccas.server.config.ServerEnvOverlay]] applies at boot: the one each is handed, a [[CliWiring]]'s
   * `serverEnvFile` (`~/.config/ccas/ccas.env` outside tests). Modelled on [[UseClub]]: each entry point returns a
-  * `UIO[ExitCode]` (0 ok / 2 usage error / 1 I/O failure), prints results to stdout and errors to stderr. Secrets
-  * (DATABASE_URL, DB_PASSWORD) are redacted by `list`/`show` and in the `set` echo unless `--show-secrets`; `get` of a
-  * single explicitly-named key prints the raw value.
+  * `UIO[ExitCode]` (0 ok / 2 usage error / 1 I/O failure), prints results to stdout and errors to stderr. The keys
+  * [[ccas.server.config.ServerEnvKeys]] marks secret are redacted by `list`/`show` unless `--show-secrets`, and always
+  * in the `set` echo; `get` of a single explicitly-named key prints the raw value.
   */
 object ConfigCommand {
 

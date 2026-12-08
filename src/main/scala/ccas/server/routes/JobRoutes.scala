@@ -233,7 +233,7 @@ object JobRoutes {
   private def listJobs: RIO[JobRunner & PostgresClient, Response] =
     for {
       runner <- ZIO.service[JobRunner]
-      jobs   <- runner.recentJobs(50)
+      jobs   <- runner.recentJobs(JobCaps.RecentJobsListed)
     } yield jsonResponse(Status.Ok, jobs.map(JobStatusResponse.fromJobRun))
 
   private def jobStatus(jobId: String): RIO[JobRunner & PostgresClient, Response] =
