@@ -23,7 +23,7 @@ trait ShortCompanion extends BaseNumericCompanion[Short] {
   )
   // Named codec refs (not `summon` / `DbCodec[Short]` apply) avoid an opaque-leak class-init deadlock: implicit
   // search would resolve `DbCodec[Short]` back to the inherited `given DbCodec[Type]` since `Type = Short`
-  // opaquely, recursing into the lazy val being initialized. See IntCompanion for full context.
+  // opaquely, recursing into the lazy val being initialised.
   protected def baseDbCodec: DbCodec[Short] = DbCodec.ShortCodec
   protected def baseDeriveConfig: DeriveConfig[Short] = DeriveConfig(Config.int).mapOrFail { i =>
     if (i < Short.MinValue || i > Short.MaxValue) Left(InvalidData(Chunk.empty, s"$name value $i out of Short range"))

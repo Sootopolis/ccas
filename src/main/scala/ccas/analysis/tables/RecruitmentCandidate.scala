@@ -3,6 +3,8 @@ package ccas.analysis.tables
 import java.sql.SQLException
 import java.time.Instant
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -61,6 +63,7 @@ object RecruitmentCandidate {
             ON recruitment_candidate (player_id, outcome, evaluated_at DESC)""".update.run()
     }
 
+  @unused // tests' read-back: production reads a run one outcome at a time
   def selectByRun(runId: RecruitmentRunId): ZIO[PostgresClient, SQLException, List[RecruitmentCandidate]] =
     connectZIO {
       sql"SELECT $selectCols FROM recruitment_candidate WHERE run_id = $runId".query[RecruitmentCandidate].run().toList
@@ -214,14 +217,6 @@ object RecruitmentCandidate {
               )
             ORDER BY rc.evaluated_at DESC"""
         .query[RecruitmentCandidate].run().toList
-    }
-
-  def insert(item: RecruitmentCandidate): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""INSERT INTO recruitment_candidate
-              (run_id, player_id, evaluated_at, outcome, rejection_reason, error_message)
-            VALUES (${item.runId}, ${item.playerId}, ${item.evaluatedAt}, ${item.outcome}, ${item.rejectionReason},
-              ${item.errorMessage})""".update.run()
     }
 
   /** Writes nothing when the run already holds a row for the player: 0 means another evaluation claimed them first. */

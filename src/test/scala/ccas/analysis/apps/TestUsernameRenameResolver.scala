@@ -47,7 +47,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
     username: String,
     status: PlayerStatusCategory = PlayerStatusCategory.Active
   ) =
-    Player.insert(Player(pid, TestTimes.t0, Username(username), status, None, TestTimes.t0))
+    Player.insertIfNew(Player(pid, TestTimes.t0, Username(username), status, None, TestTimes.t0))
 
   /** Local fake client that adds a `/pub/match/{id}/{board}` route on top of the shared `RecruitmentTestSupport`
     * routes. Used by Tier B tests since `buildRoutes` doesn't expose the board endpoint.
@@ -88,7 +88,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(Map.empty)
         _      <- insertPlayer(pidA, "alpha")
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("alpha"), Some(pidA))
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
       } yield assertTrue(result.isEmpty)
     }
 
@@ -105,7 +105,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         client <- fakeChessComClient(responses)
         _      <- insertPlayer(pidA, "newa")
         _      <- insertPlayer(pidB, "alpha")
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("alpha"), Some(pidA))
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
       } yield assertTrue(result.contains(Username("newa")))
     }
 
@@ -118,7 +118,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(responses)
         _      <- insertRenamed(pidA, "alpha", "newa")
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("alpha"), Some(pidA))
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
       } yield assertTrue(result.contains(Username("newa")))
     }
 
@@ -128,7 +128,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         client <- fakeChessComClient(Map.empty)
         _      <- insertRenamed(pidA, "shared", "currentA")
         _      <- insertRenamed(pidB, "shared", "currentB")
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("shared"), None)
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("shared"), None).map(_.map(_._1))
       } yield assertTrue(result.isEmpty)
     }
 
@@ -140,7 +140,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         _      <- insertRenamed(pidA, "alpha", "beta")
         _      <- insertPlayer(pidB, "beta")
         // No hint, no Tier B.
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("alpha"), None)
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), None).map(_.map(_._1))
       } yield assertTrue(result.isEmpty)
     }
 
@@ -150,7 +150,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(responses = Map.empty, failures = Set("newa"))
         _      <- insertRenamed(pidA, "alpha", "newa")
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("alpha"), Some(pidA))
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
       } yield assertTrue(result.isEmpty)
     }
 
@@ -163,7 +163,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(responses)
         _      <- insertRenamed(pidA, "alpha", "newa")
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("alpha"), Some(pidA))
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
       } yield assertTrue(result.isEmpty)
     }
 
@@ -201,10 +201,10 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         _ <- ClubMatchBoard.insertBatch(
           List(ClubMatchBoard(matchId, 1, Some(pidA), false, Some(pidB), false, 2, 0))
         )
-        _ <- PlayerMatchRef.insert(
+        _ <- PlayerMatchRef.upsert(
           PlayerMatchRef(playerId = pidA, matchId = matchId, isLive = false, isTeam1 = true, boardIdx = 1)
         )
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("alpha"), Some(pidA))
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
       } yield assertTrue(result.contains(Username("newa")))
     }
 
@@ -248,10 +248,10 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         _ <- ClubMatchBoard.insertBatch(
           List(ClubMatchBoard(matchId, 1, Some(pidA), false, None, false, 2, 0))
         )
-        _ <- PlayerMatchRef.insert(
+        _ <- PlayerMatchRef.upsert(
           PlayerMatchRef(playerId = pidA, matchId = matchId, isLive = false, isTeam1 = true, boardIdx = 1)
         )
-        result <- UsernameRenameResolver.resolveCurrentUsername(client, Username("alpha"), Some(pidA))
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
       } yield assertTrue(result.contains(Username("newa")))
     }
 

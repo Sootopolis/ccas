@@ -2,14 +2,14 @@ package ccas.utils
 
 import java.util.regex.Pattern
 
-import zio.{FiberRef, UIO, Unsafe, ZIO}
+import zio.{FiberRef, Unsafe}
 
 /** Pluggable target for log lines emitted by [[ProgressDisplay]]'s `ZLogger`.
   *
   * The `ZLogger` callback is synchronous, so the contract is two sync writes: `writeConsoleSync` (the terminal tee,
   * which [[ProgressDisplay]] runs under its render lock, interleaved with the bar clear/redraw) and `writeFileSync` (a
   * sink's durable per-job target, which [[ProgressDisplay]] runs *outside* the lock so file IO never stalls bar
-  * redraws). The ZIO-friendly `write` wrapper composes both for callers outside the logger.
+  * redraws).
   *
   * The currently-active sink is carried in [[JobLogSink.currentSink]], a `FiberRef` whose value the logger reads from
   * its `context` map. `JobRunner.submit` overrides this `FiberRef` for the duration of each job (via
@@ -30,15 +30,6 @@ trait JobLogSink {
     * no second destination.
     */
   def writeFileSync(line: String): Unit = ()
-
-  /** ZIO-friendly wrapper for callers outside the synchronous logger. Writes the durable file target first (so the
-    * record survives even if the console write throws), then the console tee.
-    *
-    * Note: this does NOT acquire [[ProgressDisplay]]'s render lock, so its `writeConsoleSync` can interleave with an
-    * active bar redraw and tear terminal output. Safe only for off-logger / test compose paths that have no live bars;
-    * the production logging path goes through [[ProgressDisplay.logAboveBarsSync]], which holds the lock for the tee.
-    */
-  final def write(line: String): UIO[Unit] = ZIO.succeed { writeFileSync(line); writeConsoleSync(line) }
 }
 
 object JobLogSink {

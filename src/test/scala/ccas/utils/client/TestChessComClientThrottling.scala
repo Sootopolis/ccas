@@ -22,6 +22,10 @@ import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestChessComClientThrottling extends ZIOSpecDefault {
 
+  // A fan-out as wide as the client's permits, so the gate, not the caller, decides what runs.
+  private def fetchAll(client: ChessComClient, urls: Iterable[URL]): Task[Chunk[Payload]] =
+    ZIO.foreachPar(Chunk.from(urls))(client.get[Payload]).withParallelism(client.maxPermits.toInt)
+
   // Generous virtual-time advance for Pattern A tests (fork → adjust → join). Sized to dwarf any
   // single retry cascade or one cooldown wait. For tests that need to capture transient states
   // mid-recovery (Pattern C), staged adjusts anchored on `state.throttledSince` are used instead.
@@ -150,7 +154,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             failureThreshold = 0.2
           )
           urls = (1 to 15).map(i => URL.decode(s"http://test.example.com/api/$i").toOption.get)
-          fiber <- client.getAll[Payload](urls).fork
+          fiber <- fetchAll(client, urls).fork
           _     <- TestClock.adjust(advanceWindow)
           _     <- fiber.join
           state <- stateRef.get
@@ -281,7 +285,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             failureThreshold = 0.2
           )
           urls = (1 to 5).map(i => URL.decode(s"http://test.example.com/api/$i").toOption.get)
-          fiber <- client.getAll[Payload](urls).exit.fork // may exhaust retries
+          fiber <- fetchAll(client, urls).exit.fork // may exhaust retries
           // Adjust covers retry tail (~310ms) but is below the daemon's first cooldown
           // transition (cooldown=500ms after throttle-down at ~10ms = fires at ~510ms).
           _     <- TestClock.adjust(400.millis)
@@ -533,7 +537,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             permits = 1
           )
           urls = (1 to 3).map(i => URL.decode(s"http://test.example.com/api/$i").toOption.get)
-          fiber    <- client.getAll[Payload](urls).fork
+          fiber    <- fetchAll(client, urls).fork
           _        <- TestClock.adjust(advanceWindow)
           _        <- fiber.join
           recorded <- order.get
@@ -553,7 +557,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             cooldown = 60.seconds
           )
           urls = (1 to 20).map(i => URL.decode(s"http://test.example.com/api/$i").toOption.get)
-          fiber <- client.getAll[Payload](urls).fork
+          fiber <- fetchAll(client, urls).fork
           // Virtual time 800ms: request 1 finished at 500ms, request 2 started (`served` updated)
           // and is mid-sleep, would finish at 1000ms.
           _     <- TestClock.adjust(800.millis)
@@ -1068,7 +1072,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             minRequestDelayMs = 500
           )
           urls = (1 to 3).map(i => URL.decode(s"http://test.example.com/api/$i").toOption.get)
-          fiber <- client.getAll[Payload](urls).fork
+          fiber <- fetchAll(client, urls).fork
           _     <- TestClock.adjust(advanceWindow)
           _     <- fiber.join
           s     <- statsRef.get
@@ -1256,7 +1260,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
   ) @@ TestAspect.timeout(15.seconds)
 
   // Timing stats: these two deliberately run on the real clock, and the intent is wall-clock integration.
-  // Test 1 calls `getAll` synchronously, so the handler's `ZIO.sleep` would block forever under TestClock and
+  // Test 1 calls `fetchAll` synchronously, so the handler's `ZIO.sleep` would block forever under TestClock and
   // `latencyMinMs` would measure virtual sleeps. Test 2's `foreachParDiscard` holds 429-retry loops on
   // `Schedule.exponential`, and its `repeatUntil(!s.coolingDown)` polls for a cooldown that never expires
   // without `TestClock.adjust`. Migrating means fork + adjust per phase and a staged adjust for `repeatUntil`.
@@ -1270,7 +1274,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             permits = 2
           )
           urls = (1 to 5).map(i => URL.decode(s"http://test.example.com/api/$i").toOption.get)
-          _ <- client.getAll[Payload](urls)
+          _ <- fetchAll(client, urls)
           s <- statsRef.get
         } yield assertTrue(
           s.successes == 5L,
@@ -1490,7 +1494,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
       ZIO.scoped {
         for {
           (client, stateRef, statsRef, _) <- scriptedClient((_, n) => if (n == 0) Status.BadGateway else Status.Ok)
-          fiber                           <- client.getAll[Payload](urls).fork
+          fiber                           <- fetchAll(client, urls).fork
           _                               <- TestClock.adjust(advanceWindow)
           results                         <- fiber.join
           state                           <- stateRef.get

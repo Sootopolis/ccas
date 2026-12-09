@@ -4,7 +4,6 @@ import zio.Chunk
 import zio.http.URL
 import zio.json.{jsonMemberNames, JsonDecoder, SnakeCase}
 
-import ccas.api.club.ApiClub
 import ccas.api.misc.subtypes.{ClubSlug, Username}
 import ccas.api.player.ApiPlayerClubs.ApiPlayerClub
 import ccas.utils.json.JsonDecoding.given
@@ -19,7 +18,5 @@ object ApiPlayerClubs {
   final case class ApiPlayerClub(name: String, lastActivity: Long, icon: Option[URL], url: URL, joined: Long)
       derives JsonDecoder {
     def clubName: ClubSlug = ClubSlug.wrap(url.path.segments.last)
-
-    def clubApiUrl: URL = ApiClub.getUrl(clubName)
   }
 }

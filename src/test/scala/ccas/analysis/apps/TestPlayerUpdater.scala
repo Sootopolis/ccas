@@ -36,7 +36,7 @@ object TestPlayerUpdater extends ZIOSpecDefault {
   private def testNoUsernameChange = test("status change without rename: snapshot prior state, update player") {
     val now = nowMicros
     for {
-      _        <- Player.insert(Player(pidA, Times.t0, Username("alice"), PlayerStatusCategory.Active, None, Times.t0))
+      _ <- Player.insertIfNew(Player(pidA, Times.t0, Username("alice"), PlayerStatusCategory.Active, None, Times.t0))
       existing <- Player.selectId(pidA).someOrFailException
       _ <- withTransaction {
         PlayerUpdater.archiveAndUpdate(existing, Username("alice"), PlayerStatusCategory.Closed, None, now)
@@ -58,14 +58,14 @@ object TestPlayerUpdater extends ZIOSpecDefault {
   private def testUsernameRenameNoConflict = test("rename with no other player at the new username") {
     val now = nowMicros
     for {
-      _        <- Player.insert(Player(pidA, Times.t0, Username("alice"), PlayerStatusCategory.Active, None, Times.t0))
+      _ <- Player.insertIfNew(Player(pidA, Times.t0, Username("alice"), PlayerStatusCategory.Active, None, Times.t0))
       existing <- Player.selectId(pidA).someOrFailException
       _ <- withTransaction {
         PlayerUpdater.archiveAndUpdate(existing, Username("alice-renamed"), PlayerStatusCategory.Active, None, now)
       }
       updated   <- Player.selectId(pidA).someOrFailException
       snapshots <- PlayerSnapshot.selectId(pidA)
-      names     <- PlayerName.selectPlayer(pidA)
+      names     <- PlayerName.selectPlayers(List(pidA))
     } yield assertTrue(
       updated.username == Username("alice-renamed"),
       updated.since == now,
@@ -83,8 +83,8 @@ object TestPlayerUpdater extends ZIOSpecDefault {
   ) {
     val now = nowMicros
     for {
-      _ <- Player.insert(Player(pidA, Times.t0, Username("alice"), PlayerStatusCategory.Active, None, Times.t0))
-      _ <- Player.insert(Player(pidB, Times.t0, Username("bob"), PlayerStatusCategory.Active, None, Times.t0))
+      _ <- Player.insertIfNew(Player(pidA, Times.t0, Username("alice"), PlayerStatusCategory.Active, None, Times.t0))
+      _ <- Player.insertIfNew(Player(pidB, Times.t0, Username("bob"), PlayerStatusCategory.Active, None, Times.t0))
       existingAlice <- Player.selectId(pidA).someOrFailException
       _ <- withTransaction {
         PlayerUpdater.archiveAndUpdate(existingAlice, Username("bob"), PlayerStatusCategory.Active, None, now)
@@ -93,7 +93,7 @@ object TestPlayerUpdater extends ZIOSpecDefault {
       bobAfter     <- Player.selectId(pidB).someOrFailException
       bobSnapshots <- PlayerSnapshot.selectId(pidB)
       currentNames <- PlayerName.selectCurrentNames(List(pidA, pidB))
-      bobNames     <- PlayerName.selectPlayer(pidB)
+      bobNames     <- PlayerName.selectPlayers(List(pidB))
     } yield assertTrue(
       aliceUpdated.username == Username("bob"),
       bobAfter == Player(pidB, Times.t0, Username("bob"), PlayerStatusCategory.Active, None, Times.t0),
@@ -110,8 +110,8 @@ object TestPlayerUpdater extends ZIOSpecDefault {
       for {
         // reconcile observes at the app clock's now, which has to come after the rows it reconciles against.
         _ <- TestClock.setTime(Times.t1)
-        _ <- Player.insert(Player(pidA, Times.t0, Username("bob"), PlayerStatusCategory.Active, None, Times.t0))
-        _ <- Player.insert(Player(pidB, Times.t0, Username("bob"), PlayerStatusCategory.Active, None, Times.t0))
+        _ <- Player.insertIfNew(Player(pidA, Times.t0, Username("bob"), PlayerStatusCategory.Active, None, Times.t0))
+        _ <- Player.insertIfNew(Player(pidB, Times.t0, Username("bob"), PlayerStatusCategory.Active, None, Times.t0))
         observed <- ZIO.fromEither(apiPlayerJson(pidA.value, "bob").fromJson[ApiPlayer])
           .mapError(IllegalStateException(_))
         _      <- withTransaction(PlayerUpdater.reconcile(observed))

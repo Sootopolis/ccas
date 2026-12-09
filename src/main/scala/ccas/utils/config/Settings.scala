@@ -1,5 +1,6 @@
 package ccas.utils.config
 
+import scala.annotation.unused
 import scala.jdk.CollectionConverters.*
 
 import com.typesafe.config.{Config as TypesafeConfig, ConfigFactory, ConfigObject, ConfigUtil, ConfigValueType}
@@ -34,6 +35,7 @@ object Settings {
   val live: TaskLayer[Settings] = ZLayer(load)
 
   /** Settings read from `config` alone, for a test that needs a value the test `application.conf` doesn't hold. */
+  @unused // test seam (#509): production reads application.conf through load
   private[ccas] def from(config: TypesafeConfig): Settings = new Settings(config)
 
   /** `config` less its null values, so a null reads as absent, as Typesafe Config's own `hasPath` has it, where

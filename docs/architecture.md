@@ -71,7 +71,7 @@ A "set" is a **versioned insert**. Criteria rows are immutable and `recruitment_
 
 Every route that names a club reads it as a `ClubQuery` — in a JSON body as `{"kind": "by_id", "clubId": 123}` or `{"kind": "by_slug", "slug": "team-alpha"}`, or as exactly one of `?clubId=` / `?slug=` in a URL — and resolves it through `ClubRequest` the way a job submit does, so a former name reaches its club on every route. A synchronous route answers with a `ClubResult`: the resolution, plus its result only when the resolution found a club to act on.
 
-Route handlers use inline JSON codecs. User-facing errors form a sealed `UserFacingError` trait (`ccas.utils.errors`) carrying the HTTP status and a pre-encoded JSON body (default `{"error": "<message>"}`, with `.of[B: JsonEncoder](body, msg)` for structured payloads). Each route table turns its handlers' failures into responses through `RouteHelpers.renderError`. An error raised inside a streaming body (`/logs`, `/progress`) arrives after the response has started, so it ends the stream instead.
+Route handlers use inline JSON codecs. User-facing errors form a sealed `UserFacingError` trait (`ccas.utils.errors`) carrying the HTTP status and rendering its body as `{"error": "<message>"}`. Each route table turns its handlers' failures into responses through `RouteHelpers.renderError`. An error raised inside a streaming body (`/logs`, `/progress`) arrives after the response has started, so it ends the stream instead.
 
 ### `JobRunner`
 

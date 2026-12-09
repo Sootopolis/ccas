@@ -2,6 +2,8 @@ package ccas.analysis.tables
 
 import java.sql.SQLException
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -34,6 +36,7 @@ object HistoryPendingMatch {
             ON history_pending_match (club_id) WHERE status = 'New'""".update.run()
     }
 
+  @unused // tests' read-back: production reads only New rows, a batch at a time
   def selectClub(clubId: ClubId): ZIO[PostgresClient, SQLException, List[HistoryPendingMatch]] =
     connectZIO {
       sql"SELECT club_id, match_id, is_live, status FROM history_pending_match WHERE club_id = $clubId"
@@ -59,13 +62,6 @@ object HistoryPendingMatch {
       val status = PendingMatchStatus.New
       sql"SELECT COUNT(*) FROM history_pending_match WHERE club_id = $clubId AND status = $status"
         .query[Long].run().head
-    }
-
-  def insert(item: HistoryPendingMatch): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""INSERT INTO history_pending_match (club_id, match_id, is_live, status)
-            VALUES (${item.clubId}, ${item.matchId}, ${item.isLive}, ${item.status})
-            ON CONFLICT (club_id, match_id, is_live) DO NOTHING""".update.run()
     }
 
   def insertBatch(items: Iterable[HistoryPendingMatch]): ZIO[PostgresClient, SQLException, BatchUpdateResult] =

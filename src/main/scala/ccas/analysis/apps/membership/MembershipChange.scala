@@ -141,7 +141,7 @@ object MembershipChange {
     unlistedByPlayerId: Map[PlayerId, List[ClubMember]],
     lastObservedAt: Option[Instant],
     slugs: Set[ClubSlug],
-    knownPlayersByUsername: Map[Username, Player] = Map.empty
+    knownPlayersByUsername: Map[Username, Player]
   ) {
 
     /** All `playerId`'s rows in the club, listed or not. */

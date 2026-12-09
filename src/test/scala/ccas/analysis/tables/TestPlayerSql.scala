@@ -16,7 +16,6 @@ object TestPlayerSql extends ZIOSpecDefault {
     testInsert,
     testWriteBatch,
     testSelect,
-    testUpdate,
     testArchiveAndUpdate,
     testSelectCurrentHolder,
     testSelectByIds,
@@ -46,7 +45,7 @@ object TestPlayerSql extends ZIOSpecDefault {
 
   private def testInsert = test("testInsert") {
     for {
-      _ <- Player.insert(player0)
+      _ <- Player.insertIfNew(player0)
       _ <- PlayerSnapshot.insert(player0Snapshot0)
     } yield assertCompletes
   }
@@ -60,7 +59,7 @@ object TestPlayerSql extends ZIOSpecDefault {
 
   private def testSelect = test("testSelect") {
     for {
-      players     <- Player.selectAll
+      players     <- Player.selectByIds(List(player0.playerId, player1.playerId))
       nonExistent <- Player.selectId(PlayerId(3))
       p0          <- Player.selectId(player0.playerId)
       p0History   <- PlayerSnapshot.selectId(player0.playerId)
@@ -70,13 +69,6 @@ object TestPlayerSql extends ZIOSpecDefault {
       p0.contains(player0),
       p0History.toSet == Set(player0Snapshot0, player0Snapshot1)
     )
-  }
-
-  private def testUpdate = test("testUpdate") {
-    for {
-      _       <- PlayerSnapshot.update(player0Snapshot0.copy(title = Some(IM)))
-      results <- PlayerSnapshot.selectId(player0.playerId).map(_.sortBy(_.since).flatMap(_.title))
-    } yield assertTrue(results == List(IM))
   }
 
   private def testArchiveAndUpdate = test("testArchiveAndUpdate") {
@@ -155,10 +147,8 @@ object TestPlayerSql extends ZIOSpecDefault {
       _     <- PlayerSnapshot.insertBatch(Chunk(altered, fresh))
       later <- PlayerSnapshot.selectId(player0.playerId)
     } yield assertTrue(
-      r == 0, // ON CONFLICT DO NOTHING: 0 rows affected
-      // Existing row retained (earlier test already updated title to IM via PlayerSnapshot.update)
-      stored.exists(_.title.contains(IM)),
-      stored.exists(_.status == Active),  // original status, not "altered"
+      r == 0,                             // ON CONFLICT DO NOTHING: 0 rows affected
+      stored.contains(player0Snapshot0),  // the existing row, not "altered"
       later.exists(_.since == freshSince) // fresh row was inserted
     )
   }
@@ -216,8 +206,8 @@ object TestPlayerSql extends ZIOSpecDefault {
     val watched = Player(PlayerId(4), Times.t0, Username("history_watched"), Fairplay, Some(IM), Times.t2)
     val other   = Player(PlayerId(5), Times.t0, Username("history_other"), Active, None, Times.t0)
     for {
-      _     <- Player.insert(watched)
-      _     <- Player.insert(other)
+      _     <- Player.insertIfNew(watched)
+      _     <- Player.insertIfNew(other)
       _     <- PlayerSnapshot.insertBatch(List(PlayerSnapshot(watched.playerId, Times.t0, Active, None)))
       _     <- PlayerSnapshot.insertBatch(List(PlayerSnapshot(other.playerId, Times.t1, Active, None)))
       empty <- PlayerSnapshot.selectHistory(Nil)
@@ -237,8 +227,8 @@ object TestPlayerSql extends ZIOSpecDefault {
     val losing = Player(PlayerId(2), Times.t0, Username("shared_name"), Active, None, Times.t0)
     val taking = Player(PlayerId(3), Times.t0, Username("taker_old"), Active, None, Times.t0)
     for {
-      _     <- Player.insert(losing)
-      _     <- Player.insert(taking)
+      _     <- Player.insertIfNew(losing)
+      _     <- Player.insertIfNew(taking)
       _     <- Player.updateCurrentState(taking.copy(username = losing.username, since = Times.t1))
       names <- Player.selectDisplayNames(List(losing.playerId, taking.playerId))
     } yield assertTrue(

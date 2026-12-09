@@ -10,15 +10,13 @@ import sbt.io.{Hash, Using}
 
 import Versions._
 
-/** `findUnused`: the public members nothing in `src/main` calls, found by find-unused in the compiled classes and held
-  * to the baseline: it fails on a member the baseline doesn't list and on a line that matches no member. See
+/** `findUnused`: fails on a public member nothing in `src/main` calls, found by find-unused in the compiled classes. See
   * docs/adr/0035-members-without-a-production-caller.md (#586).
   */
 object FindUnused {
-  val findUnused = taskKey[Unit]("Fail on a public member with no caller in production code that the baseline lacks")
+  val findUnused = taskKey[Unit]("Fail on a public member with no caller in production code")
 
-  private val baselinePath = "project/find-unused-baseline.txt"
-  private val Package      = "ccas"
+  private val Package = "ccas"
 
   // Wide enough that no row of the tool's table wraps: `Row` reads one finding a line.
   private val TableWidth = "10000"
@@ -41,7 +39,7 @@ object FindUnused {
       // Compile's classpath alone, so a member that only tests call is reported too (#392's `handleSingle`).
       val java     = javaHome.value.getOrElse(file(sys.props("java.home"))) / "bin" / "java"
       val findings = run(java, jar, (Compile / fullClasspath).value.files, base, report, log)
-      check(findings, readBaseline(base / baselinePath), log)
+      check(findings, log)
     }
   )
 
@@ -75,7 +73,7 @@ object FindUnused {
     base: File,
     report: File,
     log: Logger
-  ): Map[String, String] = {
+  ): List[(String, String)] = {
     IO.delete(report)
     IO.createDirectory(report.getParentFile)
     val command = Seq(java.getPath) ++ JvmFlags.required ++ Seq("-jar", jar.getPath, "explicits", "-p", Package) ++
@@ -90,34 +88,23 @@ object FindUnused {
       throw new MessageOnlyException(s"find-unused exited with $exit and $why")
     }
     (exit, text.trim) match {
-      case (0, NoneFound) => Map.empty
+      case (0, NoneFound) => Nil
       case (1, Found(count)) =>
         val rows = text.linesIterator.collect { case Row(symbol, at) => symbol -> at.stripPrefix(s"$base/") }.toList
         if (rows.size != count.toInt) unreadable(s"reported $count findings, of which ${rows.size} could be read")
-        rows.toMap
+        rows
       case _ => unreadable("no report this task can read")
     }
   }
 
-  /** The baseline's symbols, without its `#` comments. */
-  private def readBaseline(file: File): Set[String] =
-    IO.readLines(file).map(_.replaceFirst("#.*", "").trim).filter(_.nonEmpty).toSet
-
-  private def check(findings: Map[String, String], baseline: Set[String], log: Logger): Unit = {
-    val added = (findings.keySet -- baseline).toList.sorted
-    val stale = (baseline -- findings.keySet).toList.sorted
-    def list(heading: String, lines: Seq[String]): Unit =
-      if (lines.nonEmpty) {
-        log.error(heading)
-        lines.foreach(line => log.error(s"  $line"))
-      }
-    list(
-      "No caller in production code: delete each, or mark it `@unused` with a `//` reason if kept on purpose (ADR 0035)",
-      added.map(symbol => s"$symbol  ${findings(symbol)}")
-    )
-    list(s"Lines in $baselinePath that match no finding now: remove them", stale)
-    if (added.nonEmpty || stale.nonEmpty)
-      throw new MessageOnlyException(s"findUnused: ${added.size} new, ${stale.size} stale")
-    log.info(s"findUnused: no new public member without a production caller; ${baseline.size} in the baseline")
+  private def check(findings: List[(String, String)], log: Logger): Unit = {
+    if (findings.nonEmpty) {
+      log.error(
+        "No caller in production code: delete each, or mark it `@unused` with a `//` reason if kept on purpose (ADR 0035)"
+      )
+      findings.sorted.foreach { case (symbol, at) => log.error(s"  $symbol  $at") }
+      throw new MessageOnlyException(s"findUnused: ${findings.size} public member(s) without a production caller")
+    }
+    log.info("findUnused: every public member has a production caller")
   }
 }

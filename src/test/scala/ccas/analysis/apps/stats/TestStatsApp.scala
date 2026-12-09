@@ -69,8 +69,10 @@ object TestStatsApp extends ZIOSpecDefault {
           processedBodyHash = None
         )
       )
-      _ <- ClubMatchBoard.insert(
-        ClubMatchBoard(matchId1, 1, Some(pid1), false, None, false, 1, 1)
+      _ <- ClubMatchBoard.insertBatch(
+        List(
+          ClubMatchBoard(matchId1, 1, Some(pid1), false, None, false, 1, 1)
+        )
       )
       _ <- ClubMatchGame.insertBatch(
         List(
@@ -122,8 +124,10 @@ object TestStatsApp extends ZIOSpecDefault {
           )
         )
         // dave is on team2 side
-        _ <- ClubMatchBoard.insert(
-          ClubMatchBoard(matchId3, 1, None, false, Some(pid2), false, 1, 1)
+        _ <- ClubMatchBoard.insertBatch(
+          List(
+            ClubMatchBoard(matchId3, 1, None, false, Some(pid2), false, 1, 1)
+          )
         )
         // game1: Team2 wins (from match perspective). After flip for team2-club, this becomes Team1 = win for dave.
         _ <- ClubMatchGame.insertBatch(
@@ -187,8 +191,10 @@ object TestStatsApp extends ZIOSpecDefault {
           processedBodyHash = None
         )
       )
-      _ <- ClubMatchBoard.insert(
-        ClubMatchBoard(matchId2, 1, Some(pid1), false, None, false, 1, 1)
+      _ <- ClubMatchBoard.insertBatch(
+        List(
+          ClubMatchBoard(matchId2, 1, Some(pid1), false, None, false, 1, 1)
+        )
       )
       _ <- ClubMatchGame.insertBatch(
         List(

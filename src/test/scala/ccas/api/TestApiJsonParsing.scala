@@ -21,7 +21,6 @@ object TestApiJsonParsing extends ZIOSpecDefault {
     generateTest[ApiPlayer]("player")(player),
     generateTest[ApiPlayerStats]("playerStats"),
     generateTest[ApiPlayerGamesCurrent]("playerGames"),
-    generateTest[ApiPlayerGamesToMove]("playerGamesToMove"),
     generateTest[ApiPlayerClubs]("playerClubs"),
     generateTest[ApiPlayerMatches]("playerMatches"),
     generateTest[ApiClub]("club"),

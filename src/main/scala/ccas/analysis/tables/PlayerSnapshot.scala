@@ -3,6 +3,8 @@ package ccas.analysis.tables
 import java.sql.SQLException
 import java.time.Instant
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -35,6 +37,7 @@ object PlayerSnapshot {
     }
 
   /** All historical snapshots for a player. */
+  @unused // tests' read-back: production's selectHistory adds the current state from player
   def selectId(playerId: PlayerId): ZIO[PostgresClient, SQLException, List[PlayerSnapshot]] =
     connectZIO(
       sql"SELECT $selectCols FROM player_snapshot WHERE player_id = $playerId".query[PlayerSnapshot].run().toList
@@ -68,11 +71,5 @@ object PlayerSnapshot {
               VALUES (${item.playerId}, ${item.since}, ${item.status}, ${item.title})
               ON CONFLICT (player_id, since) DO NOTHING""".update
       }
-    }
-
-  def update(item: PlayerSnapshot): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""UPDATE player_snapshot SET status = ${item.status}, title = ${item.title}
-            WHERE player_id = ${item.playerId} AND since = ${item.since}""".update.run()
     }
 }

@@ -301,11 +301,14 @@ object TestCcasCompletion extends ZIOSpecDefault {
       }
     },
     test("CompletionSpec covers every flag in the command tree") {
-      val missing = treeFlags -- CompletionSpec.allFlags
+      val specFlags = (CompletionSpec.globalFlags ++ CompletionSpec.leaves.flatMap(_.flags)).toSet
+      val missing   = treeFlags -- specFlags
       assertTrue(treeFlags.nonEmpty, missing.isEmpty)
     },
     test("CompletionSpec covers every command word in the tree") {
-      val missing = treeCommandWords -- CompletionSpec.allCommandWords
+      val specWords = (CompletionSpec.topLevel ++ CompletionSpec.groups.flatMap(g => g.name :: g.children) ++
+        CompletionSpec.leaves.flatMap(_.path)).toSet
+      val missing = treeCommandWords -- specWords
       assertTrue(treeCommandWords.nonEmpty, missing.isEmpty)
     },
     // Guards value-vs-boolean drift: a new value flag (or a flag whose arity changed) that isn't reclassified in

@@ -96,8 +96,8 @@ object Tables extends ZIOAppDefault {
       } yield ()
     }
 
-  // `ApiFetchFailure.deleteBefore` re-runs `ApiResponseBody.deleteOrphans` internally, so ordering it second catches
-  // bodies pinned only by a just-deleted failure row.
+  // `ApiFetchFailure.deleteBefore` sweeps orphan bodies too (`ApiResponseBody.deleteRowsAndSweepOrphans`), so
+  // ordering it second catches bodies pinned only by a just-deleted failure row.
   private def sweep(
     cacheCutoff: Instant,
     failureCutoff: Instant

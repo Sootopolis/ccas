@@ -57,7 +57,7 @@ private[membership] object MembershipClassify {
     apiMap: Map[Username, Long],
     storedRoster: StoredRoster,
     now: Instant,
-    trustUsernames: Boolean = true
+    trustUsernames: Boolean
   ): RIO[ProgressDisplay & PostgresClient, PhaseBResult] = {
     val label = (n: Int, total: Int) => s"  Classifying API members: $n/$total"
     ZIO.scoped {

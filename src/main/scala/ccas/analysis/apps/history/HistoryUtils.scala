@@ -22,20 +22,20 @@ private[history] object HistoryUtils {
     membersSkipped: Int = 0,
     membersFailed: Int = 0,
     matchesSeeded: Int = 0,
-    matchesProcessed: Int = 0,
-    matchesFailed: Int = 0,
-    matchesAborted: Int = 0,
-    matchesUnidentified: Int = 0,
-    matchesBoardsUpdated: Int = 0,
+    matchesProcessed: Int,
+    matchesFailed: Int,
+    matchesAborted: Int,
+    matchesUnidentified: Int,
+    matchesBoardsUpdated: Int,
     matchesRefreshed: Int = 0,
-    playersDiscovered: Int = 0,
-    playersKnown: Int = 0,
-    playersFailed: Int = 0,
-    waveCount: Int = 0,
+    playersDiscovered: Int,
+    playersKnown: Int,
+    playersFailed: Int,
+    waveCount: Int,
     pendingRemaining: Int = 0,
-    refreshMatchUnchanged: Int = 0,
-    seedClubMatchesUnchanged: Int = 0,
-    seedPlayerMatchesUnchanged: Int = 0
+    refreshMatchUnchanged: Int,
+    seedClubMatchesUnchanged: Int,
+    seedPlayerMatchesUnchanged: Int
   ) {
 
     /** These stats with Phase 2's seeding totals. */

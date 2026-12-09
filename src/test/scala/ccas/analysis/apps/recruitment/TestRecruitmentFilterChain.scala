@@ -507,7 +507,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _ <- seedPlayer(pid0)
       // Create a prior run with alice invited recently
       priorRunId <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None)
-      _ <- RecruitmentCandidate.insert(
+      _ <- RecruitmentCandidate.insertIfNew(
         RecruitmentCandidate(priorRunId, pid0, Instant.now(), CandidateOutcome.Invited, None, None)
       )
       // Now evaluate alice again
@@ -636,13 +636,15 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         criteriaId <- seedCriteria(criteria)
         // Seed alice as a former member of the club (player row needed for FK)
         _ <- seedPlayer(pid0)
-        _ <- ClubMember.insert(
-          ClubMember(
-            clubId = clubId,
-            playerId = pid0,
-            since = Times.t0,
-            lastSeen = Some(Times.t0),
-            until = Some(Times.t1)
+        _ <- ClubMember.insertBatch(
+          List(
+            ClubMember(
+              clubId = clubId,
+              playerId = pid0,
+              since = Times.t0,
+              lastSeen = Some(Times.t0),
+              until = Some(Times.t1)
+            )
           )
         )
         runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
@@ -661,13 +663,15 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         criteriaId <- seedCriteria(criteria)
         // Seed alice as a former member of the club
         _ <- seedPlayer(pid0)
-        _ <- ClubMember.insert(
-          ClubMember(
-            clubId = clubId,
-            playerId = pid0,
-            since = Times.t0,
-            lastSeen = Some(Times.t0),
-            until = Some(Times.t1)
+        _ <- ClubMember.insertBatch(
+          List(
+            ClubMember(
+              clubId = clubId,
+              playerId = pid0,
+              since = Times.t0,
+              lastSeen = Some(Times.t0),
+              until = Some(Times.t1)
+            )
           )
         )
         runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
@@ -724,7 +728,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
         _          <- Player.insertIfNew(closed)
-        _          <- ClubMember.insert(hidden)
+        _          <- ClubMember.insertBatch(List(hidden))
         runId <- RecruitmentRun.insert(
           clubId = clubId,
           criteriaId = criteriaId,
@@ -751,7 +755,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
         _          <- seedPlayer(pid0)
-        _          <- ClubMember.insert(ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0))
+        _ <- ClubMember.insertBatch(List(ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0)))
         runId <- RecruitmentRun.insert(
           clubId = clubId,
           criteriaId = criteriaId,
@@ -779,7 +783,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         // Seed a sizable club and make alice an admin of it
         _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club", Some(500), None, None))
         _ <- seedPlayer(pid0)
-        _ <- ClubAdmin.insertBatch(List(ClubAdmin(sizableClubId, pid0)))
+        _ <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
         criteriaId <- seedCriteria(criteria)
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         client     <- fakeChessComClient(responses)
@@ -796,7 +800,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       // Seed a small club and make alice an admin of it
       _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("small-club"), "Small Club", Some(50), None, None))
       _ <- seedPlayer(pid0)
-      _ <- ClubAdmin.insertBatch(List(ClubAdmin(sizableClubId, pid0)))
+      _ <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
       criteriaId <- seedCriteria(criteria)
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
       client     <- fakeChessComClient(responses)

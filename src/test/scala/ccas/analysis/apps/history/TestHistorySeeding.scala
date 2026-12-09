@@ -73,16 +73,18 @@ object TestHistorySeeding extends ZIOSpecDefault {
     team1Pid: Option[PlayerId],
     team2Pid: Option[PlayerId]
   ): RIO[PostgresClient, Unit] =
-    ClubMatchBoard.insert(
-      ClubMatchBoard(
-        matchId = matchId,
-        board = boardNum,
-        team1PlayerIdOption = team1Pid,
-        team1FairPlay = false,
-        team2PlayerIdOption = team2Pid,
-        team2FairPlay = false,
-        team1ScoreX2 = 1,
-        team2ScoreX2 = 1
+    ClubMatchBoard.insertBatch(
+      List(
+        ClubMatchBoard(
+          matchId = matchId,
+          board = boardNum,
+          team1PlayerIdOption = team1Pid,
+          team1FairPlay = false,
+          team2PlayerIdOption = team2Pid,
+          team2FairPlay = false,
+          team1ScoreX2 = 1,
+          team2ScoreX2 = 1
+        )
       )
     ).unit
 
@@ -352,7 +354,7 @@ object TestHistorySeeding extends ZIOSpecDefault {
         _            <- clearTables
         _            <- Club.upsert(Club(clubId, t0, clubSlug, "Nameless test", None, None, None))
         _            <- Player.writeBatch(inserted = List(activePlayer, nameless), updated = Nil)
-        _            <- Player.insert(taker)
+        _            <- Player.insertIfNew(taker)
         _            <- ClubMember.insertBatch(members)
         memberNames  <- PlayerName.selectCurrentNames(members.map(_.playerId))
         unchangedRef <- Ref.make(0)

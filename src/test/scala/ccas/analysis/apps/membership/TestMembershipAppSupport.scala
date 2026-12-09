@@ -75,7 +75,8 @@ object TestMembershipAppSupport {
     membersByUsername = Map.empty,
     unlistedByPlayerId = Map.empty,
     lastObservedAt = None,
-    slugs = Set.empty
+    slugs = Set.empty,
+    knownPlayersByUsername = Map.empty
   )
 
   val noSettlement: ClosedAccountClubs.Settlement =
@@ -164,7 +165,7 @@ object TestMembershipAppSupport {
       _ <- Player.writeBatch(inserted = players, updated = Nil)
       _ <- ZIO.whenDiscard(snapshots.nonEmpty)(PlayerSnapshot.insertBatch(snapshots))
       _ <- ZIO.whenDiscard(members.nonEmpty)(ClubMember.insertBatch(members))
-      _ <- ZIO.whenDiscard(matchRefs.nonEmpty)(PlayerMatchRef.insertBatch(matchRefs))
+      _ <- ZIO.foreachDiscard(matchRefs)(PlayerMatchRef.upsert)
     } yield ()
 
   def seedRecruitmentInvitation(
@@ -185,7 +186,7 @@ object TestMembershipAppSupport {
               VALUES ($forClubId, $criteriaId, 'Cli', $evaluatedAt, 1)
               RETURNING run_id""".query[RecruitmentRunId].run().head
       }
-      _ <- RecruitmentCandidate.insert(
+      _ <- RecruitmentCandidate.insertIfNew(
         RecruitmentCandidate(runId, playerId, evaluatedAt, CandidateOutcome.Invited, None, None)
       )
     } yield ()

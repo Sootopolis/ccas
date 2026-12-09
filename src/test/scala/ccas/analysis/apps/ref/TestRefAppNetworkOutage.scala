@@ -97,7 +97,7 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
       ZIO.foreach(downPaths) { path =>
         for {
           _      <- seedDb
-          _      <- PlayerTournamentRef.insert(PlayerTournamentRef(pid0, TournamentSlug("tourney-big"), 0))
+          _      <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-big"), 0))
           client <- chessComClientWithOutage(responses, isDown = _.url.encode.contains(path))
           exit   <- runPopulate(client, forceSkipped = false, upgradeRefs = true).exit
           ref    <- PlayerTournamentRef.selectId(pid0)

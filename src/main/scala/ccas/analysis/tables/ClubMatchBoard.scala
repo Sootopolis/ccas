@@ -104,15 +104,6 @@ object ClubMatchBoard {
             WHERE player_id IN (SELECT player_id FROM sighting WHERE for_club)""".query[Sighting].run().toList
     }
 
-  def insert(item: ClubMatchBoard): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""INSERT INTO club_match_board (match_id, board, team1_player_id, team1_fair_play,
-              team2_player_id, team2_fair_play, team1_score_x2, team2_score_x2)
-            VALUES (${item.matchId}, ${item.board}, ${item.team1PlayerIdOption},
-              ${item.team1FairPlay}, ${item.team2PlayerIdOption}, ${item.team2FairPlay},
-              ${item.team1ScoreX2}, ${item.team2ScoreX2})""".update.run()
-    }
-
   def insertBatch(items: Iterable[ClubMatchBoard]): ZIO[PostgresClient, SQLException, BatchUpdateResult] =
     transactZIO {
       batchUpdate(items) { item =>

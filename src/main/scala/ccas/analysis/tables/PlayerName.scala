@@ -55,11 +55,6 @@ object PlayerName {
     }
   // scalafix:on DisableSyntax.sqlClock
 
-  def selectPlayer(playerId: PlayerId): ZIO[PostgresClient, SQLException, List[PlayerName]] =
-    connectZIO {
-      sql"SELECT $selectCols FROM player_name WHERE player_id = $playerId ORDER BY since".query[PlayerName].run().toList
-    }
-
   /** Every window each of `playerIds` has held a name over, in one round trip. */
   def selectPlayers(playerIds: Iterable[PlayerId]): ZIO[PostgresClient, SQLException, List[PlayerName]] =
     if (playerIds.isEmpty) { ZIO.succeed(Nil) }

@@ -1,6 +1,5 @@
 package ccas.api.player
 
-import java.time.{Month, Year}
 import java.util.UUID
 
 import zio.Chunk
@@ -69,6 +68,4 @@ object ApiPlayerArchive {
     val monthString = f"$month%02d"
     ApiPlayerGamesCurrent.getUrl(username).addPath(year.toString).addPath(monthString)
   }
-
-  def getUrl(username: Username, year: Year, month: Month): URL = getUrl(username, year.getValue, month.getValue)
 }

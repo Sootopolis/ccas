@@ -2,6 +2,8 @@ package ccas.analysis.tables
 
 import java.sql.SQLException
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -57,15 +59,11 @@ object ClubMatchGame {
       }
     }
 
+  @unused // tests' read-back: production reads games only through Stats' joins
   def selectMatch(matchId: ClubMatchId): ZIO[PostgresClient, SQLException, List[ClubMatchGame]] =
     connectZIO {
       sql"""SELECT match_id, board, team1_is_white, game_id, start_time, end_time,
                    winner, detail, team1_rating, team2_rating
             FROM club_match_game WHERE match_id = $matchId""".query[ClubMatchGame].run().toList
-    }
-
-  def deleteMatch(matchId: ClubMatchId): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"DELETE FROM club_match_game WHERE match_id = $matchId".update.run()
     }
 }

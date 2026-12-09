@@ -106,7 +106,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
     team1FP: Boolean = false,
     team2FP: Boolean = false
   ) = for {
-    _ <- ClubMatchBoard.insert(boardRow(matchId, board, team1Player, team2Player, team1FP, team2FP))
+    _ <- ClubMatchBoard.insertBatch(List(boardRow(matchId, board, team1Player, team2Player, team1FP, team2FP)))
     _ <- ClubMatchGame.insertBatch(
       List(
         g1.map(w => gameRow(matchId = matchId, board = board, team1IsWhite = true, winner = Some(w))),
@@ -183,7 +183,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
       _ <- seedAll
       _ <- ClubMatch.upsert(matchRow(matchId1, oppClubId, ourClubId))
       // board with no games at all (both winners null)
-      _      <- ClubMatchBoard.insert(boardRow(matchId1, 1, Some(player2), Some(player1)))
+      _      <- ClubMatchBoard.insertBatch(List(boardRow(matchId1, 1, Some(player2), Some(player1))))
       boards <- ClubBoard.selectClubBoards(ourClubId)
     } yield assertTrue(
       boards.size == 1,

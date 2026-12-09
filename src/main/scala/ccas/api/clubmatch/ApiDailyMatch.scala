@@ -14,9 +14,7 @@ import ccas.utils.json.JsonDecoding.given
 // match
 @jsonDiscriminator("status") @jsonMemberNames(SnakeCase)
 sealed trait ApiDailyMatch {
-  val `@id`: URL
   val name: String
-  val url: URL
   val status: ClubMatchStatus
   val boards: Int
   val settings: ApiDailyMatchSettings
@@ -149,9 +147,6 @@ object ApiDailyMatch {
   // team
 
   sealed trait ApiDailyMatchTeam extends TeamMatchTeam {
-    val `@id`: URL
-    val name: String
-    val url: URL
     val score: Double
     val players: Chunk[ApiDailyMatchPlayer]
     val fairPlayRemovals: Set[Username]

@@ -337,7 +337,14 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         check(listedAgain) { (rows, join, documented, lastObservedAt) =>
           val storedRoster = storedRosterOfAlice(rows, lastObservedAt)
           val apiMap       = Map(listedAlice.username -> join.getEpochSecond)
-          MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, Times.t2).map { result =>
+          MembershipClassify.classifyApiMembers(
+            client,
+            clubId,
+            apiMap,
+            storedRoster,
+            Times.t2,
+            trustUsernames = true
+          ).map { result =>
             val changed  = result.closedMemberships ++ result.reopenedMemberships
             val after    = rows.map(row => changed.find(key(_) == key(row)).getOrElse(row)) ++ result.newMemberships
             val reported = result.unsettledJoins
@@ -370,7 +377,14 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         check(listedAgain) { (rows, join, _, lastObservedAt) =>
           val storedRoster = storedRosterOfAlice(rows, lastObservedAt)
           val apiMap       = Map(listedAlice.username -> join.getEpochSecond)
-          MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, Times.t2).map { result =>
+          MembershipClassify.classifyApiMembers(
+            client,
+            clubId,
+            apiMap,
+            storedRoster,
+            Times.t2,
+            trustUsernames = true
+          ).map { result =>
             assertTrue(MembershipVerdictCheck(storedRoster, result, nothingDisappeared, noSettlement).refused.isEmpty)
           }
         }
@@ -385,13 +399,21 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("alice") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set.empty
+      slugs = Set.empty,
+      knownPlayersByUsername = Map.empty
     )
     val apiMap = Map(Username("alice") -> Times.t1.getEpochSecond)
 
     for {
       client <- fakeChessComClient(Map.empty)
-      result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, Times.t2)
+      result <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        apiMap,
+        storedRoster,
+        Times.t2,
+        trustUsernames = true
+      )
     } yield assertTrue(
       result.resolvedIds.contains(pid0),
       result.changes.isEmpty,
@@ -408,13 +430,21 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("bob") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = Some(lastObserved),
-      slugs = Set.empty
+      slugs = Set.empty,
+      knownPlayersByUsername = Map.empty
     )
     val apiMap = Map(Username("bob") -> Times.t1.getEpochSecond)
 
     for {
       client <- fakeChessComClient(Map.empty)
-      result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, Times.t2)
+      result <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        apiMap,
+        storedRoster,
+        Times.t2,
+        trustUsernames = true
+      )
     } yield {
       val change = result.changes.head.changes.head
       assertTrue(
@@ -439,14 +469,22 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("charlie-old") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set.empty
+      slugs = Set.empty,
+      knownPlayersByUsername = Map.empty
     )
     val apiMap    = Map(Username("charlie-new") -> Times.t0.getEpochSecond)
     val responses = Map("charlie-new" -> apiPlayerJson(102, "charlie-new"))
 
     for {
       client <- fakeChessComClient(responses)
-      result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, Times.t2)
+      result <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        apiMap,
+        storedRoster,
+        Times.t2,
+        trustUsernames = true
+      )
     } yield assertTrue(
       result.resolvedIds.contains(pid2),
       result.changes.size == 1,
@@ -467,14 +505,22 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         membersByUsername = Map.empty,
         unlistedByPlayerId = Map.empty,
         lastObservedAt = None,
-        slugs = Set.empty
+        slugs = Set.empty,
+        knownPlayersByUsername = Map.empty
       )
       val apiMap    = Map(Username("erin") -> Times.t0.getEpochSecond)
       val responses = Map("erin" -> apiPlayerJson(PlayerId.unwrap(pid2), "erin"))
 
       for {
         client <- fakeChessComClient(responses)
-        result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, Times.t2)
+        result <- MembershipClassify.classifyApiMembers(
+          client,
+          clubId,
+          apiMap,
+          storedRoster,
+          Times.t2,
+          trustUsernames = true
+        )
       } yield assertTrue(
         result.resolvedIds.contains(pid2),
         result.updatedPlayers.map(p => (p.playerId, p.username)) == Chunk((pid2, Username("erin"))),
@@ -489,7 +535,14 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     for {
       _      <- seedDb()
       client <- fakeChessComClient(responses)
-      result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, emptyStoredRoster, Times.t2)
+      result <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        apiMap,
+        emptyStoredRoster,
+        Times.t2,
+        trustUsernames = true
+      )
     } yield {
       val change = result.changes.head.changes.head
       assertTrue(
@@ -511,7 +564,14 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     for {
       _      <- seedDb(players = List(player4))
       client <- fakeChessComClient(responses)
-      result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, emptyStoredRoster, Times.t2)
+      result <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        apiMap,
+        emptyStoredRoster,
+        Times.t2,
+        trustUsernames = true
+      )
     } yield {
       val change = result.changes.head.changes.head
       assertTrue(
@@ -535,9 +595,16 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
 
       for {
         _      <- seedDb(players = List(nameless))
-        _      <- Player.insert(taker)
+        _      <- Player.insertIfNew(taker)
         client <- fakeChessComClient(responses)
-        result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, emptyStoredRoster, Times.t2)
+        result <- MembershipClassify.classifyApiMembers(
+          client,
+          clubId,
+          apiMap,
+          emptyStoredRoster,
+          Times.t2,
+          trustUsernames = true
+        )
       } yield assertTrue(
         result.updatedPlayers.map(p => (p.playerId, p.username)) == Chunk((pid4, Username("gail"))),
         result.changes.flatMap(_.changes) == Chunk(JoinedClub(Times.t1)),
@@ -553,14 +620,22 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("frank-old") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set.empty
+      slugs = Set.empty,
+      knownPlayersByUsername = Map.empty
     )
     val apiMap    = Map(Username("frank-new") -> Times.t0.getEpochSecond)
     val responses = Map("frank-new" -> apiPlayerJson(playerId = 105, username = "frank-new", status = "closed"))
 
     for {
       client <- fakeChessComClient(responses)
-      result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, Times.t2)
+      result <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        apiMap,
+        storedRoster,
+        Times.t2,
+        trustUsernames = true
+      )
     } yield assertTrue(
       result.resolvedIds.contains(pid5),
       result.changes.size == 1,
@@ -583,7 +658,14 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
 
     for {
       client <- fakeChessComClient(Map.empty)
-      result <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, Times.t2)
+      result <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        apiMap,
+        storedRoster,
+        Times.t2,
+        trustUsernames = true
+      )
     } yield {
       val change = result.changes.head.changes.head
       assertTrue(
@@ -649,7 +731,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("alice") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set.empty
+      slugs = Set.empty,
+      knownPlayersByUsername = Map.empty
     )
     val responses = Map("alice" -> apiPlayerJson(100, "alice"))
 
@@ -685,7 +768,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("bob") -> MemberState(bob, row)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set(club.slug)
+      slugs = Set(club.slug),
+      knownPlayersByUsername = Map.empty
     )
     val profile = apiPlayerJson(
       playerId = 101,
@@ -776,7 +860,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("ed-old") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set(club.slug)
+      slugs = Set(club.slug),
+      knownPlayersByUsername = Map.empty
     )
     val responses = Map("ed-new" -> profile)
     val matchJson = apiDailyMatchJson(
@@ -911,7 +996,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("charlie") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set.empty
+      slugs = Set.empty,
+      knownPlayersByUsername = Map.empty
     )
 
     for {
@@ -938,7 +1024,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("diana") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set.empty
+      slugs = Set.empty,
+      knownPlayersByUsername = Map.empty
     )
     val responses = Map("diana" -> apiPlayerJson(999, "diana"))
 
@@ -966,7 +1053,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       membersByUsername = Map(Username("alice") -> MemberState(player, mem)),
       unlistedByPlayerId = Map.empty,
       lastObservedAt = None,
-      slugs = Set.empty
+      slugs = Set.empty,
+      knownPlayersByUsername = Map.empty
     )
 
     for {
@@ -1467,7 +1555,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
 
   private def seedAliceReported = seedAlice *> reportedAfterTheFixtures
 
-  private def lastRenameOf(playerId: PlayerId) = PlayerName.selectPlayer(playerId).map(_.last.since)
+  private def lastRenameOf(playerId: PlayerId) = PlayerName.selectPlayers(List(playerId)).map(_.last.since)
 
   private val aliceToNew =
     UsernameChange(_: Instant, oldUsername = Username("alice"), newUsername = Username("alice-new"))
@@ -1528,7 +1616,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           onProfileFetch = rename
         )
         result <- reconcileWith(routes, RunTrigger.Cli)
-        names  <- PlayerName.selectPlayer(pid0)
+        names  <- PlayerName.selectPlayers(List(pid0))
       } yield assertTrue(
         names.map(_.username) == List(Username("alice"), Username("alice-new")),
         result.changes.flatMap(_.changes).collect { case rename: UsernameChange => rename.newUsername } ==
@@ -1561,7 +1649,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         )
         _      <- reportedAfterTheFixtures
         _      <- renamedElsewhere(pid1, "bob-new")
-        names  <- PlayerName.selectPlayer(pid1)
+        names  <- PlayerName.selectPlayers(List(pid1))
         result <- reconcileWith(clubRoutes(List("alice" -> Times.t0), Map.empty), RunTrigger.Cli)
       } yield assertTrue(names.size == 2, result.changes.isEmpty)
     }
@@ -2647,7 +2735,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       for {
         _         <- seedAlice
         _         <- completedRun(startedAt = Times.t1, completedAt = Times.t1.plusSeconds(60))
-        seeded    <- PlayerName.selectPlayer(pid0)
+        seeded    <- PlayerName.selectPlayers(List(pid0))
         logged    <- reportRangeWith(aliceRenamed, since = Times.t2, until = Some(Times.t3), trustUsernames = true)
         renamedAt <- lastRenameOf(pid0)
         plain     <- reconcileWith(aliceRenamed, RunTrigger.Api)
@@ -2747,7 +2835,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         _         <- withTransaction(PlayerUpdater.archiveAndUpdate(member, member.username, Closed, None, Times.t2))
         closed    <- Player.selectId(pid0).someOrFailException
         _         <- withTransaction(PlayerUpdater.archiveAndUpdate(closed, renamed, Closed, None, Times.t3))
-        renamedAt <- PlayerName.selectPlayer(pid0).map(_.last.since)
+        renamedAt <- PlayerName.selectPlayers(List(pid0)).map(_.last.since)
         result    <- MembershipReport.report(namedClub, ReportRange(Times.t0, Some(renamedAt.plusSeconds(1))))
       } yield assertTrue(
         result.summaries.map(_.username) == List(renamed),

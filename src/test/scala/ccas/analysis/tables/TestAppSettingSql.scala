@@ -16,8 +16,7 @@ object TestAppSettingSql extends ZIOSpecDefault {
     testGetMissingReturnsDefault,
     testSetThenGetRoundTrips,
     testSetOverridesDefault,
-    testGetUnparseableFallsBackToDefault,
-    testSelectAllReflectsWrites
+    testGetUnparseableFallsBackToDefault
   ).provideShared(
     FreshSchemaLayer(schema = "test_app_setting", onInit = AppSetting.createTable.unit)
   ) @@ TestAspect.sequential
@@ -61,14 +60,6 @@ object TestAppSettingSql extends ZIOSpecDefault {
         v <- AppSetting.get(CacheRetentionDays)
       } yield assertTrue(v == CacheRetentionDays.default)
     }
-
-  private def testSelectAllReflectsWrites = test("selectAll returns the stored rows") {
-    for {
-      _   <- wipe
-      _   <- AppSetting.set(CacheRetentionDays, 9)
-      all <- AppSetting.selectAll
-    } yield assertTrue(all.exists(r => r.key == CacheRetentionDays.key && r.value == "9"))
-  }
 
   private def roundTrips[A](k: AppSetting.Key[A]): Boolean = k.parse(k.render(k.default)).contains(k.default)
 

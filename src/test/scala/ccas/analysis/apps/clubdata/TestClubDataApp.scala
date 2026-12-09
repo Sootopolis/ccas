@@ -729,7 +729,7 @@ object TestClubDataApp extends ZIOSpecDefault {
     username: Username,
     status: PlayerStatusCategory = PlayerStatusCategory.Active
   ): RIO[PostgresClient, Unit] =
-    Player.insert(Player(playerId, seedCreated, username, status, None, seedCreated))
+    Player.insertIfNew(Player(playerId, seedCreated, username, status, None, seedCreated)).unit
 
   private def snapshotCount(playerId: PlayerId): RIO[PostgresClient, Int] =
     PlayerSnapshot.selectId(playerId).map(_.size)
@@ -794,7 +794,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(newUsername), Set.empty)
         row    <- Player.selectId(adminPlayerId)
         snaps  <- PlayerSnapshot.selectId(adminPlayerId)
-        names  <- PlayerName.selectPlayer(adminPlayerId)
+        names  <- PlayerName.selectPlayers(List(adminPlayerId))
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
         result == ClubAdminResolver.AdminResolution(Set(adminPlayerId), Set.empty),

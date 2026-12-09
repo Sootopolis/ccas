@@ -94,7 +94,7 @@ object ApiResponseBody {
 
   /** Delete pointer rows no longer referenced by the cache or by `api_fetch_failure`, returning their freed hashes.
     * Pure DB (no object-store I/O), so callers can run it inside a `withTransaction` and delete the objects AFTER
-    * commit — see [[deleteOrphans]] and the `deleteBefore` sweeps.
+    * commit — see [[deleteRowsAndSweepOrphans]].
     */
   private def deleteOrphanRows: ZIO[PostgresClient, SQLException, List[String]] =
     connectZIO {
@@ -107,16 +107,6 @@ object ApiResponseBody {
             )
             RETURNING b.body_hash""".query[String].run().toList
     }
-
-  /** Delete orphan pointer rows and then their [[BodyStore]] objects. Not for use inside a `withTransaction` (the
-    * object deletes are network I/O — the `deleteBefore` sweeps use [[deleteOrphanRows]] + a post-commit object
-    * delete instead). The object deletes are best-effort (`.ignore`): a failed delete leaves a harmless orphan
-    * object (content-addressed, ~zero cost) rather than failing the DB cleanup. That leak is permanent — once the
-    * pointer row is gone the hash is never revisited — but inconsequential for a cache, so it is accepted, not
-    * reconciled.
-    */
-  def deleteOrphans: ZIO[PostgresClient & BodyStore, SQLException, Int] =
-    deleteOrphanRows.flatMap(hashes => deleteFreedObjects(hashes).as(hashes.size))
 
   /** Run a caller's row delete and the orphan-pointer sweep in ONE transaction, then delete the freed objects outside
     * it. The split is the whole point and is easy to lose when open-coded: object deletes are network I/O, so running
@@ -137,7 +127,8 @@ object ApiResponseBody {
     } yield count
 
   /** Delete the objects behind already-committed freed hashes. Bounded-parallel: a retention sweep can free tens of
-    * thousands of hashes and each delete is a round trip, so sequential was minutes of wall clock.
+    * thousands of hashes and each delete is a round trip, so sequential was minutes of wall clock. Best-effort: a failed
+    * delete leaves an orphan object no sweep revisits, accepted for a content-addressed cache (ADR 0009).
     */
   private[client] def deleteFreedObjects(hashes: List[String]): URIO[BodyStore, Unit] =
     ZIO.foreachParDiscard(hashes)(hash => BodyStore.delete(hash).ignore).withParallelism(ObjectDeleteParallelism)

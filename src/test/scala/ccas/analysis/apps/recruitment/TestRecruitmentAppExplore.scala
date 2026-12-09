@@ -77,7 +77,7 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
       for {
         _          <- seedDb
         _          <- seedCriteria(makeCriteria())
-        _          <- Player.insert(Player(oppPlayerId, Times.t0, Username("opp-player"), Active, None, Times.t0))
+        _          <- Player.insertIfNew(Player(oppPlayerId, Times.t0, Username("opp-player"), Active, None, Times.t0))
         _          <- seedPlayer(PlayerId(999))
         _          <- seedMatchWithBoard(matchId, Some(clubId), PlayerId(999), oppPlayerId)
         client     <- fakeChessComClient(responses)
@@ -267,12 +267,12 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
         criteriaId <- seedCriteria(criteria)
         client     <- fakeChessComClient(responses)
         // Seed prior run with a Deferred candidate (need Player row)
-        _          <- Player.insert(Player(PlayerId(500), Times.t0, Username("prio-deferred"), Active, None, Times.t0))
+        _ <- Player.insertIfNew(Player(PlayerId(500), Times.t0, Username("prio-deferred"), Active, None, Times.t0))
         priorRunId <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         _ <- RecruitmentRun.update(
           RecruitmentRun(priorRunId, clubId, criteriaId, RunTrigger.Cli, Times.t0, Some(Times.t1), 0, None, None)
         )
-        _ <- RecruitmentCandidate.insert(
+        _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(priorRunId, PlayerId(500), Times.t0, CandidateOutcome.Deferred, None, None)
         )
 
@@ -302,14 +302,14 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
-        _ <- Player.insert(Player(PlayerId(600), Times.t0, Username("resolved-player"), Active, None, Times.t0))
+        _ <- Player.insertIfNew(Player(PlayerId(600), Times.t0, Username("resolved-player"), Active, None, Times.t0))
 
         // Run 1: candidate is Deferred
         runId1 <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         _ <- RecruitmentRun.update(
           RecruitmentRun(runId1, clubId, criteriaId, RunTrigger.Cli, Times.t0, Some(Times.t1), 0, None, None)
         )
-        _ <- RecruitmentCandidate.insert(
+        _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runId1, PlayerId(600), Times.t0, CandidateOutcome.Deferred, None, None)
         )
 
@@ -321,7 +321,7 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
         _ <- RecruitmentRun.update(
           RecruitmentRun(runId2, clubId, criteriaId, RunTrigger.Cli, Times.t2, Some(Times.t3), 1, None, None)
         )
-        _ <- RecruitmentCandidate.insert(
+        _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runId2, PlayerId(600), Times.t2, CandidateOutcome.Invited, None, None)
         )
 
@@ -337,13 +337,13 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
-        _          <- Player.insert(Player(PlayerId(601), Times.t0, Username("cache-rejected"), Active, None, Times.t0))
-        runId1     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        _ <- RecruitmentCandidate.insert(
+        _ <- Player.insertIfNew(Player(PlayerId(601), Times.t0, Username("cache-rejected"), Active, None, Times.t0))
+        runId1 <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runId1, PlayerId(601), Times.t0, CandidateOutcome.Deferred, None, None)
         )
         runId2 <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t2, None, None)
-        _ <- RecruitmentCandidate.insert(
+        _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(
             runId2,
             PlayerId(601),

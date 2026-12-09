@@ -3,6 +3,8 @@ package ccas.analysis.tables
 import java.sql.SQLException
 import java.time.Instant
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -43,6 +45,7 @@ object RecruitmentBlacklist {
             )""".update.run()
     }
 
+  @unused // tests' read-back: production reads only unexpired entries (selectActiveByClub)
   def selectByClub(clubId: ClubId): ZIO[PostgresClient, SQLException, List[RecruitmentBlacklist]] =
     connectZIO {
       sql"""SELECT club_id, player_id, added_at, expires_at, reason
@@ -67,12 +70,6 @@ object RecruitmentBlacklist {
             WHERE club_id = $clubId AND player_id = $playerId
               AND (expires_at IS NULL OR expires_at > $now)"""
         .query[Int].run().nonEmpty
-    }
-
-  def insert(item: RecruitmentBlacklist): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""INSERT INTO recruitment_blacklist (club_id, player_id, added_at, expires_at, reason)
-            VALUES (${item.clubId}, ${item.playerId}, ${item.addedAt}, ${item.expiresAt}, ${item.reason})""".update.run()
     }
 
   def upsert(item: RecruitmentBlacklist): ZIO[PostgresClient, SQLException, Int] =

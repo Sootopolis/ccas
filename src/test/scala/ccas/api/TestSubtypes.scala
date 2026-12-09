@@ -14,7 +14,6 @@ object TestSubtypes extends ZIOSpecDefault {
     suiteClubId,
     suiteClubSlug,
     suiteClubMatchId,
-    suiteClubAlias,
     suiteTournamentSlug
   )
 
@@ -119,17 +118,6 @@ object TestSubtypes extends ZIOSpecDefault {
     test("fromUrl extracts ID from last path segment") {
       val url = URL.decode("https://api.chess.com/pub/match/1650919").toOption.get
       assertTrue(ClubMatchId.fromUrl(url) == ClubMatchId(1650919))
-    }
-  )
-
-  // --- ClubAlias (StringCompanion, no normalization) ---
-
-  private def suiteClubAlias = suite("ClubAlias")(
-    test("preserves case") {
-      assertTrue(ClubAlias.unwrap(ClubAlias("MyAlias")) == "MyAlias")
-    },
-    test("rejects empty string") {
-      assertTrue("\"\"".fromJson[ClubAlias].isLeft)
     }
   )
 

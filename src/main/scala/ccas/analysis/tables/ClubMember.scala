@@ -108,9 +108,6 @@ object ClubMember {
             ON club_member (club_id) WHERE until IS NULL""".update.run()
     }
 
-  def selectAll: ZIO[PostgresClient, SQLException, List[ClubMember]] =
-    connectZIO(sql"SELECT $selectCols FROM club_member".query[ClubMember].run().toList)
-
   def selectClub(clubId: ClubId): ZIO[PostgresClient, SQLException, List[ClubMember]] =
     connectZIO(sql"SELECT $selectCols FROM club_member WHERE club_id = $clubId".query[ClubMember].run().toList)
 
@@ -123,25 +120,12 @@ object ClubMember {
               AND (cm.last_seen IS NULL OR p.status = ${Active})""".query[ClubMember].run().toList
     )
 
-  def insert(item: ClubMember): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""INSERT INTO club_member (club_id, player_id, since, last_seen, until)
-            VALUES (${item.clubId}, ${item.playerId}, ${item.since}, ${item.lastSeen}, ${item.until})""".update.run()
-    }
-
   def insertBatch(items: Iterable[ClubMember]): ZIO[PostgresClient, SQLException, BatchUpdateResult] =
     transactZIO {
       batchUpdate(items) { item =>
         sql"""INSERT INTO club_member (club_id, player_id, since, last_seen, until)
               VALUES (${item.clubId}, ${item.playerId}, ${item.since}, ${item.lastSeen}, ${item.until})""".update
       }
-    }
-
-  def update(item: ClubMember): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""UPDATE club_member
-            SET last_seen = ${item.lastSeen}, until = ${item.until}
-            WHERE club_id = ${item.clubId} AND player_id = ${item.playerId} AND since = ${item.since}""".update.run()
     }
 
   def updateBatch(items: Iterable[ClubMember]): ZIO[PostgresClient, SQLException, BatchUpdateResult] =

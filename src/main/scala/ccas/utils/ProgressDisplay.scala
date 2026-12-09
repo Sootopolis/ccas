@@ -7,6 +7,8 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.regex.Pattern
 
+import scala.annotation.unused
+
 import io.netty.handler.timeout.ReadTimeoutException
 import zio.*
 import zio.stream.SubscriptionRef
@@ -146,6 +148,7 @@ final class ProgressDisplay private[utils] (
   /** VisibleForTesting — number of bars currently tracked. Disabled-mode tests use this to verify the list doesn't
     * leak. Not intended for production callers; production code should treat the bar collection as opaque.
     */
+  @unused // test seam
   private[utils] def barCount: Int = lock.synchronized(bars.size)
 
   // ---------------------------------------------------------------------------

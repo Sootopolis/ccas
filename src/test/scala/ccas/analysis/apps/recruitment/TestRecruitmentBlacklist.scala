@@ -47,7 +47,7 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
       _          <- seedPlayer(pid0)
       criteriaId <- seedCriteria(criteria)
       // Blacklist alice (indefinite)
-      _ <- RecruitmentBlacklist.insert(
+      _ <- RecruitmentBlacklist.upsert(
         RecruitmentBlacklist(
           clubId = clubId,
           playerId = pid0,
@@ -75,7 +75,7 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
       _          <- seedPlayer(pid0)
       criteriaId <- seedCriteria(criteria)
       // Blacklist alice with an already-expired entry
-      _ <- RecruitmentBlacklist.insert(
+      _ <- RecruitmentBlacklist.upsert(
         RecruitmentBlacklist(
           clubId = clubId,
           playerId = pid0,
@@ -177,13 +177,13 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
     for {
       _ <- seedDb
       _ <- seedBlacklistClub
-      _ <- Player.insert(Player(pid0, Times.t0, Username("alice"), Active, None, Times.t0))
-      _ <- RecruitmentBlacklist.insert(
+      _ <- Player.insertIfNew(Player(pid0, Times.t0, Username("alice"), Active, None, Times.t0))
+      _ <- RecruitmentBlacklist.upsert(
         RecruitmentBlacklist(blacklistClubId, pid0, Times.t0, None, Some("indefinite"))
       )
       // Expired entry should not appear
       _ <- seedPlayer(pid1)
-      _ <- RecruitmentBlacklist.insert(
+      _ <- RecruitmentBlacklist.upsert(
         RecruitmentBlacklist(
           clubId = blacklistClubId,
           playerId = pid1,
@@ -205,8 +205,8 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
     for {
       _ <- seedDb
       _ <- seedBlacklistClub
-      _ <- Player.insert(Player(pid0, Times.t0, Username("alice"), Active, None, Times.t0))
-      _ <- RecruitmentBlacklist.insert(
+      _ <- Player.insertIfNew(Player(pid0, Times.t0, Username("alice"), Active, None, Times.t0))
+      _ <- RecruitmentBlacklist.upsert(
         RecruitmentBlacklist(blacklistClubId, pid0, Times.t0, None, Some("banned"))
       )
       before <- RecruitmentBlacklist.selectByClub(blacklistClubId)
@@ -256,14 +256,14 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
       for {
         _        <- seedDb
         _        <- seedBlacklistClub
-        _        <- Player.insert(Player(pid3, Times.t0, oldUsername, Active, None, Times.t0))
+        _        <- Player.insertIfNew(Player(pid3, Times.t0, oldUsername, Active, None, Times.t0))
         client   <- fakeChessComClient(responses)
         pgClient <- ZIO.service[PostgresClient]
         _ <- BlacklistApp.addToBlacklist(blacklistClub, List(newUsername), None, None)
           .provideEnvironment(ZEnvironment(client, pgClient, ProgressDisplay.make(enabled = false)))
         row     <- Player.selectId(pid3)
         snaps   <- PlayerSnapshot.selectId(pid3)
-        names   <- PlayerName.selectPlayer(pid3)
+        names   <- PlayerName.selectPlayers(List(pid3))
         entries <- RecruitmentBlacklist.selectByClub(blacklistClubId)
       } yield assertTrue(
         row.exists(_.username == newUsername),

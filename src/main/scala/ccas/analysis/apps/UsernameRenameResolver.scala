@@ -30,21 +30,6 @@ import ccas.utils.sql.PostgresClient.withTransaction
   */
 object UsernameRenameResolver {
 
-  /** Returns the current canonical username when `staleUsername` 404s, or `None` if no rename can be inferred.
-    * Includes a verification fetch but does NOT update the `player` table. Callers that want the verified
-    * `ApiPlayer` and a side-effecting reconcile should use [[resolveAndReconcile]] instead.
-    */
-  def resolveCurrentUsername(
-    client: ChessComClient,
-    staleUsername: Username,
-    playerIdHint: Option[PlayerId],
-    tournamentFallback: Boolean = true
-  ): RIO[PostgresClient, Option[Username]] =
-    resolveCandidate(staleUsername, playerIdHint, client, tournamentFallback).flatMap {
-      case None            => ZIO.none
-      case Some(candidate) => verify(client, candidate, playerIdHint).map(_.map(_._1))
-    }
-
   /** Resolves the current canonical username AND verifies via `ApiPlayer` fetch. Does NOT update the `player` table
     * — callers that batch the rename into their own transaction (alongside other writes) should use this and run
     * `PlayerUpdater.reconcile` themselves so the rename and downstream writes commit atomically. Callers that just

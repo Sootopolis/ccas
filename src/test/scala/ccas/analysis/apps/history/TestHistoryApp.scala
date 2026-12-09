@@ -45,7 +45,7 @@ object TestHistoryApp extends ZIOSpecDefault {
 
   private def testBuildClubMatchRowFinished = test("buildClubMatchRow correctly maps a finished match") {
     matchFixture.map { m =>
-      val matchId           = ClubMatchId.fromUrl(m.`@id`)
+      val matchId           = ClubMatchId(1650919)
       val team1ClubIdOption = Some(ClubId(100))
       val team2ClubIdOption = Some(ClubId(200))
       val row = HistoryBoardBuilder.buildClubMatchRow(matchId, m, team1ClubIdOption, team2ClubIdOption, fetchedAt)
@@ -70,7 +70,7 @@ object TestHistoryApp extends ZIOSpecDefault {
   private def testBuildClubMatchRowWithNoneClubId =
     test("buildClubMatchRow passes through None club IDs") {
       matchFixture.map { m =>
-        val matchId = ClubMatchId.fromUrl(m.`@id`)
+        val matchId = ClubMatchId(1650919)
         val row     = HistoryBoardBuilder.buildClubMatchRow(matchId, m, None, Some(ClubId(200)), fetchedAt)
 
         assertTrue(
@@ -89,7 +89,7 @@ object TestHistoryApp extends ZIOSpecDefault {
   private def testBuildClubMatchRowInProgress =
     test("buildClubMatchRow maps in-progress match with no endTime/results") {
       inProgressFixture.map { m =>
-        val matchId = ClubMatchId.fromUrl(m.`@id`)
+        val matchId = ClubMatchId(1678137)
         val row     = HistoryBoardBuilder.buildClubMatchRow(matchId, m, Some(ClubId(100)), None, fetchedAt)
 
         assertTrue(
@@ -102,7 +102,7 @@ object TestHistoryApp extends ZIOSpecDefault {
 
   private def testBuildClubMatchRowRegistered = test("buildClubMatchRow maps registered match with optional startTime") {
     registeredFixture.map { m =>
-      val matchId = ClubMatchId.fromUrl(m.`@id`)
+      val matchId = ClubMatchId(1718523)
       val row     = HistoryBoardBuilder.buildClubMatchRow(matchId, m, Some(ClubId(100)), None, fetchedAt)
 
       assertTrue(

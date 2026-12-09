@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, NoSuchFileException, Path, StandardOpenOption}
 import java.time.{Duration, Instant}
 
+import scala.annotation.unused
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
@@ -51,6 +52,7 @@ final class FileSink private[jobs] (
   private var failureLogged: Boolean         = initialWriter.isEmpty // stderr once per episode (make already logged)
 
   /** Lifetime count of log lines dropped because the file could not be written. Read under the lock. */
+  @unused // test seam: the count the summary line reports, read without parsing the log
   private[jobs] def droppedLineCount: Long = fileLock.synchronized(droppedLines)
 
   override def writeConsoleSync(line: String): Unit = System.out.println(line)

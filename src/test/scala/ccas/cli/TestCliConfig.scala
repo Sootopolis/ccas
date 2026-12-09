@@ -35,7 +35,14 @@ object TestCliConfig extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Any] = suite("TestCliConfig")(
     test("missing file resolves to the empty config") {
-      tempDir.flatMap(dir => CliConfig.load(dir.resolve("config.conf"))).map(cfg => assertTrue(cfg == CliConfig.empty))
+      val empty = CliConfig(
+        apiUrl = None,
+        defaultClubs = Nil,
+        logDir = None,
+        currentClubOption = None,
+        readyTimeoutSeconds = None
+      )
+      tempDir.flatMap(dir => CliConfig.load(dir.resolve("config.conf"))).map(cfg => assertTrue(cfg == empty))
     },
     test("full config parses every key and expands ~ in log_dir") {
       val content =

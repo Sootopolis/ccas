@@ -9,6 +9,8 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Logger as JLogger
 import javax.sql.DataSource
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.{DbCon, DbTx}
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 import org.postgresql.util.PSQLState
@@ -420,6 +422,7 @@ object PostgresClient {
     * lifecycle (no close on scope exit) and knows neither its address nor its size. Useful for testing with custom
     * DataSource wrappers or for bringing your own connection pool.
     */
+  @unused // test seam: a client over a DataSource a test controls, such as a failing one
   def fromDataSource(
     dataSource: javax.sql.DataSource,
     retryBaseDelay: Duration,

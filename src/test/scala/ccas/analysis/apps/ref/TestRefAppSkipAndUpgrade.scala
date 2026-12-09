@@ -781,7 +781,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
       for {
         _ <- seedDb
         // Pre-seed a tournament ref for alice
-        _ <- PlayerTournamentRef.insert(PlayerTournamentRef(pid0, TournamentSlug("tourney-1"), 1))
+        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-1"), 1))
         client <- fakeChessComClient(
           Map(
             s"player/alice/matches"    -> apiPlayerMatchesJson(List((matchId1, Some(3)))),
@@ -808,7 +808,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
       for {
         _ <- seedDb
         // Pre-seed a tournament ref for alice
-        _ <- PlayerTournamentRef.insert(PlayerTournamentRef(pid0, TournamentSlug("tourney-1"), 1))
+        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-1"), 1))
         client <- fakeChessComClient(
           Map(
             s"player/alice/matches"    -> emptyPlayerMatchesJson,
@@ -832,7 +832,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     test("upgrades tournament ref to smaller tournament when match upgrade fails") {
       for {
         _ <- seedDb
-        _ <- PlayerTournamentRef.insert(PlayerTournamentRef(pid0, TournamentSlug("tourney-big"), 0))
+        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-big"), 0))
         client <- fakeChessComClient(
           Map(
             s"player/alice/matches"       -> emptyPlayerMatchesJson,
@@ -859,7 +859,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     test("leaves tournament ref unchanged when already the smallest") {
       for {
         _ <- seedDb
-        _ <- PlayerTournamentRef.insert(PlayerTournamentRef(pid0, TournamentSlug("tourney-small"), 1))
+        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-small"), 1))
         client <- fakeChessComClient(
           Map(
             s"player/alice/matches"       -> emptyPlayerMatchesJson,
@@ -884,7 +884,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     test("skips failed smaller tournament and keeps current ref") {
       for {
         _ <- seedDb
-        _ <- PlayerTournamentRef.insert(PlayerTournamentRef(pid0, TournamentSlug("tourney-medium"), 2))
+        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-medium"), 2))
         client <- fakeChessComClient(
           Map(
             s"player/alice/matches"     -> emptyPlayerMatchesJson,
@@ -911,7 +911,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
       for {
         _ <- seedDb
         // Pre-seed a tournament ref for alice
-        _ <- PlayerTournamentRef.insert(PlayerTournamentRef(pid0, TournamentSlug("tourney-1"), 1))
+        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-1"), 1))
         matchJson = apiDailyMatchJson(
           matchId = matchId1,
           team1Club = "our-club",

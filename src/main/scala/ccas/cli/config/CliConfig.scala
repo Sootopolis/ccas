@@ -32,14 +32,6 @@ final case class CliConfig(
 
 object CliConfig {
 
-  val empty: CliConfig = CliConfig(
-    apiUrl = None,
-    defaultClubs = Nil,
-    logDir = None,
-    currentClubOption = None,
-    readyTimeoutSeconds = None
-  )
-
   private val descriptor: Config[CliConfig] =
     (Config.string("api_url").optional.map(blankToNone) ++
       Config.listOf("default_clubs", Config.string).withDefault(Nil) ++

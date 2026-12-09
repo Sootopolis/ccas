@@ -28,15 +28,7 @@ object ApiPlayerGamesCurrent {
     rated: Boolean,
     tournament: Option[URL],
     `match`: Option[URL]
-  ) derives JsonDecoder {
-    val whiteUsername: Username = Username.wrap(white.path.segments.last)
-    val blackUsername: Username = Username.wrap(black.path.segments.last)
-
-    def isWhite(username: Username): Boolean =
-      if (whiteUsername == username) { true }
-      else if (blackUsername == username) { false }
-      else { throw new IllegalArgumentException(s"Player $username is not present in game $url.") }
-  }
+  ) derives JsonDecoder
 
   def getUrl(username: Username): URL = ApiPlayer.getUrl(username).addPath("games")
 }

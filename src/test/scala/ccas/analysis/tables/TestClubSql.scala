@@ -2,7 +2,7 @@ package ccas.analysis.tables
 
 import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
-import com.augustnagro.magnum.sql
+import com.augustnagro.magnum.{sql, BatchUpdateResult}
 import zio.{Chunk, Ref, ZIO}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
@@ -18,13 +18,11 @@ object TestClubSql extends ZIOSpecDefault {
     testClubSelectId,
     testClubSelect,
     testClubMembersCount,
-    testMemberInsert,
     testMemberInsertBatch,
     testMemberSelect,
-    testMemberUpdate,
-    testClubMatchRefInsert,
+    testMemberUpdateBatch,
+    testClubMatchRefUpsertInsert,
     testClubMatchRefUpsert,
-    testClubMatchRefDelete,
     testClubMatchRefDeleteAll,
     testTwoClubsMayHoldOneSlug,
     testClubAdminInsertAndSelect,
@@ -111,41 +109,32 @@ object TestClubSql extends ZIOSpecDefault {
 
   // --- ClubMember tests ---
 
-  private def testMemberInsert = test("testMemberInsert") {
-    for {
-      _   <- Player.writeBatch(inserted = Chunk(player0, player1, player2), updated = Nil)
-      _   <- ClubMember.insert(memA0)
-      all <- ClubMember.selectAll
-    } yield assertTrue(all == List(memA0))
-  }
-
   private def testMemberInsertBatch = test("testMemberInsertBatch") {
     for {
-      _   <- ClubMember.insertBatch(List(memA1, memA2, memB0))
-      all <- ClubMember.selectAll
-    } yield assertTrue(all.toSet == Set(memA0, memA1, memA2, memB0))
+      _        <- Player.writeBatch(inserted = Chunk(player0, player1, player2), updated = Nil)
+      _        <- ClubMember.insertBatch(List(memA0, memA1, memA2, memB0))
+      membersA <- ClubMember.selectClub(clubA.clubId)
+      membersB <- ClubMember.selectClub(clubB.clubId)
+    } yield assertTrue((membersA ++ membersB).toSet == Set(memA0, memA1, memA2, memB0))
   }
 
   private def testMemberSelect = test("testMemberSelect") {
     for {
-      all       <- ClubMember.selectAll
       clubA_all <- ClubMember.selectClub(clubA.clubId)
       clubA_cur <- ClubMember.selectClubListed(clubA.clubId)
       clubB_all <- ClubMember.selectClub(clubB.clubId)
     } yield assertTrue(
-      all.toSet == Set(memA0, memA1, memA2, memB0),
       clubA_all.toSet == Set(memA0, memA1, memA2),
       clubA_cur.toSet == Set(memA0, memA1),
       clubB_all == List(memB0)
     )
   }
 
-  private def testMemberUpdate = test("testMemberUpdate") {
+  private def testMemberUpdateBatch = test("testMemberUpdateBatch") {
     val memA0Former = memA0.copy(lastSeen = Some(Times.t2), until = Some(Times.t3))
     val memB0Former = memB0.copy(lastSeen = Some(Times.t2), until = Some(Times.t3))
     for {
-      _         <- ClubMember.update(memA0Former)
-      _         <- ClubMember.updateBatch(List(memB0Former))
+      _         <- ClubMember.updateBatch(List(memA0Former, memB0Former))
       clubA_cur <- ClubMember.selectClubListed(clubA.clubId)
       clubB_cur <- ClubMember.selectClubListed(clubB.clubId)
     } yield assertTrue(
@@ -159,9 +148,9 @@ object TestClubSql extends ZIOSpecDefault {
   private val refA = ClubMatchRef(clubId = clubA.clubId, matchId = ClubMatchId(9001), isLive = false, isTeam1 = true)
   private val refB = ClubMatchRef(clubId = clubB.clubId, matchId = ClubMatchId(9002), isLive = false, isTeam1 = false)
 
-  private def testClubMatchRefInsert = test("testClubMatchRefInsert") {
+  private def testClubMatchRefUpsertInsert = test("testClubMatchRefUpsertInsert") {
     for {
-      _      <- ClubMatchRef.insert(refA)
+      _      <- ClubMatchRef.upsert(refA)
       result <- ClubMatchRef.selectId(refA.clubId)
     } yield assertTrue(result.contains(refA))
   }
@@ -177,17 +166,9 @@ object TestClubSql extends ZIOSpecDefault {
     } yield assertTrue(result.contains(refreshed))
   }
 
-  private def testClubMatchRefDelete = test("testClubMatchRefDelete") {
-    for {
-      _      <- ClubMatchRef.insert(refB)
-      _      <- ClubMatchRef.deleteId(refB.clubId)
-      result <- ClubMatchRef.selectId(refB.clubId)
-    } yield assertTrue(result.isEmpty)
-  }
-
   private def testClubMatchRefDeleteAll = test("testClubMatchRefDeleteAll") {
     for {
-      _       <- ClubMatchRef.insert(refB)
+      _       <- ClubMatchRef.upsert(refB)
       _       <- connectZIO(sql"DELETE FROM club_match_ref".update.run())
       resultA <- ClubMatchRef.selectId(refA.clubId)
       resultB <- ClubMatchRef.selectId(refB.clubId)
@@ -237,7 +218,7 @@ object TestClubSql extends ZIOSpecDefault {
     val admin0 = ClubAdmin(clubA.clubId, player0.playerId)
     val admin1 = ClubAdmin(clubA.clubId, player1.playerId)
     for {
-      _      <- ClubAdmin.insertBatch(List(admin0, admin1))
+      _      <- ClubAdmin.addForClub(clubA.clubId, Set(admin0.playerId, admin1.playerId))
       byClub <- ClubAdmin.selectByClub(clubA.clubId)
       ids    <- ClubAdmin.selectPlayerIdsByClub(clubA.clubId)
       emptyB <- ClubAdmin.selectByClub(clubB.clubId)
@@ -265,7 +246,8 @@ object TestClubSql extends ZIOSpecDefault {
         // --- Baseline: active sizable club includes its admin ---
         _           <- Club.upsert(clubA.copy(membersCount = Some(1234)))
         _           <- Club.updateLatestMatchAt(clubA.clubId, Some(now))
-        _           <- ClubAdmin.insertBatch(List(adminA, adminB))
+        _           <- ClubAdmin.addForClub(adminA.clubId, Set(adminA.playerId))
+        _           <- ClubAdmin.addForClub(adminB.clubId, Set(adminB.playerId))
         sizable     <- ClubAdmin.selectPlayerIdsForSizableClubs(1000, now)
         noneSizable <- ClubAdmin.selectPlayerIdsForSizableClubs(2000, now)
 
@@ -299,7 +281,7 @@ object TestClubSql extends ZIOSpecDefault {
         _      <- Player.insertIfNew(player0)
         _      <- Club.upsert(clubA.copy(membersCount = Some(1234)))
         _      <- Club.updateLatestMatchAt(clubA.clubId, Some(lastMatch))
-        _      <- ClubAdmin.insertBatch(List(ClubAdmin(clubA.clubId, player0.playerId)))
+        _      <- ClubAdmin.addForClub(clubA.clubId, Set(player0.playerId))
         within <- ClubAdmin.selectPlayerIdsForSizableClubs(1000, yearOn.minusSeconds(1))
         after  <- ClubAdmin.selectPlayerIdsForSizableClubs(1000, yearOn.plusSeconds(1))
         _      <- ClubAdmin.deleteByClub(clubA.clubId)
@@ -309,7 +291,7 @@ object TestClubSql extends ZIOSpecDefault {
   private def testClubAdminReplaceForClub = test("replaceForClub atomically replaces admin set") {
     for {
       // Seed initial admins
-      _      <- ClubAdmin.insertBatch(List(ClubAdmin(clubA.clubId, player0.playerId)))
+      _      <- ClubAdmin.addForClub(clubA.clubId, Set(player0.playerId))
       before <- ClubAdmin.selectPlayerIdsByClub(clubA.clubId)
       // Replace with a different set
       _     <- ClubAdmin.replaceForClub(clubA.clubId, Set(player1.playerId, player2.playerId))
@@ -336,14 +318,22 @@ object TestClubSql extends ZIOSpecDefault {
     test("an ended row must say when the player was last known in, and inside the row; a hidden row only the first") {
       val window = refusedBy("club_member_window")
       for {
+        _      <- connectZIO(sql"DELETE FROM club_member".update.run())
+        noLast <- window(ClubMember.insertBatch(List(joinedAtT0.copy(until = Some(Times.t2)))))
+        afterEnd <- window(
+          ClubMember.insertBatch(List(joinedAtT0.copy(lastSeen = Some(Times.t3), until = Some(Times.t2))))
+        )
+        beforeOpen <- window(ClubMember.insertBatch(List(joinedAtT0.copy(since = Times.t2).hidden(Times.t1))))
+        hidden     <- ClubMember.insertBatch(List(joinedAtT0.hidden(Times.t1)))
         _          <- connectZIO(sql"DELETE FROM club_member".update.run())
-        noLast     <- window(ClubMember.insert(joinedAtT0.copy(until = Some(Times.t2))))
-        afterEnd   <- window(ClubMember.insert(joinedAtT0.copy(lastSeen = Some(Times.t3), until = Some(Times.t2))))
-        beforeOpen <- window(ClubMember.insert(joinedAtT0.copy(since = Times.t2).hidden(Times.t1)))
-        hidden     <- ClubMember.insert(joinedAtT0.hidden(Times.t1))
-        _          <- connectZIO(sql"DELETE FROM club_member".update.run())
-        ended      <- ClubMember.insert(joinedAtT0.copy(lastSeen = Some(Times.t1), until = Some(Times.t2)))
-      } yield assertTrue(noLast, afterEnd, beforeOpen, hidden == 1, ended == 1)
+        ended      <- ClubMember.insertBatch(List(joinedAtT0.copy(lastSeen = Some(Times.t1), until = Some(Times.t2))))
+      } yield assertTrue(
+        noLast,
+        afterEnd,
+        beforeOpen,
+        hidden == BatchUpdateResult.Success(1),
+        ended == BatchUpdateResult.Success(1)
+      )
     }
 
   private def testOverlappingRowsAreRefused =
@@ -351,10 +341,10 @@ object TestClubSql extends ZIOSpecDefault {
       val ended = joinedAtT0.copy(lastSeen = Some(Times.t1), until = Some(Times.t2))
       for {
         _        <- connectZIO(sql"DELETE FROM club_member".update.run())
-        _        <- ClubMember.insert(ended)
-        overlap  <- refusedBy("club_member_no_overlap")(ClubMember.insert(joinedAtT0.copy(since = Times.t1)))
-        adjacent <- ClubMember.insert(joinedAtT0.copy(since = Times.t2))
-      } yield assertTrue(overlap, adjacent == 1)
+        _        <- ClubMember.insertBatch(List(ended))
+        overlap  <- refusedBy("club_member_no_overlap")(ClubMember.insertBatch(List(joinedAtT0.copy(since = Times.t1))))
+        adjacent <- ClubMember.insertBatch(List(joinedAtT0.copy(since = Times.t2)))
+      } yield assertTrue(overlap, adjacent == BatchUpdateResult.Success(1))
     }
 
   /** A closed account's row counts until it was last seen, when the report dates its closure (ADR 0022). */
