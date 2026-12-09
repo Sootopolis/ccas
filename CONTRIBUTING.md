@@ -26,7 +26,8 @@ sbt test
 # After a deliberate change to a report's wording, rewrite its snapshots from the failed run, then read their diff
 sbt snapshot4sPromote
 
-# Check formatting (scalafmt) and the coding conventions (scalafix), as CI does
+# Check formatting (scalafmt), the coding conventions (scalafix) and public members no production code calls
+# (find-unused, docs/adr/0035-members-without-a-production-caller.md), as CI does
 sbt lint
 
 # Apply both tools' fixes

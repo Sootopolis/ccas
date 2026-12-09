@@ -1,6 +1,6 @@
 # Every JVM this project starts carries the same two flags
 
-**Status:** Accepted, 2026-09-07 (#231). Amended by #506 (`RecruitmentApp` no longer prompts).
+**Status:** Accepted, 2026-09-07 (#231). Amended by #506 (`RecruitmentApp` no longer prompts) and #586 (`findUnused`'s JVM shares the test JVM's home).
 
 ## Context
 
@@ -24,7 +24,7 @@ The gap was partly masked locally. Recent sbt launcher scripts add both flags th
 | --- | --- | --- |
 | Packaged launcher | `bashScriptExtraDefines` in `build.sbt` | yes — probes the runtime version |
 | Anything the `sbt` script starts | `.jvmopts` | no |
-| The test JVM, whatever started its parent | `Test / fork` + `Test / javaOptions` | no |
+| The JVMs the build forks: the tests', whatever started their parent, and `findUnused`'s ([0035](0035-members-without-a-production-caller.md)) | `JvmFlags.required` in `project/`, read by `Test / javaOptions` and `project/FindUnused.scala` | no |
 
 **The test JVM is forked** because it is the only way to reach path 3: `.bsp/sbt.json` is generated, so it is not a file to edit, and it reads neither `.jvmopts` nor the launcher's own workaround. `javaOptions` without `fork` is not an alternative: sbt drops it with `[warn] javaOptions will be ignored, fork is set to false`.
 

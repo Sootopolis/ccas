@@ -1,0 +1,90 @@
+# Public members with no caller in production code that `sbt lint`'s findUnused lets through (ADR 0035): the ones
+# already there when the check arrived (#586), awaiting triage (#601). Entries only leave. A member kept on purpose, such as
+# a test seam, is marked `@unused` at its definition with a `//` reason instead.
+ccas.analysis.apps.ClubSlugRenameResolver.fetchOrRecover(clubIdHint = ...)
+ccas.analysis.apps.UsernameRenameResolver.resolveCurrentUsername
+ccas.analysis.apps.history.HistoryUtils.RunStats(matchesAborted = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(matchesBoardsUpdated = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(matchesFailed = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(matchesProcessed = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(matchesUnidentified = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(playersDiscovered = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(playersFailed = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(playersKnown = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(refreshMatchUnchanged = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(seedClubMatchesUnchanged = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(seedPlayerMatchesUnchanged = ...)
+ccas.analysis.apps.history.HistoryUtils.RunStats(waveCount = ...)
+ccas.analysis.apps.membership.MembershipChange.StoredRoster(knownPlayersByUsername = ...)
+ccas.analysis.apps.membership.MembershipClassify.classifyApiMembers(trustUsernames = ...)
+ccas.analysis.tables.AppSetting.all
+ccas.analysis.tables.AppSetting.selectAll
+ccas.analysis.tables.AppSetting.set
+ccas.analysis.tables.ClubAdmin.insertBatch
+ccas.analysis.tables.ClubMatchBoard.insert
+ccas.analysis.tables.ClubMatchGame.deleteMatch
+ccas.analysis.tables.ClubMatchGame.selectMatch
+ccas.analysis.tables.ClubMatchRef.deleteId
+ccas.analysis.tables.ClubMatchRef.insert
+ccas.analysis.tables.ClubMember.insert
+ccas.analysis.tables.ClubMember.selectAll
+ccas.analysis.tables.ClubMember.update
+ccas.analysis.tables.HistoryPendingMatch.insert
+ccas.analysis.tables.HistoryPendingMatch.selectClub
+ccas.analysis.tables.Player.insert
+ccas.analysis.tables.Player.selectAll
+ccas.analysis.tables.PlayerMatchRef.deleteId
+ccas.analysis.tables.PlayerMatchRef.insert
+ccas.analysis.tables.PlayerMatchRef.insertBatch
+ccas.analysis.tables.PlayerName.selectPlayer
+ccas.analysis.tables.PlayerSnapshot.selectId
+ccas.analysis.tables.PlayerSnapshot.update
+ccas.analysis.tables.PlayerTournamentRef.insert
+ccas.analysis.tables.RecruitmentAlias.countDistinct
+ccas.analysis.tables.RecruitmentBlacklist.insert
+ccas.analysis.tables.RecruitmentBlacklist.selectByClub
+ccas.analysis.tables.RecruitmentCandidate.insert
+ccas.analysis.tables.RecruitmentCandidate.selectByRun
+ccas.api.club.ApiClubMatches.ApiClubMatch.name
+ccas.api.club.ApiClubMatches.ApiClubMatch.opponent
+ccas.api.club.ApiClubMatches.ApiClubMatch.timeClass
+ccas.api.club.ApiClubMatches.ApiClubMatchStarted.startTime
+ccas.api.clubmatch.ApiDailyMatch.@id
+ccas.api.clubmatch.ApiDailyMatch.url
+ccas.api.clubmatch.TeamMatchPlayerStarted.playedAsBlack
+ccas.api.clubmatch.TeamMatchPlayerStarted.playedAsWhite
+ccas.api.clubmatch.TeamMatchPlayerStarted.stats
+ccas.api.clubmatch.TeamMatchTeam.fairPlayRemovals
+ccas.api.clubmatch.TeamMatchTeam.name
+ccas.api.clubmatch.TeamMatchTeam.score
+ccas.api.clubmatch.TeamMatchTeam.url
+ccas.api.misc.subtypes.Subtypes$package.ClubAlias
+ccas.api.player.ApiPlayerArchive.getUrl
+ccas.api.player.ApiPlayerArchives.getUrl
+ccas.api.player.ApiPlayerClubs.ApiPlayerClub.clubApiUrl
+ccas.api.player.ApiPlayerGamesCurrent.ApiPlayerCurrentDailyGame.isWhite
+ccas.api.player.ApiPlayerGamesToMove.getUrl
+ccas.api.player.ApiPlayerStats.ApiPlayerGameTypeStats.best
+ccas.api.player.ApiPlayerStats.ApiPlayerGameTypeStats.last
+ccas.api.player.ApiPlayerStats.ApiPlayerGameTypeStats.record
+ccas.api.player.ApiPlayerStats.ApiPlayerGameTypeStats.tournament
+ccas.cli.CompletionSpec.allCommandWords
+ccas.cli.CompletionSpec.allFlags
+ccas.cli.config.CliConfig.empty
+ccas.server.jobs.FileSink.droppedLineCount
+ccas.utils.JobLogSink.write
+ccas.utils.ProgressDisplay.barCount
+ccas.utils.client.ApiFetchFailure.selectRecent
+ccas.utils.client.ApiResponseBody.deleteOrphans
+ccas.utils.client.ChessComClient.getAll
+ccas.utils.client.ClientStats.selectRecent
+ccas.utils.config.Settings.from
+ccas.utils.errors.BadRequestException.of
+ccas.utils.errors.ConflictException.of
+ccas.utils.errors.NotFoundException.of
+ccas.utils.opaque.BaseNumericCompanion.apply
+ccas.utils.opaque.StringCompanion.equalsIgnoreCase
+ccas.utils.opaque.StringCompanion.length
+ccas.utils.opaque.StringCompanion.toLowerCase
+ccas.utils.opaque.StringCompanion.toUpperCase
+ccas.utils.sql.PostgresClient.fromDataSource
