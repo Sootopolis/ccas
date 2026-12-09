@@ -5,7 +5,7 @@ import zio.{RIO, ZIO}
 import ccas.analysis.apps.{PlayerUpdater, UsernameRenameResolver}
 import ccas.analysis.tables.{ClubAdmin, PlayerName}
 import ccas.api.misc.subtypes.{ClubId, PlayerId, Username}
-import ccas.utils.client.{ChessComClient, NetworkUnavailableException, ReportedNotFound}
+import ccas.utils.client.{ChessComClient, ReportedNotFound}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
@@ -61,10 +61,8 @@ object ClubAdminResolver {
     */
   private def lookUpAdmin(client: ChessComClient, username: Username): RIO[PostgresClient, Lookup] =
     findAndReconcile(client, username).catchAll { error =>
-      NetworkUnavailableException.recoverUnless(error) {
-        ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username': ${error.safeMessage}")
-          .as(Lookup.Failed(username))
-      }
+      ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username': ${error.safeMessage}")
+        .as(Lookup.Failed(username))
     }
 
   private def findAndReconcile(client: ChessComClient, username: Username): RIO[PostgresClient, Lookup] =

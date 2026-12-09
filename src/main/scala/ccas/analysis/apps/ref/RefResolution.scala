@@ -2,7 +2,7 @@ package ccas.analysis.apps.ref
 
 import java.time.Instant
 
-import zio.{Promise, RIO, Task, ZIO}
+import zio.{RIO, Task, ZIO}
 import zio.http.URL
 
 import RefUtils.*
@@ -16,8 +16,8 @@ import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, TournamentSlug, Username}
 import ccas.api.player.{ApiPlayer, ApiPlayerMatches, ApiPlayerTournaments}
 import ccas.api.player.ApiPlayerMatches.ApiPlayerMatch
 import ccas.api.tournament.ApiTournamentRound
-import ccas.utils.ProgressDisplay
-import ccas.utils.client.{ChessComClient, FetchResult, NetworkUnavailableException, ReportedNotFound}
+import ccas.utils.{OncePerKey, ProgressDisplay}
+import ccas.utils.client.{ChessComClient, FetchResult, ReportedNotFound}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
@@ -86,10 +86,6 @@ private[ref] object RefResolution {
               } yield false
           }
         } yield result
-      case e: NetworkUnavailableException =>
-        // Systemic outage, the network's or Chess.com's (ADR 0032), not this player's fault. Abort the run
-        // instead of recording a bogus ApiError skip that would suppress the player for 3 days; the next run retries.
-        ZIO.fail(e)
       case error =>
         for {
           _ <- ZIO.logWarning(s"  ${player.username}: error — ${error.safeMessage}")
@@ -148,10 +144,7 @@ private[ref] object RefResolution {
           case true => ZIO.succeed(ResolveResult.NotFound)
           case false =>
             fetchMatch(ctx, parsed.matchId, parsed.isLive).foldZIO(
-              error =>
-                NetworkUnavailableException.recoverUnless(error)(
-                  ctx.recordFailedUrl(parsed.matchUrl, error).as(ResolveResult.NotFound)
-                ),
+              error => ctx.recordFailedUrl(parsed.matchUrl, error).as(ResolveResult.NotFound),
               result =>
                 onTeamMatchTeams(ctx, parsed.matchUrl, result, ResolveResult.NotFound) { teams =>
                   teams.findPlayerIsTeam1(player.username) match {
@@ -218,10 +211,7 @@ private[ref] object RefResolution {
       case true => ZIO.succeed(ResolveResult.NotFound)
       case false =>
         ctx.client.get[ApiTournamentRound](roundUrl).foldZIO(
-          error =>
-            NetworkUnavailableException.recoverUnless(error)(
-              ctx.recordFailedUrl(roundUrl, error).as(ResolveResult.NotFound)
-            ),
+          error => ctx.recordFailedUrl(roundUrl, error).as(ResolveResult.NotFound),
           round => {
             val playerIdx = round.players.indexWhere(rp => rp.username == player.username)
             if (playerIdx < 0) {
@@ -301,9 +291,6 @@ private[ref] object RefResolution {
               } yield false
           }
         } yield result
-      case e: NetworkUnavailableException =>
-        // Systemic outage — abort rather than record a bogus ApiError skip (symmetric to resolvePlayer).
-        ZIO.fail(e)
       case error =>
         for {
           _ <- ZIO.logWarning(s"  ${club.slug}: error — ${error.safeMessage}")
@@ -331,10 +318,7 @@ private[ref] object RefResolution {
       case true => ZIO.succeed(false)
       case false =>
         fetchMatch(ctx, parsed.matchId, parsed.isLive).foldZIO(
-          error =>
-            NetworkUnavailableException.recoverUnless(error)(
-              ctx.recordFailedUrl(parsed.matchUrl, error).as(false)
-            ),
+          error => ctx.recordFailedUrl(parsed.matchUrl, error).as(false),
           result =>
             onTeamMatchTeams(ctx, parsed.matchUrl, result, false) { teams =>
               teams.findClubIsTeam1(club.slug) match {
@@ -400,21 +384,10 @@ private[ref] object RefResolution {
     matchId: ClubMatchId,
     isLive: Boolean
   ): Task[Either[ReportedNotFound, TeamMatchTeams]] =
-    for {
-      promise <- Promise.make[Throwable, Either[ReportedNotFound, TeamMatchTeams]]
-      key = MatchKey(matchId, isLive)
-      action <- ctx.cache.modify { m =>
-        m.get(key) match {
-          case Some(existing) => (existing.await, m)
-          case None           => (fetchAndComplete(ctx.client, promise, matchId, isLive), m + (key -> promise))
-        }
-      }
-      result <- action
-    } yield result
+    OncePerKey(ctx.cache, MatchKey(matchId, isLive))(fetchOutcome(ctx.client, matchId, isLive))
 
-  private def fetchAndComplete(
+  private def fetchOutcome(
     client: ChessComClient,
-    promise: Promise[Throwable, Either[ReportedNotFound, TeamMatchTeams]],
     matchId: ClubMatchId,
     isLive: Boolean
   ): Task[Either[ReportedNotFound, TeamMatchTeams]] =
@@ -424,7 +397,7 @@ private[ref] object RefResolution {
         ifUnchanged = _.getValue.map(Right(_)),
         ifChanged = changed => ZIO.right(changed.value)
       )
-    }.tapBoth(promise.fail, promise.succeed)
+    }
 
   /** Branches on a match fetch's outcome: absence records the URL as failed (the same diagnostic `tryOneMatch`/
     * `tryOneClubMatch` always recorded, now reached via the value channel instead of a caught exception) and
@@ -460,9 +433,7 @@ private[ref] object RefResolution {
   )(onVerified: => RIO[PostgresClient, ResolveResult]): RIO[ProgressDisplay & PostgresClient, ResolveResult] =
     verifyPlayerId(ctx.client, player.username, player.playerId).foldZIO(
       error =>
-        NetworkUnavailableException.recoverUnless(error)(
-          ZIO.logWarning(s"  ${player.username}: verification error — ${error.safeMessage}").as(ResolveResult.NotFound)
-        ),
+        ZIO.logWarning(s"  ${player.username}: verification error — ${error.safeMessage}").as(ResolveResult.NotFound),
       success = {
         case Left(actualId) =>
           for {
@@ -522,7 +493,7 @@ private[ref] object RefResolution {
             case _                      => false
           }
       }
-    } yield resolved).catchAll(NetworkUnavailableException.recoverUnless(_)(ZIO.succeed(false)))
+    } yield resolved).orElseSucceed(false)
 
   // --- Upgrade: tournament ref → smaller tournament ref ---
 
@@ -540,7 +511,7 @@ private[ref] object RefResolution {
       result <-
         if (eligible.isEmpty) ZIO.succeed(false)
         else tryBetterTournaments(ctx, trp, eligible.toList)
-    } yield result).catchAll(NetworkUnavailableException.recoverUnless(_)(ZIO.succeed(false)))
+    } yield result).orElseSucceed(false)
 
   private def tryBetterTournaments(
     ctx: RefContext,
@@ -567,7 +538,7 @@ private[ref] object RefResolution {
         case true => ZIO.none
         case false =>
           ctx.client.get[ApiTournamentRound](roundUrl).foldZIO(
-            error => NetworkUnavailableException.recoverUnless(error)(ctx.recordFailedUrl(roundUrl, error).as(None)),
+            error => ctx.recordFailedUrl(roundUrl, error).as(None),
             round => {
               val playerIdx = round.players.indexWhere(rp => rp.username == trp.username)
               ZIO.when(playerIdx >= 0) {

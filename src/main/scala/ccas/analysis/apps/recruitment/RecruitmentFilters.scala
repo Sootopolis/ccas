@@ -8,7 +8,6 @@ import RecruitmentPersistence.*
 import ccas.analysis.tables.RecruitmentCriteria
 import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.misc.subtypes.Username
-import ccas.utils.client.NetworkUnavailableException
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
@@ -35,14 +34,10 @@ private[recruitment] object RecruitmentFilters {
         written                           <- persistCandidateResults(runId, now, finalCandidate, rejectionOption)
         _                                 <- writePlayerMatchRef(env.run.client, finalCandidate).ignore
       } yield found(rejectionOption, finalCandidate, written)).catchAll { error =>
-        // A systemic outage hits every in-flight candidate; re-raise so the run aborts rather than persisting an
-        // `Error` row for each (which would suppress them as evaluated). Genuine per-candidate errors still record.
-        NetworkUnavailableException.recoverUnless(error) {
-          for {
-            latestCtx <- ctxRef.get
-            _         <- persistCandidateError(runId, now, latestCtx, error.safeMessage)
-          } yield None
-        }
+        for {
+          latestCtx <- ctxRef.get
+          _         <- persistCandidateError(runId, now, latestCtx, error.safeMessage)
+        } yield None
       }
     } yield result
   }

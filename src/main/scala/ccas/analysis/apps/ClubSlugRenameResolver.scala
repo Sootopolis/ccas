@@ -9,13 +9,7 @@ import ccas.api.clubmatch.TeamMatchTeams
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
 import ccas.api.player.ApiPlayerClubs
-import ccas.utils.client.{
-  onNotFound,
-  swallowRecoveryErrors,
-  ChessComClient,
-  NetworkUnavailableException,
-  ReportedNotFound
-}
+import ccas.utils.client.{onNotFound, swallowRecoveryErrors, ChessComClient, ReportedNotFound}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
@@ -260,8 +254,8 @@ object ClubSlugRenameResolver {
   /** Resolves a club slug to its ID: `Some(clubId)` if known locally, else fetch from Chess.com and persist.
     *
     * Expected errors (404, decode, SQL) swallow to `None`, matching the `Club.resolveOrFetch` semantics this
-    * supersedes; a systemic [[NetworkUnavailableException]] re-raises so a caller's retry loop aborts cleanly rather
-    * than recording a bogus skip (#119). Lives in apps/ rather than tables/ to avoid a cycle with `tables.Club`.
+    * supersedes; an outage stops the run, as everywhere (ADR 0034). Lives in apps/ rather than tables/ to avoid a cycle
+    * with `tables.Club`.
     *
     * Slug-rename recovery is deliberately not wired here — a separate decision since #254 made it reachable. See
     * `docs/adr/0010-rename-recovery-for-usernames-and-club-slugs.md` (tombstones superseded).
@@ -277,8 +271,9 @@ object ClubSlugRenameResolver {
           apiClub <- ApiClub.get(client, slug)
           _       <- Club.upsert(Club.fromApi(apiClub))
         } yield Option(apiClub.clubId))
-          .tapError(e => ZIO.logDebug(s"  ClubSlugRenameResolver.resolveOrFetch $slug failed: ${e.safeMessage}"))
-          .catchAll(e => NetworkUnavailableException.recoverUnless(e)(ZIO.none))
+          .catchAll { e =>
+            ZIO.logDebug(s"  ClubSlugRenameResolver.resolveOrFetch $slug failed: ${e.safeMessage}").as(None)
+          }
     }
 }
 

@@ -10,7 +10,7 @@ import zio.json.{jsonField, DeriveJsonCodec, JsonCodec}
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.tables.ManagedClub
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
-import ccas.utils.client.ChessComClient
+import ccas.utils.client.{ChessComClient, ChessComUnavailableException}
 import ccas.utils.errors.{BadRequestException, ConflictException}
 import ccas.utils.sql.PostgresClient
 
@@ -77,8 +77,20 @@ object ClubRequest {
       .fromEither(fromParams(req.queryParams(ClubIdParam), req.queryParams(SlugParam)))
       .mapError(BadRequestException(_))
 
+  /** [[ClubResolution.resolveAndAdjudicate]], keeping the local answer through an outage too: adjudication only refines
+    * a usable answer, so an unreachable Chess.com must not fail a submit (ADR 0034).
+    */
   def resolve(query: ClubQuery): RIO[ChessComClient & PostgresClient, ClubResolution] =
-    ZIO.serviceWithZIO[ChessComClient](ClubResolution.resolveAndAdjudicate(_, query))
+    ZIO.serviceWithZIO[ChessComClient] { client =>
+      ClubResolution.resolve(query).flatMap { local =>
+        ClubResolution.adjudicate(client, local).catchSomeDefect { case outage: ChessComUnavailableException =>
+          ZIO.logWarning(
+            s"  Upstream check for ${query.describe} failed, keeping the local answer: ${outage.getMessage}"
+          )
+            .as(local)
+        }
+      }
+    }
 
   /** The club's name once resolution found one, else the query as it arrived. */
   def label(query: ClubQuery, resolution: ClubResolution): String =

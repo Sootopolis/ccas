@@ -1,10 +1,9 @@
 package ccas.analysis.apps.ref
 
-import java.net.UnknownHostException
 import java.time.{Instant, LocalDateTime, ZoneOffset}
 
 import com.augustnagro.magnum.sql
-import zio.{durationInt, RIO, Scope, ZIO, ZLayer}
+import zio.{RIO, Scope, ZIO, ZLayer}
 import zio.http.*
 
 import ccas.analysis.tables.*
@@ -108,26 +107,6 @@ object TestRefAppSupport {
   ): RIO[PostgresClient & BodyStore, ChessComClient] =
     TestChessComClientSupport.fakeClient(routes = refRoutes(responses, failures, notFound), permits = 5)
 
-  /** DNS/network failure as it surfaces from the JVM resolver (`UnknownHostException`, the exact prod message). The
-    * real `ChessComClient` wraps this into `NetworkUnavailableException` after its retry schedule exhausts.
-    */
-  private def networkDownCause: Throwable =
-    new UnknownHostException("api.chess.com: Temporary failure in name resolution")
-
-  /** A client whose every request fails with a DNS error — simulates a machine-wide network outage. Built on
-    * `makeClient` (not the routes-based `fakeClient`) because only a failing `handler` can produce a transport-level
-    * connection error; small retry knobs keep the exhaustion fast under live-clock tests.
-    */
-  def networkDownChessComClient: RIO[Scope & PostgresClient & BodyStore, ChessComClient] =
-    TestChessComClientSupport
-      .makeClient(
-        handler = _ => ZIO.fail(networkDownCause),
-        retryBase = 10.millis,
-        maxConnectionRetries = 2,
-        permits = 5
-      )
-      .map(_._1)
-
   /** A client that serves `responses` normally but fails the requests matching `isDown` with a DNS error. Lets a test
     * exercise the outage reaching a deeper fetch (e.g. a served match-listing whose per-match fetch is down).
     */
@@ -136,17 +115,8 @@ object TestRefAppSupport {
     isDown: Request => Boolean,
     failures: Set[String] = Set.empty,
     notFound: Map[String, String] = Map.empty
-  ): RIO[Scope & PostgresClient & BodyStore, ChessComClient] = {
-    val routes = refRoutes(responses, failures, notFound)
-    TestChessComClientSupport
-      .makeClient(
-        handler = req => if (isDown(req)) ZIO.fail(networkDownCause) else ZIO.scoped(routes.runZIO(req)),
-        retryBase = 10.millis,
-        maxConnectionRetries = 2,
-        permits = 5
-      )
-      .map(_._1)
-  }
+  ): RIO[Scope & PostgresClient & BodyStore, ChessComClient] =
+    TestChessComClientSupport.clientWithOutage(refRoutes(responses, failures, notFound), isDown)
 
   private def refRoutes(
     responses: Map[String, String],

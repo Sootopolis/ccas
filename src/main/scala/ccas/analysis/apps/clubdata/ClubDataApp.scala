@@ -11,7 +11,7 @@ import ccas.analysis.tables.{Club, ClubAdmin, ClubMatch, ClubMatchRef, ClubName,
 import ccas.api.club.{ApiClub, ApiClubMatches}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
 import ccas.utils.{ApiConcurrency, ProgressDisplay}
-import ccas.utils.client.{ChessComClient, NetworkUnavailableException, ReportedNotFound}
+import ccas.utils.client.{ChessComClient, ReportedNotFound}
 import ccas.utils.errors.{safeMessage, NotFoundException}
 import ccas.utils.sql.PostgresClient
 
@@ -100,9 +100,7 @@ object ClubDataApp {
         _ <- ZIO.foreachPar(clubs) { club =>
           for {
             r <- refreshClub(client, club).catchAll { error =>
-              NetworkUnavailableException.recoverUnless(error) {
-                ZIO.logInfo(s"[ClubData] Failed to refresh ${club.slug}: ${error.safeMessage}").as(ClubFailed)
-              }
+              ZIO.logInfo(s"[ClubData] Failed to refresh ${club.slug}: ${error.safeMessage}").as(ClubFailed)
             }
             updated <- resultRef.updateAndGet { acc =>
               acc.copy(
@@ -217,10 +215,13 @@ object ClubDataApp {
     val added   = allAdminIds -- existingAdminIds
     val removed = existingAdminIds -- allAdminIds
     ZIO.whenDiscard(existingAdminIds.nonEmpty && (added.nonEmpty || removed.nonEmpty)) {
+      // No fetch here, so no outage to let through; a defect is still only a log line lost.
       (for {
         displayNames <- Player.selectDisplayNames(added | removed)
         _            <- ZIO.logInfo(formatAdminDiff(club, added, removed, displayNames))
-      } yield ()).catchAllCause(ZIO.logWarningCause(s"[ClubData] Admin diff log failed for ${club.slug}", _))
+      } yield ()).catchAllCause( // scalafix:ok OutagePassesThrough
+        ZIO.logWarningCause(s"[ClubData] Admin diff log failed for ${club.slug}", _)
+      )
     }
   }
 
@@ -289,8 +290,7 @@ object ClubDataApp {
     fetchClubMatches(client, slug)
       .withClubSlugRenameRecovery(client, slug, Some(clubId))(fresh => fetchClubMatches(client, fresh))
       .catchAll {
-        case e: NetworkUnavailableException => ZIO.fail(e)
-        case _: ReportedNotFound            => ZIO.none // the profile step that follows reports a club that has gone
+        case _: ReportedNotFound => ZIO.none // the profile step that follows reports a club that has gone
         case error => ZIO.logInfo(s"[ClubData] Match fetch failed for $slug: ${error.safeMessage}").as(None)
       }
 
@@ -342,9 +342,7 @@ object ClubDataApp {
           }
       }
     }.catchAll { error =>
-      NetworkUnavailableException.recoverUnless(error) {
-        ZIO.logDebug(s"[ClubData] Opportunistic ref failed for $slug: ${error.safeMessage}")
-      }
+      ZIO.logDebug(s"[ClubData] Opportunistic ref failed for $slug: ${error.safeMessage}")
     }
 
 }

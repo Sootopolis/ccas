@@ -1172,7 +1172,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         )
       }
     },
-    test("connection error surviving the retry schedule surfaces as NetworkUnavailableException") {
+    test("a connection error surviving the retry schedule dies with ChessComUnavailableException") {
       ZIO.scoped {
         val cause = new UnknownHostException("api.chess.com: Temporary failure in name resolution")
         for {
@@ -1180,28 +1180,52 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
           fiber          <- client.get[Payload](testUrl).exit.fork
           _              <- TestClock.adjust(advanceWindow)
           exit           <- fiber.join
-        } yield assertTrue(
-          exit.causeOption.flatMap(_.failureOption).exists {
-            case e: NetworkUnavailableException => e.getCause eq cause
-            case _                              => false
-          }
-        )
+        } yield assertTrue(exit.causeOption.flatMap(ChessComUnavailableException.in).exists(_.getCause eq cause))
       }
     },
-    test("HTTP 500 is not wrapped as NetworkUnavailableException") {
+    test("an outage still counts as a failure in the client's stats") {
+      ZIO.scoped {
+        for {
+          (client, _, statsRef) <- makeClient(handler = _ => ZIO.fail(new UnknownHostException("down")))
+          fiber                 <- client.get[Payload](testUrl).exit.fork
+          _                     <- TestClock.adjust(advanceWindow)
+          exit                  <- fiber.join
+          s                     <- statsRef.get
+        } yield assertTrue(isOutage(exit), s.failures == 1L, s.successes == 0L)
+      }
+    },
+    test("no typed error handler can swallow an outage") {
+      ZIO.scoped {
+        for {
+          (client, _, _) <- makeClient(handler = _ => ZIO.fail(new UnknownHostException("down")))
+          fetch = client.get[Payload](testUrl).unit
+          handled = List(
+            "catchAll" -> fetch.catchAll(_ => ZIO.unit),
+            "ignore"   -> fetch.ignore,
+            "either"   -> fetch.either.unit,
+            "orElse"   -> fetch.orElse(ZIO.unit),
+            "retry"    -> fetch.retry(Schedule.recurs(1)),
+            "foldZIO"  -> fetch.foldZIO(_ => ZIO.unit, ZIO.succeed(_)),
+            "mapError" -> fetch.mapError(RuntimeException(_))
+          )
+          results <- ZIO.foreach(handled) { case (name, effect) =>
+            for {
+              fiber <- effect.exit.fork
+              _     <- TestClock.adjust(advanceWindow)
+              exit  <- fiber.join
+            } yield assertTrue(isOutage(exit)).label(name)
+          }
+        } yield results.reduce(_ && _)
+      }
+    },
+    test("HTTP 500 is not wrapped as ChessComUnavailableException") {
       ZIO.scoped {
         for {
           (client, _, _) <- makeClient(handler = _ => ZIO.succeed(Response(status = Status.InternalServerError)))
           fiber          <- client.get[Payload](testUrl).exit.fork
           _              <- TestClock.adjust(advanceWindow)
           exit           <- fiber.join
-        } yield assertTrue(
-          exit.causeOption.flatMap(_.failureOption).exists {
-            case _: NetworkUnavailableException => false
-            case e: HttpStatusException         => e.statusCode == 500
-            case _                              => false
-          }
-        )
+        } yield assertTrue(isStatus(exit, 500))
       }
     },
     test("network-down request logs the raw UnknownHostException in api_fetch_failure, not the wrapper") {
@@ -1218,7 +1242,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
           )
         } yield assertTrue(
           errorTypes.nonEmpty,                           // every attempt recorded a row
-          errorTypes.forall(_ == "UnknownHostException") // root cause, never the NetworkUnavailableException wrapper
+          errorTypes.forall(_ == "UnknownHostException") // root cause, never the ChessComUnavailableException wrapper
         )
       }
     },
@@ -1475,17 +1499,15 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         } yield assertTrue(results.size == 12, s.throttleDowns == 0L, state.currentMax == 5L)
       }
     },
-    test("5xx from five different URLs in a row surface as NetworkUnavailableException") {
+    test("5xx from five different URLs in a row die with ChessComUnavailableException") {
       ZIO.scoped {
         for {
           client <- serverErrorClient
           exits  <- ZIO.foreach((1 to 5).toList)(i => client.get[Payload](missUrl(s"outage-$i")).exit)
         } yield assertTrue(
           exits.take(4).forall(isStatus(_, 500)),
-          failureOf(exits.last).exists {
-            case e: NetworkUnavailableException =>
-              e.getMessage.contains("5 different URLs") && e.getCause.isInstanceOf[HttpStatusException]
-            case _ => false
+          exits.last.causeOption.flatMap(ChessComUnavailableException.in).exists { e =>
+            e.getMessage.contains("5 different URLs") && e.getCause.isInstanceOf[HttpStatusException]
           }
         )
       }
@@ -1506,7 +1528,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             if (path.endsWith("answers")) Status.Ok else Status.InternalServerError
           }
           exits <- ZIO.foreach(paths.toList)(p => client.get[Payload](missUrl(p)).exit)
-        } yield assertTrue(!exits.exists(isNetworkUnavailable))
+        } yield assertTrue(!exits.exists(isOutage))
       }
     },
     test("a 429 or a Cloudflare challenge does not end the streak") {
@@ -1528,7 +1550,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
           fiber <- ZIO.foreach(paths.toList)(p => client.get[Payload](missUrl(p)).exit).fork
           _     <- TestClock.adjust(advanceWindow)
           exits <- fiber.join
-        } yield assertTrue(isNetworkUnavailable(exits.last), !exits.init.exists(isNetworkUnavailable))
+        } yield assertTrue(isOutage(exits.last), !exits.init.exists(isOutage))
       }
     }
   )

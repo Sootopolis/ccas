@@ -14,7 +14,7 @@ import ccas.analysis.tables.{AppSetting, Club, RunTrigger}
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.utils.{AppDir, BarSnapshot, JobLogSink, ProgressDisplay, ProgressSnapshot}
-import ccas.utils.client.ChessComClient
+import ccas.utils.client.{ChessComClient, ChessComUnavailableException}
 import ccas.utils.config.Settings
 import ccas.utils.errors.{safeMessage, ConflictException}
 import ccas.utils.sql.PostgresClient
@@ -329,13 +329,23 @@ object JobRunner {
       cancelSignal: Promise[Nothing, Unit]
     ): UIO[Exit[Throwable, Any]] =
       for {
-        worker <- restore(work.tapDefect(ZIO.logErrorCause("Job died", _))).fork
+        worker <- restore(work.tapDefect(logDefect)).fork
         _      <- restore(worker.await.unit.raceFirst(cancelSignal.await)).onInterrupt(worker.interrupt)
         exit   <- worker.interrupt
       } yield exit
 
+    /** An outage is Chess.com's, not a bug in the job, so it gets one line rather than a trace (ADR 0034). */
+    private def logDefect(cause: Cause[Nothing]): UIO[Unit] =
+      ChessComUnavailableException.in(cause) match {
+        // Fibers in flight when the outage struck can each die of it.
+        case Some(outage) if cause.defects.forall(_.isInstanceOf[ChessComUnavailableException]) =>
+          ZIO.logWarning(s"Job stopped: ${outage.getMessage}")
+        case _ => ZIO.logErrorCause("Job died", cause)
+      }
+
     // Work that stopped on nothing but an interruption, with no cancel asked for, interrupted itself: recorded as a
-    // failure, since leaving the row `Running` would hold its kind and club until the next boot.
+    // failure, since leaving the row `Running` would hold its kind and club until the next boot. Not `squash`, which
+    // names the siblings a dying fiber interrupted before the defect that stopped them.
     private def outcomeOf(exit: Exit[Throwable, Any], cancelled: Boolean, completedAt: Instant): JobOutcome =
       exit match {
         case Exit.Success(_) => JobOutcome(JobRunStatus.Completed, completedAt, None)
@@ -343,8 +353,11 @@ object JobRunner {
           if (cancelled && cause.isInterrupted) {
             JobOutcome(JobRunStatus.Cancelled, completedAt, Some("Cancelled by operator"))
           } else {
-            val message = if (cause.isInterruptedOnly) { "Interrupted from within the job" }
-            else { cause.squash.safeMessage }
+            val message = ChessComUnavailableException
+              .in(cause)
+              .orElse(cause.failureOption)
+              .orElse(cause.defects.headOption)
+              .fold("Interrupted from within the job")(_.safeMessage)
             // Postgres refuses U+0000 in text on every attempt, so a message holding one would never land.
             JobOutcome(JobRunStatus.Failed, completedAt, Some(message.replace("\u0000", "")))
           }

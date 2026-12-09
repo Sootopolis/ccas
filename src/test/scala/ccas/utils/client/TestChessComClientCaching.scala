@@ -175,7 +175,7 @@ object TestChessComClientCaching extends ZIOSpecDefault {
           after   <- ZIO.foreach((5 to 8).toList)(i => client.getResult[Payload](down(i)).exit)
         } yield assertTrue(
           revalid.isInstanceOf[FetchResult.Revalidated[?]],
-          !(before ++ after).exists(isNetworkUnavailable)
+          !(before ++ after).exists(isOutage)
         )
       }
     },
@@ -815,9 +815,9 @@ object TestChessComClientCaching extends ZIOSpecDefault {
       ZIO.scoped {
         for {
           (client, _, _) <- makeClient(_ => ZIO.fail(new UnknownHostException("test.example.com")))
-          result         <- client.get[Payload](url).either
+          exit           <- client.get[Payload](url).exit
           errors         <- loggedErrors
-        } yield assertTrue(result.isLeft, errors.isEmpty)
+        } yield assertTrue(isOutage(exit), errors.isEmpty)
       }
     }
   ).provideSomeLayer[PostgresClient & BodyStore](ZTestLogger.default)

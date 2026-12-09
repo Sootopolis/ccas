@@ -1,6 +1,6 @@
 # A streak of server errors across URLs is an outage; one failing URL is not
 
-**Status:** Accepted, 2026-12-07 (#579).
+**Status:** Accepted, 2026-12-07 (#579). Amended by #584: the outage's type is renamed, and it reaches the apps as a defect ([0034](0034-an-outage-stops-a-run-outside-the-error-channel.md)).
 
 ## Context
 
@@ -17,9 +17,9 @@ Both samples come from the endpoints our jobs fetch, on one shared server client
 
 **Retry a gateway's 5xx, not 500.** A fourth schedule beside the other three, jittered exponential, set by `server-error-retry-base-seconds` and `max-server-error-retries` (about 30 s with the defaults, against a blip of at least 8 s), retries 502, 503 and 504, and Cloudflare's 520 to 524, which say the same of the gateway in front of Chess.com and have not been seen. A 500 is not retried, because every 500 on record came from a stuck URL, nor is any other 5xx. A 5xx still counts as a success for the throttle ([0012](0012-gate-based-adaptive-throttle.md)): slowing down does not fix a server error.
 
-**Five different URLs ending in a 5xx, with no answer from Chess.com between them, are an outage.** `ServerErrorStreak` holds the URLs whose requests ended in a 5xx after any retries. A response below 500 empties it, except a 429 or a Cloudflare challenge, which can come from in front of Chess.com and so say nothing of its servers; like a connection error, they leave it as it is. A streak whose last failure is more than 5 minutes old starts again, since an outage fails a request at least once per retry budget: without that, an outage's URLs would wait in the shared streak until the next job, whose first stuck 500 would stop it. The request that brings it to five fails with `NetworkUnavailableException` instead of its `HttpStatusException`, which the apps' guards already re-raise to stop the run. One URL failing again and again stays a streak of one, an ordinary per-item failure. The threshold is a constant, not a setting: it classifies, like `HttpStatusException.classify`, rather than tuning the throttle.
+**Five different URLs ending in a 5xx, with no answer from Chess.com between them, are an outage.** `ServerErrorStreak` holds the URLs whose requests ended in a 5xx after any retries. A response below 500 empties it, except a 429 or a Cloudflare challenge, which can come from in front of Chess.com and so say nothing of its servers; like a connection error, they leave it as it is. A streak whose last failure is more than 5 minutes old starts again, since an outage fails a request at least once per retry budget: without that, an outage's URLs would wait in the shared streak until the next job, whose first stuck 500 would stop it. The request that brings it to five ends with `ChessComUnavailableException` instead of its `HttpStatusException`, which stops the run. One URL failing again and again stays a streak of one, an ordinary per-item failure. The threshold is a constant, not a setting: it classifies, like `HttpStatusException.classify`, rather than tuning the throttle.
 
-**The outage reuses `NetworkUnavailableException`**, with a message of its own ("Chess.com is failing: …"). The apps stop on it at 37 hand-placed guards, which #584 means to check mechanically, so a new type would mean revisiting each of them. The name now says less than the type covers, and a rename belongs with #584's work on those sites.
+**The outage reuses the network outage's type**, now `ChessComUnavailableException`, with a message of its own ("Chess.com is failing: …"). The apps stop on it as they do on the network's, which [0034](0034-an-outage-stops-a-run-outside-the-error-channel.md) makes structural rather than a guard at each site.
 
 ## Alternatives rejected
 
