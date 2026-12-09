@@ -94,7 +94,7 @@ Test / parallelExecution := false
 // The test JVM is the one `.jvmopts` cannot reach, and `run` is deliberately not forked. See
 // docs/adr/0018-every-jvm-carries-the-same-two-flags.md (#231).
 Test / fork := true
-Test / javaOptions ++= Seq("--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED")
+Test / javaOptions ++= JvmFlags.required
 
 // A failed snapshot leaves its output in `snapshot4sDirectory`, a passing one doesn't clear it, and
 // `snapshot4sPromote` applies whatever is there; so without this, a promote can restore a failure fixed since (#455).
@@ -105,11 +105,13 @@ Test / testOptions += {
 
 // scalafmt runs before scalafix: a wrap can leave a multi-line lambda in parens, which `MultilineBlockBraces` flags,
 // and scalafix's output is already formatted (#214).
-addCommandAlias("lint", "scalafmtCheckAll; scalafmtSbtCheck; scalafixAll --check")
+// `findUnused` has nothing to rewrite, so `lintFix` leaves it out (ADR 0035).
+addCommandAlias("lint", "scalafmtCheckAll; scalafmtSbtCheck; scalafixAll --check; findUnused")
 addCommandAlias("lintFix", "scalafmtAll; scalafmtSbt; scalafixAll")
 
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin, JavaAppPackaging, Snapshot4sPlugin)
+  .settings(FindUnused.settings)
   .settings(
     name := "ccas",
     // `sbt stage` emits two launchers: `bin/ccas` (primary, the CLI) and a forwarder

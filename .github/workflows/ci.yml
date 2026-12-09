@@ -95,5 +95,5 @@ jobs:
 
       - uses: sbt/setup-sbt@v1
 
-      - name: Check formatting and the coding conventions
+      - name: Check formatting, the coding conventions and unused members
         run: sbt lint
