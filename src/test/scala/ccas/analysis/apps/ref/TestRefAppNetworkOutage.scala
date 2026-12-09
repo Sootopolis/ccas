@@ -1,7 +1,7 @@
 package ccas.analysis.apps.ref
 
 import com.augustnagro.magnum.sql
-import zio.{Exit, Scope, ZIO}
+import zio.{Scope, ZIO}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import TestRefAppSupport.*
@@ -9,14 +9,13 @@ import TestRefAppSupport.*
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
 import ccas.analysis.tables.{ClubRefSkip, PlayerMatchRef, PlayerRefSkip, PlayerTournamentRef, Tables}
 import ccas.api.misc.subtypes.TournamentSlug
-import ccas.utils.client.NetworkUnavailableException
-import ccas.utils.client.TestChessComClientSupport.serverErrorClient
+import ccas.utils.client.TestChessComClientSupport.{isOutage, networkDownClient, serverErrorClient}
 import ccas.utils.sql.FreshSchemaLayer
 import ccas.utils.sql.PostgresClient.connectZIO
 
 /** A systemic network/DNS outage must abort the run and record NO skip rows — a local blip should not poison
-  * resources for the 3-day `ApiError` retry window. The client surfaces the outage as `NetworkUnavailableException`
-  * once its retry schedule exhausts; RefApp re-raises it instead of recording a per-resource skip.
+  * resources for the 3-day `ApiError` retry window. The client surfaces the outage as `ChessComUnavailableException`
+  * once its retry schedule exhausts, a defect no per-resource handler catches (ADR 0034).
   */
 object TestRefAppNetworkOutage extends ZIOSpecDefault {
 
@@ -31,17 +30,11 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
     Scope.default
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
 
-  private def isNetworkUnavailable(exit: Exit[Throwable, Any]): Boolean =
-    exit match {
-      case Exit.Failure(cause) => cause.failures.exists(_.isInstanceOf[NetworkUnavailableException])
-      case _                   => false
-    }
-
   private def testOutageAbortsAndRecordsNoSkips =
     test("systemic outage aborts the run and records no player/club skips") {
       for {
         _      <- seedDb
-        client <- networkDownChessComClient
+        client <- networkDownClient
         exit   <- runPopulate(client, forceSkipped = false, upgradeRefs = false).exit
         p0     <- PlayerRefSkip.selectId(pid0)
         p1     <- PlayerRefSkip.selectId(pid1)
@@ -49,7 +42,7 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
         c0     <- ClubRefSkip.selectId(clubId0)
         c1     <- ClubRefSkip.selectId(clubId1)
       } yield assertTrue(
-        isNetworkUnavailable(exit),
+        isOutage(exit),
         p0.isEmpty,
         p1.isEmpty,
         p2.isEmpty,
@@ -59,8 +52,8 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
     }
 
   // The outage reaches a deeper fetch: alice's match listing is served, but the per-match fetch is down. The
-  // `fetchMatch` foldZIO arm must let the typed error propagate (abort) rather than swallow it into a NotFound that
-  // would eventually skip alice. Clubs are removed so resolution starts with players and the abort is clearly the
+  // outage must stop the run rather than end in the `fetchMatch` foldZIO's NotFound arm, which would eventually skip
+  // alice. Clubs are removed so resolution starts with players and the abort is clearly the
   // player path.
   private def testOutageInDeeperFetchAbortsWithoutSkip =
     test("outage in a deeper per-match fetch aborts without skipping the player") {
@@ -87,7 +80,7 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
         ref   <- PlayerMatchRef.selectId(pid0)
         skip0 <- PlayerRefSkip.selectId(pid0)
       } yield assertTrue(
-        isNetworkUnavailable(exit),
+        isOutage(exit),
         ref.isEmpty,  // never resolved (aborted)
         skip0.isEmpty // and crucially never skipped
       )
@@ -109,7 +102,7 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
           exit   <- runPopulate(client, forceSkipped = false, upgradeRefs = true).exit
           ref    <- PlayerTournamentRef.selectId(pid0)
         } yield assertTrue(
-          isNetworkUnavailable(exit),
+          isOutage(exit),
           ref.map(_.tournamentSlug).contains(TournamentSlug("tourney-big"))
         ).label(path)
       }.map(_.reduce(_ && _))
@@ -126,7 +119,7 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
       )
       for {
         _          <- seedDb
-        downClient <- networkDownChessComClient
+        downClient <- networkDownClient
         exit1      <- runPopulate(downClient, forceSkipped = false, upgradeRefs = false).exit
         skip0After <- PlayerRefSkip.selectId(pid0)
         okClient <- fakeChessComClient(
@@ -140,7 +133,7 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
         _   <- runPopulate(okClient, forceSkipped = false, upgradeRefs = false)
         ref <- PlayerMatchRef.selectId(pid0)
       } yield assertTrue(
-        isNetworkUnavailable(exit1),
+        isOutage(exit1),
         skip0After.isEmpty, // run 1 left no suppression
         ref.isDefined       // so run 2 resolves immediately
       )
@@ -156,6 +149,6 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
         exit   <- runPopulate(client, forceSkipped = false, upgradeRefs = false).exit
         skips  <- connectZIO(sql"SELECT count(*) FROM player_ref_skip".query[Long].run().head)
         clubs  <- connectZIO(sql"SELECT count(*) FROM club_ref_skip".query[Long].run().head)
-      } yield assertTrue(isNetworkUnavailable(exit), skips + clubs < 5L)
+      } yield assertTrue(isOutage(exit), skips + clubs < 5L)
     }
 }

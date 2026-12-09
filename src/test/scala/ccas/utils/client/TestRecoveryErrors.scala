@@ -2,26 +2,23 @@ package ccas.utils.client
 
 import java.net.UnknownHostException
 
-import zio.{Exit, RIO, ZIO}
+import zio.{RIO, ZIO}
 import zio.http.URL
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
-/** Unit contract for the `swallowRecoveryErrors` extension (issue #119): a systemic outage re-raises so the run
-  * aborts; expected HTTP errors and any other unexpected error resolve to `None`; success passes through unchanged.
+/** Unit contract for the `swallowRecoveryErrors` extension (issue #119): an outage, a defect, passes through and stops
+  * the run; expected HTTP errors and any other unexpected error resolve to `None`; success passes through unchanged.
   */
 object TestRecoveryErrors extends ZIOSpecDefault {
 
   private val url: URL = URL.decode("http://test.example.com/x").toOption.get
 
   override def spec: Spec[Any, Throwable] = suite("TestRecoveryErrors")(
-    test("NetworkUnavailableException re-raises (aborts)") {
-      val eff: RIO[Any, Option[Int]] =
-        ZIO.fail(new NetworkUnavailableException(new UnknownHostException("down")))
+    test("an outage passes through swallowRecoveryErrors") {
+      val outage                     = new ChessComUnavailableException(new UnknownHostException("down"))
+      val eff: RIO[Any, Option[Int]] = ZIO.die(outage)
       eff.swallowRecoveryErrors("ctx").exit.map { exit =>
-        assertTrue(exit match {
-          case Exit.Failure(cause) => cause.failures.exists(_.isInstanceOf[NetworkUnavailableException])
-          case _                   => false
-        })
+        assertTrue(exit.causeOption.flatMap(ChessComUnavailableException.in).contains(outage))
       }
     },
     test("HttpStatusException → None (expected, silent)") {

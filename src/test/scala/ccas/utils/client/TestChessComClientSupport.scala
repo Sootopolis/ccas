@@ -134,7 +134,7 @@ object TestChessComClientSupport {
     }
 
   /** A client whose every request fails with a DNS error — simulates a machine-wide network outage. The real
-    * `ChessComClient` wraps the surviving `UnknownHostException` into a `NetworkUnavailableException` once its
+    * `ChessComClient` wraps the surviving `UnknownHostException` into a `ChessComUnavailableException` once its
     * connection-retry schedule exhausts. Small retry knobs keep that exhaustion fast under `withLiveClock` tests.
     * Built on `makeClient` (not `fakeClient`) because only a failing `handler` produces a transport-level error.
     */
@@ -163,9 +163,9 @@ object TestChessComClientSupport {
   def serverErrorClient: ZIO[Scope & PostgresClient & BodyStore, Nothing, ChessComClient] =
     makeClient(handler = _ => ZIO.succeed(Response(status = Status.InternalServerError)), permits = 5).map(_._1)
 
-  /** Whether a run ended on the outage the client raises once its connection retries run out. */
-  def isNetworkUnavailable(exit: Exit[Throwable, Any]): Boolean =
-    exit.causeOption.exists(_.failures.exists(_.isInstanceOf[NetworkUnavailableException]))
+  /** Whether a run died of the outage the client raises once its retries run out, or a 5xx streak completes. */
+  def isOutage(exit: Exit[Throwable, Any]): Boolean =
+    exit.causeOption.flatMap(ChessComUnavailableException.in).isDefined
 
   /** A client whose every request 404s with the given body — [[reportedNotFoundBody]] or [[internalErrorBody]],
     * typically. Shared by the absence-handling tests in `TestChessComClientThrottling` / `TestChessComClientCaching`.

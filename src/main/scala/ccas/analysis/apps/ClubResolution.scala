@@ -195,7 +195,8 @@ object ClubResolution {
     * we have never seen, and a [[Nameless]] club was named by an id, which Chess.com cannot be asked about.
     *
     * A failed request degrades to the local answer: adjudication refines a usable answer rather than producing one, so
-    * an unreachable Chess.com must not fail the submit.
+    * an unreachable Chess.com must not fail the submit. An outage stops the caller, as everywhere; a route keeps the
+    * local answer through one (`ClubRequest.resolve`).
     */
   def adjudicate(client: ChessComClient, resolution: ClubResolution): RIO[PostgresClient, ClubResolution] =
     historical(resolution) match {
@@ -214,9 +215,8 @@ object ClubResolution {
           }
     }
 
-  /** The answer a request that names a club acts on: local reach first, then Chess.com for a name only local history
-    * knows. A schedule needs only the first half, its club being an id; every request wants both, so the pairing
-    * lives here rather than being re-composed at each gate.
+  /** The answer a job that names a club acts on: local reach first, then Chess.com for a name only local history
+    * knows. A route keeps the local answer through an outage as well, so it pairs the two in `ClubRequest.resolve`.
     */
   def resolveAndAdjudicate(client: ChessComClient, query: ClubQuery): RIO[PostgresClient, ClubResolution] =
     resolve(query).flatMap(adjudicate(client, _))

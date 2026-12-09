@@ -1,5 +1,6 @@
 package ccas.server.jobs
 
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths, StandardOpenOption}
 import java.nio.file.attribute.FileTime
@@ -11,7 +12,7 @@ import scala.jdk.CollectionConverters.*
 
 import com.augustnagro.magnum.sql
 import com.typesafe.config.ConfigFactory
-import zio.{durationInt, Clock, Duration, Executor, Promise, Ref, Task, UIO, ZIO, ZLayer}
+import zio.{durationInt, Cause, Clock, Duration, Executor, FiberId, Promise, Ref, Task, UIO, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.tables.{AppSetting, Club, RunTrigger}
@@ -19,7 +20,7 @@ import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.ServerTables
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.TestChessComClientSupport
+import ccas.utils.client.{ChessComUnavailableException, TestChessComClientSupport}
 import ccas.utils.config.Settings
 import ccas.utils.errors.ConflictException
 import ccas.utils.sql.{FreshSchemaLayer, TestDbCleanup}
@@ -32,6 +33,7 @@ object TestJobRunner extends ZIOSpecDefault {
     testSubmitSucceeds,
     testSubmitRecordsFailed,
     testSubmitRecordsFailedOnDefect,
+    testOutageIsNotLoggedAsDying,
     testFailureMessageLosesItsNulByte,
     testSubmitRejectsDuplicate,
     testConflictWhileCancelInFlight,
@@ -160,6 +162,26 @@ object TestJobRunner extends ZIOSpecDefault {
         job    <- awaitStatus(runner, id)
         again  <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => ZIO.unit).either
       } yield assertTrue(job.status == JobRunStatus.Failed, job.error.contains("crash"), again.isRight)
+    }
+
+  private def testOutageIsNotLoggedAsDying =
+    test("an outage that stops a job is recorded Failed with its message, and not logged as the job dying") {
+      val outage = new ChessComUnavailableException(new UnknownHostException("down"))
+      // Two fibers in flight die of the outage before the interrupt reaches them, and their siblings are interrupted.
+      val work = ZIO.failCause(Cause.die(outage) && Cause.die(outage) && Cause.interrupt(FiberId.None))
+      for {
+        _      <- deleteAllJobRuns
+        runner <- ZIO.service[JobRunner]
+        id     <- runner.submit(JobKind.MatchRef, None, None, RunTrigger.Cli, _ => work)
+        job    <- awaitStatus(runner, id)
+        // Logged by the work's own fiber, and written through, before its outcome is recorded.
+        log <- ZIO.attemptBlocking(Files.readString(logPath(id)))
+      } yield assertTrue(
+        job.status == JobRunStatus.Failed,
+        job.error.exists(_.contains(outage.getMessage)),
+        log.contains(s"Job stopped: ${outage.getMessage}"),
+        !log.contains("Job died")
+      )
     }
 
   // Postgres refuses U+0000 in text, so the message would be refused on every retry and the job hold its kind.

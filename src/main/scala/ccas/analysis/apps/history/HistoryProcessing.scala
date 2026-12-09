@@ -2,7 +2,7 @@ package ccas.analysis.apps.history
 
 import java.time.{Duration as JDuration, Instant}
 
-import zio.{Clock, Promise, Ref, RIO, Task, UIO, ZIO}
+import zio.{Clock, Ref, RIO, Task, UIO, ZIO}
 import zio.http.URL
 
 import HistoryUtils.*
@@ -12,8 +12,8 @@ import ccas.analysis.tables.*
 import ccas.api.clubmatch.{ApiDailyMatch, ApiLiveMatch, ApiMatchBoard}
 import ccas.api.clubmatch.ApiDailyMatch.*
 import ccas.api.misc.subtypes.*
-import ccas.utils.{ApiConcurrency, ProgressBar, ProgressDisplay}
-import ccas.utils.client.{ApiResponseBody, NetworkUnavailableException, ReportedNotFound}
+import ccas.utils.{ApiConcurrency, OncePerKey, ProgressBar, ProgressDisplay}
+import ccas.utils.client.{ApiResponseBody, ReportedNotFound}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
@@ -72,9 +72,7 @@ private[history] object HistoryProcessing {
                         unchangedCounter = ctx.seedPlayerMatchesUnchanged
                       )
                       .catchAll { error =>
-                        NetworkUnavailableException.recoverUnless(error)(
-                          ZIO.logWarning(s"  ${dp.username}: failed to seed — ${error.safeMessage}")
-                        )
+                        ZIO.logWarning(s"  ${dp.username}: failed to seed — ${error.safeMessage}")
                       }
                   }.withParallelism(ApiConcurrency.fiberCap(ctx.client))
               }
@@ -119,8 +117,6 @@ private[history] object HistoryProcessing {
     ZIO.foreachParDiscard(pending) { pm =>
       for {
         _ <- processMatch(ctx, pm.matchId, pm.isLive).catchAll {
-          // Systemic outage — re-raise so the wave aborts instead of marking this match `ApiError` (a bogus skip).
-          case e: NetworkUnavailableException => ZIO.fail(e)
           case _: ReportedNotFound =>
             for {
               _         <- ctx.matchesAborted.update(_ + 1)
@@ -316,8 +312,6 @@ private[history] object HistoryProcessing {
         ZIO.foreachParDiscard(batch) { matchId =>
           for {
             _ <- refreshSingleMatch(ctx, matchId).catchAll {
-              // Systemic outage — re-raise so the refresh aborts instead of counting this match as a one-off failure.
-              case e: NetworkUnavailableException => ZIO.fail(e)
               // No transaction needed here: the refresh path has no pending-table row to delete, and
               // `markAborted` is the only write. `selectSettledForRefreshBatch` selected this row so
               // rows-affected is virtually always 1; rows == 0 indicates a concurrent delete.
@@ -498,11 +492,9 @@ private[history] object HistoryProcessing {
             _           <- trackUnresolvedBoardPlayer(matchId, boardNum, isTeam1 = true, t1Username, t1PidOption)
             _           <- trackUnresolvedBoardPlayer(matchId, boardNum, isTeam1 = false, t2Username, t2PidOption)
 
-            // Per-board fetch failures degrade to a board row with no API data; a systemic outage re-raises so the
-            // match isn't persisted with dataless boards.
+            // Per-board fetch failures degrade to a board row with no API data.
             boardData <- ctx.client.get[ApiMatchBoard](ApiMatchBoard.dailyUrl(matchId, boardNum))
-              .map(Option(_))
-              .catchAll(err => NetworkUnavailableException.recoverUnless(err)(ZIO.none))
+              .option
           } yield {
             val g1 = HistoryBoardBuilder.normalizeGameOutcome(
               whiteResult = t1Player.playedAsWhite,
@@ -597,22 +589,12 @@ private[history] object HistoryProcessing {
     username: Username,
     key: String
   ): RIO[ProgressDisplay & PostgresClient, Option[DiscoveredPlayer]] =
-    for {
-      promise <- Promise.make[Throwable, Option[DiscoveredPlayer]]
-      action <- ctx.discoveryCache.modify { m =>
-        m.get(key) match {
-          case Some(existing) => (existing.await, m)
-          case None           => (doDiscoverPlayer(ctx, username, key, promise), m + (key -> promise))
-        }
-      }
-      result <- action
-    } yield result
+    OncePerKey(ctx.discoveryCache, key)(doDiscoverPlayer(ctx, username, key))
 
   private def doDiscoverPlayer(
     ctx: ProcessingContext,
     username: Username,
-    key: String,
-    promise: Promise[Throwable, Option[DiscoveredPlayer]]
+    key: String
   ): RIO[ProgressDisplay & PostgresClient, Option[DiscoveredPlayer]] = {
     val work = for {
       apiPlayer <- UsernameRenameResolver.fetchOrRecover(ctx.client, username)
@@ -622,22 +604,14 @@ private[history] object HistoryProcessing {
       _     <- ZIO.whenDiscard(isNew)(ctx.playersDiscovered.update(_ + 1))
     } yield Some(DiscoveredPlayer(apiPlayer.playerId, apiPlayer.username))
 
-    // The doer handles success/failure and completes the promise.
-    // On a non-network failure: log once, count once, resolve promise to None so awaiting fibers get None (not an
-    // exception). A systemic outage instead re-raises (interrupting the parallel region) — the promise is left
-    // un-completed and torn down with the failing fiber tree. Log uses the input `username` since a failure here
-    // means we couldn't even authenticate it.
-    work.foldZIO(
-      error =>
-        NetworkUnavailableException.recoverUnless(error) {
-          for {
-            _ <- ctx.playersFailed.update(_ + 1)
-            _ <- ZIO.logWarning(s"    Cannot resolve player $username: ${error.safeMessage}")
-            _ <- promise.succeed(None)
-          } yield None
-        },
-      result => promise.succeed(result).as(result)
-    )
+    // On a failure: log once, count once, and answer None, so fibers awaiting the same player get None rather than
+    // an exception. Log uses the input `username` since a failure here means we couldn't even authenticate it.
+    work.catchAll { error =>
+      for {
+        _ <- ctx.playersFailed.update(_ + 1)
+        _ <- ZIO.logWarning(s"    Cannot resolve player $username: ${error.safeMessage}")
+      } yield None
+    }
   }
 
   // === Caching ===
@@ -648,34 +622,10 @@ private[history] object HistoryProcessing {
     * and-decode independently rather than once. `client.get` already forces it exactly once, here.
     */
   private def fetchMatch(ctx: ProcessingContext, matchId: ClubMatchId): Task[ApiDailyMatch] =
-    for {
-      promise <- Promise.make[Throwable, ApiDailyMatch]
-      action <- ctx.matchCache.modify { m =>
-        m.get(matchId) match {
-          case Some(existing) => (existing.await, m)
-          case None =>
-            val fetch =
-              ctx.client.get[ApiDailyMatch](ApiDailyMatch.getUrl(matchId)).tapBoth(promise.fail, promise.succeed)
-            (fetch, m + (matchId -> promise))
-        }
-      }
-      result <- action
-    } yield result
+    OncePerKey(ctx.matchCache, matchId)(ctx.client.get[ApiDailyMatch](ApiDailyMatch.getUrl(matchId)))
 
   private def fetchLiveMatch(ctx: ProcessingContext, matchId: ClubMatchId): Task[ApiLiveMatch] =
-    for {
-      promise <- Promise.make[Throwable, ApiLiveMatch]
-      action <- ctx.liveMatchCache.modify { m =>
-        m.get(matchId) match {
-          case Some(existing) => (existing.await, m)
-          case None =>
-            val fetch =
-              ctx.client.get[ApiLiveMatch](ApiLiveMatch.getUrl(matchId)).tapBoth(promise.fail, promise.succeed)
-            (fetch, m + (matchId -> promise))
-        }
-      }
-      result <- action
-    } yield result
+    OncePerKey(ctx.liveMatchCache, matchId)(ctx.client.get[ApiLiveMatch](ApiLiveMatch.getUrl(matchId)))
 
   // === Helpers ===
 
@@ -710,20 +660,7 @@ private[history] object HistoryProcessing {
       case None => ZIO.none
       case Some(segment) =>
         val slug = ClubSlug.wrap(segment)
-        val key  = slug.value
-        for {
-          promise <- Promise.make[Throwable, Option[ClubId]]
-          action <- ctx.clubCache.modify { m =>
-            m.get(key) match {
-              case Some(existing) => (existing.await, m)
-              case None =>
-                val work = ClubSlugRenameResolver.resolveOrFetch(ctx.client, slug)
-                  .tapBoth(promise.fail, promise.succeed)
-                (work, m + (key -> promise))
-            }
-          }
-          result <- action
-        } yield result
+        OncePerKey(ctx.clubCache, slug.value)(ClubSlugRenameResolver.resolveOrFetch(ctx.client, slug))
     }
 
   // === Stats ===

@@ -1,6 +1,6 @@
 # A reported 404 is an answer, not a failure
 
-**Status:** Accepted, 2026-09-09 (#234). Extends [0007](0007-response-caching-in-postgres.md), whose result type this renames and adds a variant to. Amended by #236 (2026-11-02): the back-off it anticipated was measured and declined. Amended by #579: which errors the retry schedules act on.
+**Status:** Accepted, 2026-09-09 (#234). Extends [0007](0007-response-caching-in-postgres.md), whose result type this renames and adds a variant to. Amended by #236 (2026-11-02): the back-off it anticipated was measured and declined. Amended by #579: which errors the retry schedules act on. Amended by #584: the outage leaves the error channel.
 
 ## Context
 
@@ -18,7 +18,7 @@ An earlier attempt made the caller *declare* expectation to the client, via a sc
 
 `foldZIO` is total — `ifMissing`, `ifUnchanged`, `ifChanged` — so every existing consumer had to answer the question once, at the point where the answer is known. `foldPresentZIO` is the shorthand for callers whose answer is "fail", which raises the `ReportedNotFound` that the rename-recovery combinators key on; that is a decision spelled at the call site, not a default. `get` stays loud by failing through `Missing.getValue`, so the majority of call sites — the ones that must never silently accept absence — are unchanged, and `getOptional` serves the sites that want `None`.
 
-Errors are the things that are not answers: transport failures, 5xx, 429, decode failures, and a 404 carrying an internal-error body. They stay in the error channel, where the retry schedules act on those they cover (transport failures, 429, a gateway's 5xx), the failure window counts the 429s, and a streak of 5xx across URLs becomes an outage ([0032](0032-a-streak-of-server-errors-is-an-outage.md)).
+Errors are the things that are not answers: transport failures, 5xx, 429, decode failures, and a 404 carrying an internal-error body. They stay in the error channel, where the retry schedules act on those they cover (transport failures, 429, a gateway's 5xx), the failure window counts the 429s, and a streak of 5xx across URLs becomes an outage ([0032](0032-a-streak-of-server-errors-is-an-outage.md)). The outage itself, a connection error that outlasts its retries or that streak, leaves the error channel as a defect, so no app's handler can take it for one resource's failure ([0034](0034-an-outage-stops-a-run-outside-the-error-channel.md)).
 
 Alternatives rejected: `Task[Either[ReportedNotFound, T]]` (a second vocabulary for outcomes, alongside the one this type already is); a separate `FetchOutcome` wrapping `CacheableResult` (honest about the two axes, but absence wants to be cacheable — see below — and nesting puts it outside the axis it belongs to); returning `Option[T]` universally (taxes the majority of sites, and a lazy `getOrElse` would quietly discard exactly the absences an operator needs to see).
 

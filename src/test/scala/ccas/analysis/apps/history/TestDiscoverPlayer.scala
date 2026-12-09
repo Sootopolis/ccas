@@ -1,9 +1,8 @@
 package ccas.analysis.apps.history
 
-import java.net.UnknownHostException
 import java.time.Instant
 
-import zio.{durationInt, Exit, Promise, Ref, RIO, Scope, ZIO, ZLayer}
+import zio.{Promise, Ref, RIO, Scope, ZLayer}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
@@ -12,7 +11,8 @@ import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiPlayerJson
 import ccas.analysis.tables.{Club, ClubMember, Player, Tables}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{BodyStore, ChessComClient, NetworkUnavailableException, TestChessComClientSupport}
+import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
+import ccas.utils.client.TestChessComClientSupport.isOutage
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 /** What History records for a player it finds on a match board, and whose match lists it crawls. */
@@ -161,24 +161,15 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
     }
 
   private def testProfileOutageWritesNothing =
-    test("a network outage on the profile fetch re-raises, recording and crawling no one") {
+    test("a network outage on the profile fetch stops the run, recording and crawling no one") {
       val f = Fixture(ClubId(930_700), ClubSlug("discover-outage"), PlayerId(930_701), Username("outage-teammate"))
       for {
-        (client, _, _) <- TestChessComClientSupport.makeClient(
-          handler = _ => ZIO.fail(UnknownHostException("api.chess.com: Temporary failure in name resolution")),
-          retryBase = 10.millis,
-          maxConnectionRetries = 2
-        )
+        client     <- TestChessComClientSupport.networkDownClient
         ctx        <- f.context(client)
         exit       <- f.resolve(ctx, isOurTeam = true).exit
         player     <- Player.selectId(f.playerId)
         newPlayers <- ctx.newPlayers.get
-      } yield assertTrue(isNetworkUnavailable(exit), player.isEmpty, newPlayers.isEmpty)
+      } yield assertTrue(isOutage(exit), player.isEmpty, newPlayers.isEmpty)
     }
 
-  private def isNetworkUnavailable(exit: Exit[Throwable, Any]): Boolean =
-    exit match {
-      case Exit.Failure(cause) => cause.failures.exists(_.isInstanceOf[NetworkUnavailableException])
-      case _                   => false
-    }
 }

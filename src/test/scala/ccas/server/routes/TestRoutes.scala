@@ -23,7 +23,7 @@ import ccas.server.routes.HealthRoutes.ReadyResponse
 import ccas.server.routes.JobRoutes.{ClubJobResult, ConfirmResult, InvitedUsernames, JobResult}
 import ccas.server.scheduler.{JobSchedule, JobScheduler, MisfirePolicy, ScheduleSeed}
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{ChessComClient, HttpStatusException, NetworkUnavailableException, TestChessComClientSupport}
+import ccas.utils.client.{ChessComClient, ChessComUnavailableException, HttpStatusException, TestChessComClientSupport}
 import ccas.utils.errors.{ConflictException, ErrorResponse}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDatabases, TestDbCleanup}
 
@@ -883,15 +883,19 @@ object TestRoutes extends ZIOSpecDefault {
   private def testOutageRenders503 =
     test("a Chess.com outage renders as 503 carrying its message, and is logged as a warning") {
       val last   = HttpStatusException(500, URL.decode("https://api.chess.com/pub/x").toOption.get, "down")
-      val outage = NetworkUnavailableException.serverErrors(5, last)
+      val outage = ChessComUnavailableException.serverErrors(5, last)
       for {
-        response <- runFailing(ZIO.fail(outage))
+        response <- runFailing(ZIO.die(outage))
         body     <- response.body.asString
         logs     <- ZTestLogger.logOutput
+        // A boolean, since a failed assertion over log entries overflows the stack printing their fiber refs.
+        warned = logs.exists { e =>
+          e.logLevel == LogLevel.Warning && e.message() == s"Route GET /failing: ${outage.getMessage}"
+        }
       } yield assertTrue(
         response.status == Status.ServiceUnavailable,
         body.fromJson[ErrorResponse] == Right(ErrorResponse(outage.getMessage)),
-        logs.exists(e => e.logLevel == LogLevel.Warning && e.message() == s"Route GET /failing: ${outage.getMessage}")
+        warned
       )
     }
 

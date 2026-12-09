@@ -16,7 +16,6 @@ import ccas.api.club.ApiClub
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubSlug, PlayerId, Username}
 import ccas.api.player.*
-import ccas.utils.client.NetworkUnavailableException
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
@@ -293,10 +292,8 @@ private[recruitment] object RecruitmentFilterDefs {
               .map(_.onRecord.contains(candidatePlayerId))
           }
       } yield rejected).catchAll { error =>
-        NetworkUnavailableException.recoverUnless(error) {
-          run.failedAdminSlugs.update(_ + slug) *>
-            ZIO.logInfo(s"[Recruitment] Admin late-check failed for $slug: ${error.safeMessage}").as(false)
-        }
+        run.failedAdminSlugs.update(_ + slug) *>
+          ZIO.logInfo(s"[Recruitment] Admin late-check failed for $slug: ${error.safeMessage}").as(false)
       }
     }
 

@@ -41,13 +41,14 @@ Write one when the decision is hard to reverse, involves a real trade-off, or ha
 | [0031](0031-stay-with-magnum.md) | Stay with Magnum for SQL access | Accepted, 2026-03-14 |
 | [0032](0032-a-streak-of-server-errors-is-an-outage.md) | A streak of server errors across URLs is an outage; one failing URL is not | Accepted, 2026-12-07 |
 | [0033](0033-a-job-records-its-outcome-until-it-lands.md) | A job records its outcome until it lands; a cancel stops only the work | Accepted, 2026-12-08 |
+| [0034](0034-an-outage-stops-a-run-outside-the-error-channel.md) | An outage stops a run outside the error channel | Accepted, 2026-12-08 |
 
 ## By area
 
-- **`ChessComClient` and its HTTP layer:** 0012 (the throttle; supersedes 0001), 0004 (fan-out cap), 0005 (gzip, timeouts, pool), 0006 (what the pacing EMA measures), 0019 (a reported 404), 0032 (server errors, outages).
+- **`ChessComClient` and its HTTP layer:** 0012 (the throttle; supersedes 0001), 0004 (fan-out cap), 0005 (gzip, timeouts, pool), 0006 (what the pacing EMA measures), 0019 (a reported 404), 0032 (server errors, outages), 0034 (an outage as a defect).
 - **Response cache and body store:** 0007 (caching, conditional GETs, retention), 0008 (bodies outside Postgres), 0009 (deadlines, the S3 budget).
 - **Names, renames and identity:** 0010 (rename recovery; its tombstones superseded by 0016), 0016, 0017 (what earns a history table), 0020 (name claims, advisory locks).
 - **Club membership:** 0017 (a relationship's two ends), 0021 (the ends as windows, roster coverage), 0022 (closed accounts, their club lists), 0023 (memberships inferred from matches), 0026 (a join the rows cannot place), 0027 (a verdict the rows cannot hold).
 - **CLI:** 0011 (locality, `current_club`, config files).
 - **Server and jobs:** 0013 (the job-log sink), 0015 (the read-idle reaper), 0024 (where job logs live), 0028 (when the scheduler reads its schedules), 0029 (when an interval schedule is due), 0030 (a cron across a clock change), 0033 (a job's outcome, cancellation).
-- **Build, runtime and configuration:** 0002 (dependencies), 0003 (sbt 2), 0014 (both `DATABASE_URL` forms), 0018 (the two JVM flags), 0025 (conventions scalafix checks), 0031 (Magnum over zio-protoquill).
+- **Build, runtime and configuration:** 0002 (dependencies), 0003 (sbt 2), 0014 (both `DATABASE_URL` forms), 0018 (the two JVM flags), 0025 (conventions scalafix checks), 0031 (Magnum over zio-protoquill), 0034 (the rule for defect handlers).

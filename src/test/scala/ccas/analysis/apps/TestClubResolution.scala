@@ -2,14 +2,16 @@ package ccas.analysis.apps
 
 import java.time.{Instant, LocalDateTime, ZoneOffset}
 
+import zio.ZIO
 import zio.json.{DecoderOps, EncoderOps}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, fakeChessComClient}
 import ccas.analysis.tables.{Club, Tables}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
-import ccas.utils.client.ChessComClient
-import ccas.utils.sql.FreshSchemaLayer
+import ccas.server.routes.ClubRequest
+import ccas.utils.client.{ChessComClient, TestChessComClientSupport}
+import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 /** Resolution of the club a job is addressed to: classify it by id, current name or former name ([[resolveSuite]]),
   * then let Chess.com settle a name local data only knows from history ([[adjudicateSuite]]). `runnable` and the wire
@@ -235,6 +237,29 @@ object TestClubResolution extends ZIOSpecDefault {
         client      <- fakeChessComClient(Map("club/old-770" -> """{"not":"a club"}"""))
         adjudicated <- ClubResolution.adjudicate(client, local)
       } yield assertTrue(adjudicated == local)
+    },
+    test("an outage during adjudication stops the caller rather than answering from history") {
+      val club771 = club(771, "now-771")
+      for {
+        _     <- Club.upsert(club771.copy(slug = ClubSlug("old-771")))
+        _     <- Club.upsert(club771)
+        local <- ClubResolution.resolve(ClubQuery.BySlug(ClubSlug("old-771")))
+        exit <- ZIO.scoped {
+          TestChessComClientSupport.networkDownClient.flatMap(ClubResolution.adjudicate(_, local))
+        }.exit
+      } yield assertTrue(TestChessComClientSupport.isOutage(exit))
+    },
+    test("a route keeps the local answer through an outage, rather than failing the submit") {
+      val club772 = club(772, "now-772")
+      val query   = ClubQuery.BySlug(ClubSlug("old-772"))
+      for {
+        _     <- Club.upsert(club772.copy(slug = ClubSlug("old-772")))
+        _     <- Club.upsert(club772)
+        local <- ClubResolution.resolve(query)
+        routed <- ZIO.scoped(TestChessComClientSupport.networkDownClient.flatMap { client =>
+          ClubRequest.resolve(query).provideSomeEnvironment[PostgresClient](_.add(client))
+        })
+      } yield assertTrue(routed == local)
     },
     // #274: the one club that held the name lost its own to another club, so local data can name nobody.
     suite("a former name whose only holder holds none")(

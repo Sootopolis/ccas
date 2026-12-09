@@ -11,7 +11,7 @@ import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, PlayerId, Username}
 import ccas.api.player.{ApiPlayer, ApiPlayerClubs}
 import ccas.utils.{ApiConcurrency, ProgressDisplay}
-import ccas.utils.client.{ChessComClient, NetworkUnavailableException}
+import ccas.utils.client.ChessComClient
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
@@ -165,13 +165,10 @@ private[membership] object ClosedAccountClubs {
         clubsOption.fold(Map.empty)(_.clubs.map(club => club.clubName -> Instant.ofEpochSecond(club.joined)).toMap)
     )
 
-  /** A failed fetch keeps nothing, so the list is asked for again next run; an outage still aborts the run. */
+  /** A failed fetch keeps nothing, so the list is asked for again next run; an outage stops the run. */
   private def keep(fetch: Task[PlayerClubList], username: Username): RIO[PostgresClient, Option[PlayerClubList]] =
     fetch.foldZIO(
-      error =>
-        NetworkUnavailableException.recoverUnless(error)(
-          ZIO.logWarning(s"Cannot fetch the club list of $username: ${error.safeMessage}").as(None)
-        ),
+      error => ZIO.logWarning(s"Cannot fetch the club list of $username: ${error.safeMessage}").as(None),
       list => PlayerClubList.save(list).as(Some(list))
     )
 }

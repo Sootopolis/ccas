@@ -12,7 +12,7 @@ import ccas.api.misc.enums.{PlayerStatusCategory, Title}
 import ccas.api.misc.subtypes.{ClubId, PlayerId, Username}
 import ccas.api.player.ApiPlayer
 import ccas.utils.{ApiConcurrency, ProgressDisplay}
-import ccas.utils.client.{ChessComClient, NetworkUnavailableException}
+import ccas.utils.client.ChessComClient
 import ccas.utils.sql.PostgresClient
 
 private[membership] object MembershipClassify {
@@ -402,10 +402,7 @@ private[membership] object MembershipClassify {
     val oldUsername = state.player.username
 
     client.getUncached[ApiPlayer](ApiPlayer.getUrl(oldUsername)).foldZIO(
-      // A systemic outage must not be swallowed into the match-ref fallback (which would misclassify the member as
-      // left/closed/unresolvable on incomplete data); re-raise so the run aborts before persist.
-      error =>
-        NetworkUnavailableException.recoverUnless(error)(matchRefFallback(client, storedRoster, state, apiMap, now)),
+      _ => matchRefFallback(client, storedRoster, state, apiMap, now),
       apiPlayer =>
         if (apiPlayer.playerId != playerId) {
           matchRefFallback(client, storedRoster, state, apiMap, now)

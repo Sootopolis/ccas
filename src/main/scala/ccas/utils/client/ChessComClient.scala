@@ -359,7 +359,7 @@ final class ChessComClient(
 
   /** Dies on a fiber inside `withTransaction`, where a fetch, or a cached-body load from the body store, would hold the
     * transaction's connection and locks open while it waits (#300). A defect rather than a failure, because a caller's
-    * fallback (`catchAll`, `recoverUnless`) would absorb a failure and hide the mistake.
+    * fallback (`catchAll`, `ignore`) would absorb a failure and hide the mistake.
     */
   private def refuseInsideTransaction(url: URL): UIO[Unit] =
     ZIO.whenZIODiscard(PostgresClient.insideTransaction.get) {
@@ -407,10 +407,10 @@ final class ChessComClient(
     * volatile-body endpoints.
     *
     * Error contract: a connection / DNS error that survives the connection-retry schedule (the network was
-    * unreachable across all attempts, not a one-off blip), or a 5xx that completes a [[ServerErrorStreak]], surfaces
-    * as [[NetworkUnavailableException]] (with the underlying exception as its cause). Match that type to react to a
-    * systemic outage; other HTTP failures surface as [[HttpStatusException]]. An absent resource is not a failure —
-    * it returns [[FetchResult.Missing]].
+    * unreachable across all attempts, not a one-off blip), or a 5xx that completes a [[ServerErrorStreak]], dies with
+    * [[ChessComUnavailableException]] (with the underlying exception as its cause), which stops the run. Other HTTP
+    * failures fail with [[HttpStatusException]]. An absent resource is not a failure — it returns
+    * [[FetchResult.Missing]].
     */
   def getResult[T](url: URL)(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] =
     getResultImpl[T](url, cacheWrites = true)
@@ -469,11 +469,9 @@ final class ChessComClient(
       .retry(retryServerErrorSchedule)
       .catchAll {
         // Every retry schedule is exhausted by the time we get here: a connection error that survives means the network
-        // has been unreachable across all attempts, and a 5xx may complete a streak (ADR 0032). Either outage surfaces as
-        // one typed error so each caller can decide what's appropriate (abort, flush partial data, log, ignore). The wrap
-        // happens outside `rawGet`'s `tapError`, so `api_fetch_failure` still records the real type per attempt;
-        // `isConnectionError` returns false for an already-wrapped error, so recursive refetch paths never double-wrap.
-        case e if ConnectionError.isConnectionError(e) => ZIO.fail(new NetworkUnavailableException(e))
+        // has been unreachable across all attempts, and a 5xx may complete a streak (ADR 0032). The wrap happens outside
+        // `rawGet`'s `tapError`, so `api_fetch_failure` still records the real type per attempt.
+        case e if ConnectionError.isConnectionError(e) => ZIO.fail(new ChessComUnavailableException(e))
         case e: HttpStatusException if e.isServerError => failServerError(e)
         case e                                         => ZIO.fail(e)
       }
@@ -481,6 +479,8 @@ final class ChessComClient(
         _ => statsRef.update(_.incFailures),
         _ => statsRef.update(_.incSuccesses)
       )
+      // Counted as a failure above, then out of the error channel, where no caller's handler can swallow it (ADR 0034).
+      .catchSome { case outage: ChessComUnavailableException => ZIO.die(outage) }
 
   /** A request ended in a 5xx, after any retries: one more URL in the [[ServerErrorStreak]], and the outage instead of
     * the 5xx once the streak is long enough.
@@ -490,7 +490,7 @@ final class ChessComClient(
       now    <- Clock.currentTime(TimeUnit.MILLISECONDS)
       streak <- serverErrorStreakRef.updateAndGet(_.failed(error.url.encode, now))
       failed <- ZIO.fail(
-        if (streak.isOutage) NetworkUnavailableException.serverErrors(streak.urls.size, error) else error
+        if (streak.isOutage) ChessComUnavailableException.serverErrors(streak.urls.size, error) else error
       )
     } yield failed
 

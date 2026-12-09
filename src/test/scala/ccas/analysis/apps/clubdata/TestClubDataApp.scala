@@ -18,12 +18,7 @@ import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
-import ccas.utils.client.TestChessComClientSupport.{
-  clientWithOutage,
-  isNetworkUnavailable,
-  networkDownClient,
-  serverErrorClient
-}
+import ccas.utils.client.TestChessComClientSupport.{clientWithOutage, isOutage, networkDownClient, serverErrorClient}
 import ccas.utils.errors.NotFoundException
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDbCleanup}
 
@@ -521,7 +516,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         stuck  <- isRefreshed(stuckClubId)
         other  <- isRefreshed(otherClubId)
       } yield assertTrue(
-        isNetworkUnavailable(exit),
+        isOutage(exit),
         logged.exists(_.startsWith("[ClubData] Stopped: 0/2 clubs, 0 failed, 0 not found,")),
         !logged.exists(_.startsWith("[ClubData] Failed to refresh")),
         !stuck,
@@ -540,7 +535,7 @@ object TestClubDataApp extends ZIOSpecDefault {
           exit      <- ZIO.scoped(clientWithOutage(outageRoutes, _.url.path.encode == path).flatMap(runRefresh(_))).exit
           refreshed <- isRefreshed(stuckClubId)
           admins    <- ClubAdmin.selectPlayerIdsByClub(stuckClubId)
-        } yield assertTrue(isNetworkUnavailable(exit), !refreshed, admins == Set(oldAdminId)).label(path)
+        } yield assertTrue(isOutage(exit), !refreshed, admins == Set(oldAdminId)).label(path)
       }.map(_.reduce(_ && _))
     },
     // Three clubs reach six URLs, a match list and a profile each: the fifth to answer 5xx is an outage (#579).
@@ -553,7 +548,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         exit   <- ZIO.scoped(serverErrorClient.flatMap(runRefresh(_))).exit
         logged <- ZTestLogger.logOutput.map(_.map(_.message()))
       } yield assertTrue(
-        isNetworkUnavailable(exit),
+        isOutage(exit),
         logged.exists(_.startsWith("[ClubData] Stopped:"))
       )
     }

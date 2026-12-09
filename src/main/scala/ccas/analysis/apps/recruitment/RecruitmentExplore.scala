@@ -12,7 +12,7 @@ import ccas.api.misc.enums.ClubMatchStatus
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
 import ccas.api.player.*
 import ccas.utils.ApiConcurrency
-import ccas.utils.client.{onNotFound, ChessComClient, NetworkUnavailableException}
+import ccas.utils.client.{onNotFound, ChessComClient}
 import ccas.utils.sql.PostgresClient
 
 private[recruitment] object RecruitmentExplore {
@@ -392,9 +392,8 @@ private[recruitment] object RecruitmentExplore {
         } yield archives.flatMap(
           _.playedGames.filter(g => g.timeClass == "daily" && g.`match`.isDefined && g.endTime >= cutoff.getEpochSecond)
         ).flatMap(nonTimeoutOpponent(_, effectiveUname)).toSet
-        // Per-player gather failures degrade to "no opponents from this player"; a systemic outage re-raises so the
-        // run aborts rather than silently yielding an empty opponent pool.
-        gather.catchAll(error => NetworkUnavailableException.recoverUnless(error)(ZIO.succeed(Set.empty[Username])))
+        // Per-player gather failures degrade to "no opponents from this player".
+        gather.orElseSucceed(Set.empty[Username])
       }
       allOpponents = opponentSets.foldLeft(Set.empty[Username])(_ ++ _)
       _ <- ZIO.logInfo(s"[Explore] Candidate opponents strategy found ${allOpponents.size} opponents")

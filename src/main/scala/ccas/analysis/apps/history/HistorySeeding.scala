@@ -17,7 +17,7 @@ import ccas.api.misc.subtypes.*
 import ccas.api.player.{ApiPlayer, ApiPlayerMatches}
 import ccas.utils.ApiConcurrency
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{onNotFound, ChessComClient, NetworkUnavailableException}
+import ccas.utils.client.{onNotFound, ChessComClient}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
@@ -54,7 +54,7 @@ private[history] object HistorySeeding {
                         }
                       } *> resolvedRef.update(_ + entries.size)
                     case None => ZIO.unit
-                  }.catchAll(e => NetworkUnavailableException.recoverUnless(e)(ZIO.unit)) *>
+                  }.ignore *>
                     counterRef.updateAndGet(_ + 1)
                       .flatMap(n => bar.print(n, total, s"  Retrying unresolved clubs: $n/$total"))
                 }
@@ -91,9 +91,7 @@ private[history] object HistorySeeding {
                       recoverEntriesAfter404(client, username, entries)
                     }
                     .catchAll { error =>
-                      NetworkUnavailableException.recoverUnless(error)(
-                        ZIO.logWarning(s"  Retry $username: ${error.safeMessage}").as(0)
-                      )
+                      ZIO.logWarning(s"  Retry $username: ${error.safeMessage}").as(0)
                     }
                     .flatMap(n => resolvedRef.update(_ + n)) *>
                     counterRef.updateAndGet(_ + 1)
@@ -147,11 +145,9 @@ private[history] object HistorySeeding {
             s"  Rename recovery failed for $staleUsername (match ${entry.matchId} board ${entry.board}); leaving row"
           ).as(0)
       }.catchAll { error =>
-        NetworkUnavailableException.recoverUnless(error)(
-          ZIO.logWarning(
-            s"  Rename recovery errored for $staleUsername (match ${entry.matchId} board ${entry.board}): ${error.safeMessage}"
-          ).as(0)
-        )
+        ZIO.logWarning(
+          s"  Rename recovery errored for $staleUsername (match ${entry.matchId} board ${entry.board}): ${error.safeMessage}"
+        ).as(0)
       }.map(acc + _)
     }
 
@@ -192,9 +188,7 @@ private[history] object HistorySeeding {
     fetch(clubSlug)
       .withClubSlugRenameRecovery(client, clubSlug, Some(clubId))(fetch)
       .catchAll { error =>
-        NetworkUnavailableException.recoverUnless(error)(
-          ZIO.logWarning(s"  Failed to fetch club matches: ${error.safeMessage}").as(0)
-        )
+        ZIO.logWarning(s"  Failed to fetch club matches: ${error.safeMessage}").as(0)
       }
   }
 
@@ -255,10 +249,8 @@ private[history] object HistorySeeding {
             )
               .foldZIO(
                 error =>
-                  NetworkUnavailableException.recoverUnless(error)(
-                    progress.update(r => r.copy(failed = r.failed + 1))
-                      *> ZIO.logWarning(s"  $username: failed — ${error.safeMessage}")
-                  ),
+                  progress.update(r => r.copy(failed = r.failed + 1))
+                    *> ZIO.logWarning(s"  $username: failed — ${error.safeMessage}"),
                 count =>
                   progress.updateAndGet(r => r.copy(seeded = r.seeded + count, queried = r.queried + 1)).flatMap { r =>
                     bar.print(r.queried, total, s"  Querying member matches: ${r.queried}/$total")
