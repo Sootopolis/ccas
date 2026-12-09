@@ -1,6 +1,6 @@
 # A public member with no caller in production code fails `lint`
 
-**Status:** Accepted, 2026-12-09 (#586).
+**Status:** Accepted, 2026-12-09 (#586). Amended by #601 (baseline emptied and removed).
 
 ## Context
 
@@ -10,12 +10,12 @@ When the check arrived, 87 public members had no caller in `src/main`: 31 table 
 
 ## Decision
 
-**`sbt lint` runs `findUnused`** (`project/FindUnused.scala`), so `pre-push`, CI's `lint` job and `/review-change` run it too. It runs [find-unused](https://github.com/mblink/find-unused)'s `explicits` on the compiled classes and holds its findings to `project/find-unused-baseline.txt`.
+**`sbt lint` runs `findUnused`** (`project/FindUnused.scala`), so `pre-push`, CI's `lint` job and `/review-change` run it too. It runs [find-unused](https://github.com/mblink/find-unused)'s `explicits` on the compiled classes and fails on any finding.
 
 - **find-unused reads TASTy**, so it matches calls to the definitions they actually reach, not just names. xuwei-k's unused-code, a scalafix rule on Maven Central, matches names in the source: on this tree it reported 33 cases of Chess.com enums, which are only ever decoded by name, and `cli.Main`, while common names such as `insert` hid one another. A home-grown pass over SemanticDB would mean writing the reference graph ourselves, and would turn SemanticDB on for every build, which 0025 declined.
 - **Only production callers count.** The task passes find-unused `Compile / fullClasspath` alone. With both escapes put back on the tree, that run reported both, while a run over the test classes as well missed `handleSingle`, whose test still called it. A member that only tests call is either dead or a test seam, and a seam is kept on purpose, with a reason.
 - **A member kept on purpose is marked `@unused` at its definition**, with a `//` reason beside it, which find-unused skips (checked on `Settings.from`). The reason sits where a reader of the code meets the member, rather than in a file under `project/`. A stale `@unused`, on a member that has since gained a caller, goes unreported, which hides nothing.
-- **The baseline only holds what was there when the check arrived**, the 87 members, for triage in a change of their own (#601); entries only leave. It is exact: the task fails on a finding the baseline doesn't list, and on a baseline line that matches no finding, so an entry goes once its member gains a caller or is deleted, and can't cover a later member of the same name. Nothing but review stops a line being added.
+- **No baseline.** The 87 members already there when the check arrived were held to a baseline file until #601 triaged them: 46 deleted, 4 deleted with the only test that called them, 24 replaced in tests by the production code they stood in for, and 13 marked `@unused`. The file and its handling went with them, so no list remains to excuse a new finding.
 - **Only definitions called by name.** find-unused can also report givens, but it doesn't see a given that a macro or an `inline` method summons: a run over givens reported the `DeriveConfig` instances zio-config's derivation uses. Its compiler plugin records inlined givens, at the cost of a plugin in every build, the trade 0025 declined for SemanticDB; whether it would see zio-config's derivation is untested.
 - **The jar is the release's, pinned by digest.** find-unused isn't on Maven Central, and on 2026-12-09 its own Maven repository answered 403 for the sbt plugin under both names. A dependency fetched from the release's URL resolves only in the project's own `update`, which would download the jar for every build, test runs included; resolved on its own, lm-coursier ignores the URL. So the task downloads the jar into `target/` the first time it runs, and runs it only once it matches the sha256 in `project/Versions.scala`. It runs forked, with [0018](0018-every-jvm-carries-the-same-two-flags.md)'s flags, and reads only class files; CI's `lint` job holds no secrets.
 
@@ -25,6 +25,6 @@ When the check arrived, 87 public members had no caller in `src/main`: 31 table 
 - **A version bump needs the new jar's digest** beside it in `project/Versions.scala`. find-unused 0.7.0 supports Scala 3.8 to 3.10, by its README; a later Scala needs a find-unused that supports it before `lint` passes.
 - **CI's `lint` job now compiles `src/main`**, which took 39 s in the test job of a run on 2026-12-09, and downloads the jar (24 MB at 0.7.0) on each run; a machine keeps it in `target/` until `sbt clean`.
 - **The tool sees Scala members only.** A setting, a column or a JSON field the change leaves unread is still found by searching, as `/review-change` says.
-- **Overloads share a symbol in its report**, so a baseline line covers every overload of its name.
-- **A member that only dead code calls isn't reported** until that code goes, so the baseline understates the dead code; its triage is where they surface.
-- **The task has no unit tests**, as with 0025's rules. Each case was checked by fault injection on 2026-12-09: `resolveRunnable` and `handleSingle` put back (both reported, the second with its test in place), a baseline line removed (reported as new), a line for a member that doesn't exist (reported as stale), `Settings.from` marked `@unused` and its line removed (passed), and one character of the digest changed (the jar refused before it ran). A run with every finding excluded showed the empty case the task reads: exit 0 and `No unused explicits found`.
+- **Overloads share a symbol in its report**, so read a finding's `path:line` to tell which overload it means.
+- **A member that only dead code calls isn't reported** until that code goes, and neither is a type nothing uses: #601's deletions surfaced six more members, and `IntCompanion` and `DoubleCompanion`, which nothing extended, turned up only through them.
+- **The task has no unit tests**, as with 0025's rules. Each case was checked by fault injection on 2026-12-09, against #586's version with its baseline: `resolveRunnable` and `handleSingle` put back (both reported, the second with its test in place), a baseline line removed (reported as new), a line for a member that doesn't exist (reported as stale), `Settings.from` marked `@unused` and its line removed (passed), and one character of the digest changed (the jar refused before it ran). A run with every finding excluded showed the empty case the task reads: exit 0 and `No unused explicits found`.

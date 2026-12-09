@@ -38,7 +38,8 @@ object TestMembershipAppNetworkOutage extends ZIOSpecDefault {
         membersByUsername = Map(Username("alice") -> MemberState(player, mem)),
         unlistedByPlayerId = Map.empty,
         lastObservedAt = None,
-        slugs = Set.empty
+        slugs = Set.empty,
+        knownPlayersByUsername = Map.empty
       )
       for {
         client <- TestChessComClientSupport.networkDownClient

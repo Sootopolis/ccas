@@ -39,7 +39,7 @@ object TestHistoryAppNetworkOutage extends ZIOSpecDefault {
       for {
         _            <- Club.upsert(Club(clubId, t0, clubSlug, "Outage test", None, None, None))
         _            <- Player.insertIfNew(player)
-        _            <- ClubMember.insert(member)
+        _            <- ClubMember.insertBatch(List(member))
         unchangedRef <- Ref.make(0)
         progressRef  <- Ref.make(HistoryUtils.MemberSeedResult.empty)
         client       <- TestChessComClientSupport.networkDownClient

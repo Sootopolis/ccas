@@ -134,11 +134,11 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         criteriaId <- seedCriteria(makeCriteria())
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         _ <- RecruitmentCandidate
-          .insert(
+          .insertIfNew(
             RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.Invited, None, None)
           )
         _ <- RecruitmentCandidate
-          .insert(
+          .insertIfNew(
             RecruitmentCandidate(
               runId,
               pid1,
@@ -159,11 +159,11 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         criteriaId <- seedCriteria(makeCriteria())
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         _ <- RecruitmentCandidate
-          .insert(
+          .insertIfNew(
             RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.Invited, None, None)
           )
         _ <- RecruitmentCandidate
-          .insert(
+          .insertIfNew(
             RecruitmentCandidate(runId, pid1, Times.t0, CandidateOutcome.Rejected, Some(RejectionReason.MaxClubs), None)
           )
         invited <- RecruitmentCandidate.selectInvitedByRun(runId)
@@ -182,7 +182,9 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         // Insert out of player_id order; the query must return them ascending regardless.
         _ <- ZIO.foreachDiscard(List(pid2, pid0, pid1)) { pid =>
-          RecruitmentCandidate.insert(RecruitmentCandidate(runId, pid, Times.t0, CandidateOutcome.Invited, None, None))
+          RecruitmentCandidate.insertIfNew(
+            RecruitmentCandidate(runId, pid, Times.t0, CandidateOutcome.Invited, None, None)
+          )
         }
         invited <- RecruitmentCandidate.selectInvitedByRun(runId)
       } yield assertTrue(invited.map(_.playerId) == List(pid0, pid1, pid2))
@@ -206,14 +208,18 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
           RecruitmentRun(runB, clubId, criteriaId, RunTrigger.Cli, nowT, Some(nowT), 0, None, None)
         )
         // pid0 invited in BOTH runs (the duplicate); pid1 only in A; pid2 only in B.
-        _ <- RecruitmentCandidate.insert(
+        _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runA, pid0, earlier, CandidateOutcome.Invited, None, None)
         )
-        _ <- RecruitmentCandidate.insert(RecruitmentCandidate(runB, pid0, nowT, CandidateOutcome.Invited, None, None))
-        _ <- RecruitmentCandidate.insert(
+        _ <- RecruitmentCandidate.insertIfNew(
+          RecruitmentCandidate(runB, pid0, nowT, CandidateOutcome.Invited, None, None)
+        )
+        _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runA, pid1, earlier, CandidateOutcome.Invited, None, None)
         )
-        _ <- RecruitmentCandidate.insert(RecruitmentCandidate(runB, pid2, nowT, CandidateOutcome.Invited, None, None))
+        _ <- RecruitmentCandidate.insertIfNew(
+          RecruitmentCandidate(runB, pid2, nowT, CandidateOutcome.Invited, None, None)
+        )
         invited <- RecruitmentCandidate.selectInvitedToday(clubId, "default", nowT)
         pid0Row = invited.find(_.playerId == pid0)
       } yield assertTrue(
@@ -238,7 +244,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
           _ <- RecruitmentRun.update(
             RecruitmentRun(runId, clubId, criteriaId, RunTrigger.Cli, startedAt, Some(startedAt), found, None, None)
           )
-          _ <- RecruitmentCandidate.insert(
+          _ <- RecruitmentCandidate.insertIfNew(
             RecruitmentCandidate(runId, invited, startedAt, CandidateOutcome.Invited, None, None)
           )
         } yield ()
@@ -267,7 +273,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         _ <- ZIO.foreachDiscard(outcomes.zip(enumPids)) { (outcome, pid) =>
           RecruitmentCandidate
-            .insert(
+            .insertIfNew(
               RecruitmentCandidate(
                 runId,
                 pid,
@@ -291,7 +297,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedPlayer(pid0)
         criteriaId <- seedCriteria(makeCriteria())
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        exit <- RecruitmentCandidate.insert(
+        exit <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.RejectedFromCache, None, None)
         ).exit
         message = exit.foldExit(_.squash.getMessage, _ => "")
@@ -303,7 +309,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedPlayer(pid0)
         criteriaId <- seedCriteria(makeCriteria())
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        exit <- RecruitmentCandidate.insert(
+        exit <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.Error, None, None)
         ).exit
         message = exit.foldExit(_.squash.getMessage, _ => "")
@@ -318,7 +324,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         criteriaId <- seedCriteria(makeCriteria())
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         _ <- ZIO.foreachDiscard(reasons.zip(enumPids)) { (reason, pid) =>
-          RecruitmentCandidate.insert(
+          RecruitmentCandidate.insertIfNew(
             RecruitmentCandidate(runId, pid, Times.t0, CandidateOutcome.Rejected, Some(reason), None)
           )
         }
@@ -333,11 +339,11 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         runId1     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
         runId2     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t1, None, None)
         _ <- RecruitmentCandidate
-          .insert(
+          .insertIfNew(
             RecruitmentCandidate(runId1, pid0, Times.t0, CandidateOutcome.Invited, None, None)
           )
         _ <- RecruitmentCandidate
-          .insert(
+          .insertIfNew(
             RecruitmentCandidate(runId2, pid0, Times.t1, CandidateOutcome.Invited, None, None)
           )
         latest <- RecruitmentCandidate.selectLatestInvitedByClub(pid0, clubId)
@@ -354,7 +360,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedPlayer(pid0)
         criteriaId <- seedCriteria(makeCriteria())
         otherRunId <- RecruitmentRun.insert(sourceClubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        _ <- RecruitmentCandidate.insert(
+        _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(otherRunId, pid0, Times.t0, CandidateOutcome.Invited, None, None)
         )
         forOtherClub <- RecruitmentCandidate.selectLatestInvitedByClub(pid0, sourceClubId)
@@ -367,7 +373,9 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
     test("RecruitmentCandidate selectInvitesByClub returns every invite each player had, and only this club's") {
       val otherClub = Club(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club", None, None, None)
       def invited(runId: RecruitmentRunId, playerId: PlayerId, at: Instant) =
-        RecruitmentCandidate.insert(RecruitmentCandidate(runId, playerId, at, CandidateOutcome.Invited, None, None))
+        RecruitmentCandidate.insertIfNew(
+          RecruitmentCandidate(runId, playerId, at, CandidateOutcome.Invited, None, None)
+        )
       for {
         _          <- seedDb
         _          <- Club.upsert(otherClub)
@@ -705,7 +713,9 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         criteriaId <- seedCriteria(makeCriteria())
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Api, Times.t0, None, None)
         _ <- ZIO.foreachDiscard(List(pid0, pid1)) { pid =>
-          RecruitmentCandidate.insert(RecruitmentCandidate(runId, pid, Times.t0, CandidateOutcome.Invited, None, None))
+          RecruitmentCandidate.insertIfNew(
+            RecruitmentCandidate(runId, pid, Times.t0, CandidateOutcome.Invited, None, None)
+          )
         }
         _      <- connectZIO(sql"DELETE FROM player_name WHERE player_id = $pid1".update.run())
         run    <- RecruitmentRun.selectId(runId).someOrFail(new NoSuchElementException(s"run $runId"))
@@ -724,7 +734,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _ <- ZIO.foreachDiscard(
           List(pid0 -> CandidateOutcome.Invited, pid1 -> CandidateOutcome.Deferred, pid2 -> CandidateOutcome.Deferred)
         ) { (pid, outcome) =>
-          RecruitmentCandidate.insert(RecruitmentCandidate(runId, pid, Times.t0, outcome, None, None))
+          RecruitmentCandidate.insertIfNew(RecruitmentCandidate(runId, pid, Times.t0, outcome, None, None))
         }
         run    <- RecruitmentRun.selectId(runId).someOrFail(new NoSuchElementException(s"run $runId"))
         report <- RecruitmentApp.report(run)

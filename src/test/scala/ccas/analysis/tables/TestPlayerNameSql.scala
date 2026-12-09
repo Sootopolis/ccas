@@ -26,13 +26,13 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     Player(PlayerId(id), t0, Username(username), Active, None, since)
 
   private def windows(id: Long): ZIO[PostgresClient, SQLException, List[(Username, Boolean)]] =
-    PlayerName.selectPlayer(PlayerId(id)).map(_.map(n => (n.username, n.until.isEmpty)))
+    PlayerName.selectPlayers(List(PlayerId(id))).map(_.map(n => (n.username, n.until.isEmpty)))
 
   override def spec: Spec[Any, Throwable] = suite("TestPlayerNameSql")(
     test("an insert opens a current name, and rewriting the same name opens no second row") {
       val p = player(100, "first-player")
       for {
-        _     <- Player.insert(p)
+        _     <- Player.insertIfNew(p)
         _     <- Player.updateCurrentState(p.copy(since = at(1)))
         names <- windows(100)
       } yield assertTrue(names == List((p.username, true)))
@@ -40,9 +40,9 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     test("a rename closes the old name and opens the new one at the same instant") {
       val p = player(110, "before-rename")
       for {
-        _     <- Player.insert(p)
+        _     <- Player.insertIfNew(p)
         _     <- Player.updateCurrentState(p.copy(username = Username("after-rename"), since = at(1)))
-        names <- PlayerName.selectPlayer(p.playerId)
+        names <- PlayerName.selectPlayers(List(p.playerId))
       } yield assertTrue(
         names.map(_.username) == List(Username("before-rename"), Username("after-rename")),
         names.head.until.contains(names(1).since),
@@ -52,7 +52,7 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     test("an update that loses the since guard records nothing, so the name the row still stores stands") {
       val p = player(id = 120, username = "kept-name", since = at(5))
       for {
-        _      <- Player.insert(p)
+        _      <- Player.insertIfNew(p)
         rows   <- Player.updateCurrentState(p.copy(username = Username("stale-write"), since = at(1)))
         names  <- windows(120)
         holder <- PlayerName.selectCurrentHolder(Username("stale-write"))
@@ -63,8 +63,8 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     test("a player whose name another takes holds none, and the taker is the only holder") {
       val losing = player(130, "handed-over")
       for {
-        _       <- Player.insert(losing)
-        _       <- Player.insert(player(131, "handed-over"))
+        _       <- Player.insertIfNew(losing)
+        _       <- Player.insertIfNew(player(131, "handed-over"))
         names   <- windows(130)
         current <- PlayerName.selectCurrentName(losing.playerId)
         holder  <- PlayerName.selectCurrentHolder(losing.username)
@@ -83,8 +83,8 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     test("a write that lands on nothing gives a player holding no name nothing back") {
       val losing = player(id = 135, username = "lost-for-good", since = at(1))
       for {
-        _        <- Player.insert(losing)
-        _        <- Player.insert(player(136, "lost-for-good"))
+        _        <- Player.insertIfNew(losing)
+        _        <- Player.insertIfNew(player(136, "lost-for-good"))
         inserted <- Player.insertIfNew(player(id = 135, username = "some-other-name", since = at(3)))
         _ <- Player.writeBatch(
           inserted = List(player(id = 135, username = "batch-other-name", since = at(3))),
@@ -106,8 +106,8 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     test("a write that lands on a player holding no name records what it stores, even the name it last held") {
       val losing = player(137, "taken-back")
       for {
-        _       <- Player.insert(losing)
-        _       <- Player.insert(player(138, "taken-back"))
+        _       <- Player.insertIfNew(losing)
+        _       <- Player.insertIfNew(player(138, "taken-back"))
         _       <- Player.updateCurrentState(losing.copy(since = at(1)))
         current <- PlayerName.selectCurrentName(losing.playerId)
         holder  <- PlayerName.selectCurrentHolder(losing.username)
@@ -117,14 +117,14 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     test("a player claiming a name another player is claiming at that moment waits, then takes the name over") {
       val contested = Username("claimed-at-once")
       for {
-        _ <- Player.insert(player(139, "claims-first"))
-        _ <- Player.insert(player(140, "claims-second"))
+        _ <- Player.insertIfNew(player(139, "claims-first"))
+        _ <- Player.insertIfNew(player(140, "claims-second"))
         overlap <- ForcedOverlap.run(
           first = Player.updateCurrentState(player(139, contested.value, at(1))),
           second = Player.updateCurrentState(player(140, contested.value, at(1)))
         )
         first  <- windows(139)
-        second <- PlayerName.selectPlayer(PlayerId(140))
+        second <- PlayerName.selectPlayers(List(PlayerId(140)))
       } yield assertTrue(
         overlap.waitedOn == "advisory",
         first == List((Username("claims-first"), false), (contested, false)),
@@ -136,13 +136,13 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     // closes its old one, which `player_name_no_overlap` refuses.
     test("a player moving off a name another player is claiming at that moment waits, then opens its new one") {
       for {
-        _ <- Player.insert(player(143, "given-up"))
-        _ <- Player.insert(player(144, "taker-before"))
+        _ <- Player.insertIfNew(player(143, "given-up"))
+        _ <- Player.insertIfNew(player(144, "taker-before"))
         overlap <- ForcedOverlap.run(
           first = Player.updateCurrentState(player(144, "given-up", at(1))),
           second = Player.updateCurrentState(player(143, "moved-to", at(1)))
         )
-        giver <- PlayerName.selectPlayer(PlayerId(143))
+        giver <- PlayerName.selectPlayers(List(PlayerId(143)))
         taker <- windows(144)
       } yield assertTrue(
         overlap.waitedOn == "advisory",
@@ -165,7 +165,7 @@ object TestPlayerNameSql extends ZIOSpecDefault {
       for {
         overlap <- ForcedOverlap.run(
           first = Player.writeBatch(inserted = batch, updated = Nil),
-          second = Player.insert(player(600, "escalated-0"))
+          second = Player.insertIfNew(player(600, "escalated-0"))
         )
         batched <- windows(500)
         holder  <- PlayerName.selectCurrentHolder(Username("escalated-0"))
@@ -191,17 +191,17 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     },
     test("the names a list of players hold now keep its order, leaving out a player who holds none") {
       for {
-        _     <- Player.insert(player(148, "ordered-first"))
-        _     <- Player.insert(player(149, "ordered-second"))
+        _     <- Player.insertIfNew(player(148, "ordered-first"))
+        _     <- Player.insertIfNew(player(149, "ordered-second"))
         names <- PlayerName.selectCurrentNamesOf(List(PlayerId(149), PlayerId(999148), PlayerId(148)))
       } yield assertTrue(names == List(Username("ordered-second"), Username("ordered-first")))
     },
     test("selectPlayers returns every window of each asked-for player, in order, and no one else's") {
       for {
-        _     <- Player.insert(player(145, "windows-first"))
+        _     <- Player.insertIfNew(player(145, "windows-first"))
         _     <- Player.updateCurrentState(player(145, "windows-second", at(1)))
-        _     <- Player.insert(player(146, "windows-other"))
-        _     <- Player.insert(player(147, "windows-unasked"))
+        _     <- Player.insertIfNew(player(146, "windows-other"))
+        _     <- Player.insertIfNew(player(147, "windows-unasked"))
         empty <- PlayerName.selectPlayers(Nil)
         found <- PlayerName.selectPlayers(List(PlayerId(146), PlayerId(145)))
       } yield assertTrue(
@@ -216,7 +216,7 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     test("selectCurrentHolders answers with the names some player holds now, not the ones given up") {
       val p = player(150, "held-before")
       for {
-        _     <- Player.insert(p)
+        _     <- Player.insertIfNew(p)
         _     <- Player.updateCurrentState(p.copy(username = Username("held-now"), since = at(1)))
         empty <- PlayerName.selectCurrentHolders(Nil)
         held  <- PlayerName.selectCurrentHolders(List("held-before", "held-now", "never-held").map(Username(_)))
@@ -236,7 +236,7 @@ object TestPlayerNameSql extends ZIOSpecDefault {
         _      <- insertRawPlayer(170, "written-by-old-binary", at(3))
         first  <- PlayerName.backfill
         second <- PlayerName.backfill
-        names  <- PlayerName.selectPlayer(PlayerId(170))
+        names  <- PlayerName.selectPlayers(List(PlayerId(170)))
       } yield assertTrue(
         first == 1,
         second == 0,
@@ -263,7 +263,7 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     },
     test("backfill leaves a player holding none when another is already recorded holding its name") {
       for {
-        _ <- Player.insert(player(190, "recorded-first"))
+        _ <- Player.insertIfNew(player(190, "recorded-first"))
         _ <- insertRawPlayer(191, "stored-later", t0)
         // The recorded holder's row has since moved on without a record — what a pre-`player_name` binary leaves.
         _      <- rawRename(190, "moved-on")
@@ -275,13 +275,13 @@ object TestPlayerNameSql extends ZIOSpecDefault {
     },
     test("the exclusion constraint rejects two open names for one player") {
       for {
-        _    <- Player.insert(player(200, "open-one"))
+        _    <- Player.insertIfNew(player(200, "open-one"))
         exit <- rawName(200, "open-two", "2030-01-01T00:00:00Z", None).either
       } yield assertTrue(violates(exit, "player_name_no_overlap"))
     },
     test("the partial unique index rejects two current holders of one name") {
       for {
-        _    <- Player.insert(player(210, "held-once"))
+        _    <- Player.insertIfNew(player(210, "held-once"))
         _    <- insertRawPlayer(211, "other-name", t0)
         exit <- rawName(211, "held-once", "2030-01-01T00:00:00Z", None).either
       } yield assertTrue(violates(exit, "player_name_current"))

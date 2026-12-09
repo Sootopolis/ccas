@@ -55,7 +55,7 @@ object TestRecruitmentCriteriaApp extends ZIOSpecDefault {
         _        <- ZIO.sleep(5.millis) // distinct `since` so the composite PK doesn't collide
         id2      <- RecruitmentCriteriaApp.set(club, "default", makeCriteria(daysSinceRejected = Some(20)))
         latest   <- RecruitmentAlias.selectLatest(clubId, "default")
-        distinct <- RecruitmentAlias.countDistinct(clubId)
+        distinct <- RecruitmentAlias.selectClub(clubId).map(_.size)
         criteria <- ZIO.foreach(latest)(row => RecruitmentCriteria.selectId(row.criteriaId)).map(_.flatten)
       } yield assertTrue(
         id1 != id2,
@@ -73,7 +73,7 @@ object TestRecruitmentCriteriaApp extends ZIOSpecDefault {
         id1      <- RecruitmentCriteriaApp.set(club, "default", criteria)
         _        <- ZIO.sleep(5.millis)
         id2      <- RecruitmentCriteriaApp.set(club, "default", criteria)
-        distinct <- RecruitmentAlias.countDistinct(clubId)
+        distinct <- RecruitmentAlias.selectClub(clubId).map(_.size)
       } yield assertTrue(id1 == id2, distinct == 1)
     }
 

@@ -24,14 +24,7 @@ final case class ApiClubMatches(
 
 object ApiClubMatches {
   sealed trait ApiClubMatch {
-    val name: String
     val `@id`: URL
-    val opponent: URL
-    val timeClass: TimeClass
-  }
-
-  sealed trait ApiClubMatchStarted extends ApiClubMatch {
-    val startTime: Long
   }
 
   @jsonMemberNames(SnakeCase)
@@ -45,7 +38,7 @@ object ApiClubMatches {
     opponent: URL,
     timeClass: TimeClass,
     startTime: Long
-  ) extends ApiClubMatchStarted derives JsonDecoder
+  ) extends ApiClubMatch derives JsonDecoder
 
   @jsonMemberNames(SnakeCase)
   final case class ApiClubMatchFinished(
@@ -54,7 +47,7 @@ object ApiClubMatches {
     opponent: URL,
     timeClass: TimeClass,
     startTime: Long
-  ) extends ApiClubMatchStarted derives JsonDecoder
+  ) extends ApiClubMatch derives JsonDecoder
 
   def getUrl(clubSlug: ClubSlug): URL = ApiClub.getUrl(clubSlug).addPath("matches")
 }

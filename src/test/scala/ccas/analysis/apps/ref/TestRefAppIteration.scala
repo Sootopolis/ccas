@@ -288,7 +288,7 @@ object TestRefAppIteration extends ZIOSpecDefault {
     for {
       _ <- seedDb
       // Pre-seed match refs
-      _ <- PlayerMatchRef.insert(
+      _ <- PlayerMatchRef.upsert(
         PlayerMatchRef(
           playerId = pid0,
           matchId = ClubMatchId.wrap(matchId1),
@@ -297,7 +297,7 @@ object TestRefAppIteration extends ZIOSpecDefault {
           boardIdx = 3
         )
       )
-      _ <- ClubMatchRef.insert(
+      _ <- ClubMatchRef.upsert(
         ClubMatchRef(clubId = clubId0, matchId = ClubMatchId.wrap(matchId1), isLive = false, isTeam1 = true)
       )
       // Provide no API responses -- if populate tries to fetch, it would get empty/404

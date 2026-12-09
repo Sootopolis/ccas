@@ -60,12 +60,6 @@ object RecruitmentAlias {
         .query[RecruitmentAlias].run().toList
     }
 
-  def countDistinct(clubId: ClubId): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"SELECT COUNT(DISTINCT alias) FROM recruitment_alias WHERE club_id = $clubId"
-        .query[Int].run().head
-    }
-
   def insert(item: RecruitmentAlias): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
       sql"""INSERT INTO recruitment_alias (club_id, alias, since, criteria_id)

@@ -222,16 +222,12 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
     }
 
   private def testOrphanCleanupPreservesCacheReferencedBody =
-    test("ApiResponseBody.deleteOrphans preserves bodies still referenced by the cache") {
+    test("the orphan sweep preserves bodies still referenced by the cache") {
       for {
-        deleted <- ApiResponseBody.deleteOrphans
-        cache   <- countCache
-        bodies  <- countBodies
-      } yield assertTrue(
-        deleted == 0, // nothing deleted — body is cache-referenced
-        cache == 1,
-        bodies == 1
-      )
+        _      <- ApiResponseBody.deleteRowsAndSweepOrphans(ZIO.succeed(0))
+        cache  <- countCache
+        bodies <- countBodies
+      } yield assertTrue(cache == 1, bodies == 1)
     }
 
   private def testNoStoreHeaderUpsertStillWorksWhenCallerPassesItExplicitly =

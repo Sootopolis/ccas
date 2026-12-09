@@ -24,7 +24,7 @@ object TestChessComClientCaching extends ZIOSpecDefault {
   ).provideShared(
     FreshSchemaLayer("test_client_caching", Tables.ensureTables)
     // `sequential`: these tests share one schema + one per-suite fs body-store, and most reuse `jsonBody` (so one
-    // SHA-256-deduped body object). Run in parallel (ZIO Test's default), the `deleteOrphans` test can delete that
+    // SHA-256-deduped body object). Run in parallel (ZIO Test's default), the orphan-sweep test can delete that
     // shared object mid-flight out from under a sibling's `getValue` → an extra refetch skews revalidation/attempt
     // counts. Removing the within-suite concurrency kills the race at root (cf. #65's `Test/parallelExecution := false`).
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock @@ TestAspect.timeout(15.seconds)
@@ -333,7 +333,7 @@ object TestChessComClientCaching extends ZIOSpecDefault {
       // Simulates a retention race: a caller receives FetchResult.Fresh, holds the lazy load, and between
       // `lookupMeta` and `getValue` the body row gets deleted (e.g. by ApiResponseCache.deleteBefore on another
       // app's startup). loadAndDecode should treat the missing body as a cache miss and fetch fresh data.
-      // Use a body that's unique to this test so api_response_body.deleteOrphans can actually remove it —
+      // Use a body that's unique to this test so the orphan sweep can actually remove it —
       // the shared jsonBody is referenced by cache rows from sibling tests and would be preserved.
       val url        = URL.decode("http://test.example.com/api/cacheable/race-delete").toOption.get
       val uniqueBody = """{"value":"race-delete-unique"}"""
@@ -347,7 +347,7 @@ object TestChessComClientCaching extends ZIOSpecDefault {
           fresh <- client.getResult[Payload](url) // Fresh hit; body not loaded yet
           // Simulate the race: cascade-delete the cache row and its body row.
           _     <- ApiResponseCache.invalidate(url.encode)
-          _     <- ApiResponseBody.deleteOrphans
+          _     <- ApiResponseBody.deleteRowsAndSweepOrphans(ZIO.succeed(0))
           value <- fresh.getValue // must recover via recursive get[T] (network #2)
           calls <- netCalls.get
         } yield assertTrue(

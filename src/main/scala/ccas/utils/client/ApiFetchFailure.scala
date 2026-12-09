@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets
 import java.sql.SQLException
 import java.time.Instant
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -51,6 +53,7 @@ object ApiFetchFailure {
     * loaded from the [[BodyStore]] (a missing object — or an unreachable store — yields `None`, e.g. a legacy row
     * whose body predates R2).
     */
+  @unused // tests' read-back: production only writes this table; the operator reads it with SQL
   def selectRecent(since: Instant): ZIO[PostgresClient & BodyStore, SQLException, List[ApiFetchFailure]] =
     connectZIO {
       sql"""SELECT f.occurred_at, f.url, f.error_type, f.error_message, b.body_hash

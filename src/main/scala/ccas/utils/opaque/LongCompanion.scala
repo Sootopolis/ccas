@@ -16,7 +16,7 @@ trait LongCompanion extends BaseNumericCompanion[Long] {
 
   // Named codec refs (not `summon` / `DbCodec[Long]` apply) avoid an opaque-leak class-init deadlock: implicit
   // search would resolve `DbCodec[Long]` back to the inherited `given DbCodec[Type]` since `Type = Long`
-  // opaquely, recursing into the lazy val being initialized. See IntCompanion for full context.
+  // opaquely, recursing into the lazy val being initialised.
   protected def baseJsonCodec: JsonCodec[Long]       = JsonCodec.long
   protected def baseDbCodec: DbCodec[Long]           = DbCodec.LongCodec
   protected def baseDeriveConfig: DeriveConfig[Long] = DeriveConfig(Config.long)

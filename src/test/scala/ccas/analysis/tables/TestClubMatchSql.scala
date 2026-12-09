@@ -2,7 +2,7 @@ package ccas.analysis.tables
 
 import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
-import com.augustnagro.magnum.sql
+import com.augustnagro.magnum.{sql, BatchUpdateResult}
 import zio.ZIO
 import zio.test.{assertCompletes, assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
@@ -405,7 +405,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
       team2ScoreX2 = 0
     )
     for {
-      _       <- ClubMatchBoard.insert(noPlayers)
+      _       <- ClubMatchBoard.insertBatch(List(noPlayers))
       results <- ClubMatchBoard.selectMatch(matchFinished.matchId)
       board3 = results.find(_.board == 3).get
     } yield assertTrue(
@@ -468,7 +468,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
         sql"DELETE FROM club_match WHERE match_id BETWEEN 1501 AND 1505".update.run()
       }
       (for {
-        _         <- Player.insert(opponent)
+        _         <- Player.insertIfNew(opponent)
         _         <- ZIO.foreachDiscard(matches)(ClubMatch.upsert)
         _         <- ClubMatchBoard.insertBatch(boards)
         sightings <- ClubMatchBoard.selectSightings(clubA.clubId)
@@ -488,18 +488,22 @@ object TestClubMatchSql extends ZIOSpecDefault {
 
   // --- HistoryPendingMatch tests ---
 
-  private def testHistoryPendingMatchInsert = test("HistoryPendingMatch insert with ON CONFLICT DO NOTHING") {
+  private def testHistoryPendingMatchInsert = test("HistoryPendingMatch insertBatch ignores a duplicate") {
     for {
-      r1 <- HistoryPendingMatch.insert(
-        HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001), isLive = false)
+      r1 <- HistoryPendingMatch.insertBatch(
+        List(
+          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001), isLive = false)
+        )
       )
-      r2 <- HistoryPendingMatch.insert(
-        HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001), isLive = false)
+      r2 <- HistoryPendingMatch.insertBatch(
+        List(
+          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001), isLive = false)
+        )
       ) // duplicate
       ids <- HistoryPendingMatch.selectClub(clubA.clubId)
     } yield assertTrue(
-      r1 == 1,
-      r2 == 0,
+      r1 == BatchUpdateResult.Success(1),
+      r2 == BatchUpdateResult.Success(0),
       ids == List(
         HistoryPendingMatch(
           clubId = clubA.clubId,
@@ -810,14 +814,14 @@ object TestClubMatchSql extends ZIOSpecDefault {
         team2ScoreX2 = 0
       )
       for {
-        _ <- Player.insert(player)
+        _ <- Player.insertIfNew(player)
 
         _     <- PlayerMatchRef.upsert(explicitRef)
         tier1 <- PlayerMatchRef.findOrInfer(p)
         _     <- connectZIO(sql"DELETE FROM player_match_ref WHERE player_id = $p".update.run())
 
         _        <- ClubMatch.upsert(parentMatch)
-        _        <- ClubMatchBoard.insert(boardRow)
+        _        <- ClubMatchBoard.insertBatch(List(boardRow))
         tier2    <- PlayerMatchRef.findOrInfer(p)
         promoted <- PlayerMatchRef.selectId(p)
         _        <- connectZIO(sql"DELETE FROM player_match_ref WHERE player_id = $p".update.run())
@@ -905,14 +909,14 @@ object TestClubMatchSql extends ZIOSpecDefault {
         team2ScoreX2 = 0
       )
       for {
-        _        <- Player.insert(player)
+        _        <- Player.insertIfNew(player)
         _        <- ClubMatch.upsert(dailyMatch)
-        _        <- ClubMatchBoard.insert(dailyBoard)
+        _        <- ClubMatchBoard.insertBatch(List(dailyBoard))
         dailyRef <- ClubMatchBoard.inferPlayerMatchRef(p)
         // ON DELETE CASCADE from club_match → club_match_board removes the board row with the parent.
         _       <- connectZIO(sql"DELETE FROM club_match WHERE match_id = ${dailyMatch.matchId}".update.run())
         _       <- ClubMatch.upsert(liveMatch)
-        _       <- ClubMatchBoard.insert(liveBoard)
+        _       <- ClubMatchBoard.insertBatch(List(liveBoard))
         liveRef <- ClubMatchBoard.inferPlayerMatchRef(p)
         _       <- connectZIO(sql"DELETE FROM club_match WHERE match_id = ${liveMatch.matchId}".update.run())
         _       <- TestDbCleanup.deletePlayer(p)

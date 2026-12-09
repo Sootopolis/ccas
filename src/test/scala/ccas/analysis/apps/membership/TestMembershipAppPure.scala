@@ -1308,7 +1308,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         membersByUsername = Map.empty,
         unlistedByPlayerId = Map.empty,
         lastObservedAt = lastObservedAt,
-        slugs = Set.empty
+        slugs = Set.empty,
+        knownPlayersByUsername = Map.empty
       )
     def ends(closed: ClubMember) = (closed.lastSeen, closed.until)
 

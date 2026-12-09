@@ -3,6 +3,8 @@ package ccas.utils.client
 import java.sql.SQLException
 import java.time.Instant
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -176,6 +178,7 @@ object ClientStats {
             """.update.run()
     }
 
+  @unused // tests' read-back: production only writes this table; the operator reads it with SQL
   def selectRecent(since: Instant): ZIO[PostgresClient, SQLException, List[ClientStats]] =
     connectZIO {
       sql"""SELECT $allCols

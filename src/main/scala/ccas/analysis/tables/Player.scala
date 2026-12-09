@@ -56,9 +56,6 @@ object Player {
             )""".update.run()
     }
 
-  def selectAll: ZIO[PostgresClient, SQLException, List[Player]] =
-    connectZIO(repo.findAll.toList)
-
   def selectId(playerId: PlayerId): ZIO[PostgresClient, SQLException, Option[Player]] =
     connectZIO(repo.findById(playerId))
 
@@ -100,12 +97,6 @@ object Player {
 
   // Every write of `player.username` records the name in the same transaction (`PlayerName.recordStored`): a row the
   // write lands on holds the name it stores.
-  def insert(player: Player): ZIO[PostgresClient, SQLException, Unit] =
-    transactZIO {
-      repo.insert(player)
-      PlayerName.recordStored(List(player))
-    }.unit
-
   def insertIfNew(player: Player): ZIO[PostgresClient, SQLException, Int] =
     transactZIO {
       val rows = insertIfNewFrag(player).run()

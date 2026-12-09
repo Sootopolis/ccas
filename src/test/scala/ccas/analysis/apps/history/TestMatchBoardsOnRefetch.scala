@@ -160,7 +160,7 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
       val matchId = ClubMatchId(9101)
       for {
         _       <- seedMatch(matchId, None)
-        _       <- HistoryPendingMatch.insert(pendingRow(matchId))
+        _       <- HistoryPendingMatch.insertBatch(List(pendingRow(matchId)))
         ctx     <- contextServing(bodyWithUnknownResult(matchId))
         _       <- runWaves(ctx)
         boards  <- ClubMatchBoard.selectMatch(matchId)
@@ -250,7 +250,7 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
       val matchId = ClubMatchId(9104)
       for {
         _       <- seedMatch(matchId, None)
-        _       <- HistoryPendingMatch.insert(pendingRow(matchId))
+        _       <- HistoryPendingMatch.insertBatch(List(pendingRow(matchId)))
         ctx     <- contextServing(cancelledBody(matchId))
         _       <- runWaves(ctx)
         boards  <- ClubMatchBoard.selectMatch(matchId)

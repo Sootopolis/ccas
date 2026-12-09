@@ -86,7 +86,7 @@ object TestStatsRoutes extends ZIOSpecDefault {
           processedBodyHash = None
         )
       )
-      _ <- ClubMatchBoard.insert(ClubMatchBoard(matchId, 1, Some(playerId), false, None, false, 2, 0))
+      _ <- ClubMatchBoard.insertBatch(List(ClubMatchBoard(matchId, 1, Some(playerId), false, None, false, 2, 0)))
       _ <- ClubMatchGame.insertBatch(
         List(ClubMatchGame(matchId, 1, true, None, None, None, Some(BoardGameWinner.Team1), None, None, None))
       )

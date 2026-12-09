@@ -2,6 +2,8 @@ package ccas.analysis.tables
 
 import java.sql.SQLException
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.{UIO, ZIO}
 
@@ -55,7 +57,8 @@ object AppSetting {
     */
   val ProgressRefreshIntervalMillis: Key[Int] = Key("progress_refresh_interval_ms", 100, _.toIntOption, _.toString)
 
-  /** Every known key — for discoverability (e.g. a future `ccas settings list`). */
+  /** Every known key: the registry README points operators to. */
+  @unused // a test checks no two keys share a name, but nothing checks the list is complete (#604)
   val all: List[Key[?]] =
     List(CacheRetentionDays, FetchFailureRetentionDays, JobLogRetentionDays, ProgressRefreshIntervalMillis)
 
@@ -77,6 +80,7 @@ object AppSetting {
     }
 
   /** Typed write: insert or overwrite the setting. Returns rows affected. */
+  @unused // tests seed settings with it; production never writes one, operators use SQL (README)
   def set[A](k: Key[A], value: A): ZIO[PostgresClient, SQLException, Int] = {
     val raw = k.render(value)
     connectZIO {
@@ -84,11 +88,6 @@ object AppSetting {
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""".update.run()
     }
   }
-
-  def selectAll: ZIO[PostgresClient, SQLException, List[AppSetting]] =
-    connectZIO {
-      sql"SELECT key, value FROM app_setting".query[AppSetting].run().toList
-    }
 
   private def parseOrDefault[A](k: Key[A], raw: String): UIO[A] =
     k.parse(raw) match {

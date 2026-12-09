@@ -237,13 +237,6 @@ object CompletionSpec {
   /** Leaves under the given group name, in tree order. */
   def leavesOf(group: String): List[Leaf] = leaves.filter(l => l.path.sizeIs == 2 && l.path.head == group)
 
-  /** Every command word in the tree — for the drift guard (`treeWords ⊆ this`). */
-  val allCommandWords: Set[String] =
-    (topLevel ++ groups.flatMap(g => g.name :: g.children) ++ leaves.flatMap(_.path)).toSet
-
-  /** Every long flag used anywhere — for the drift guard (`treeFlags ⊆ this`). */
-  val allFlags: Set[String] = (globalFlags ++ leaves.flatMap(_.flags)).toSet
-
   /** A command's one-line help, by its path below `ccas`, as [[CliCommand]] gives it; empty for a path it lacks. */
   def summary(path: List[String]): String = helpByPath.getOrElse(path, "")
 

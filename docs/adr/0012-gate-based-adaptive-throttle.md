@@ -1,6 +1,6 @@
 # Gate-based adaptive throttle for `ChessComClient`
 
-**Status:** Accepted, 2026-04-01, with the recovery ladder following on 2026-04-05. Supersedes [0001](0001-adaptive-rate-limiting.md). Refined by [0006](0006-pacing-ema-measures-the-http-exchange-only.md) (#216). Amended by #420 and #579.
+**Status:** Accepted, 2026-04-01, with the recovery ladder following on 2026-04-05. Supersedes [0001](0001-adaptive-rate-limiting.md). Refined by [0006](0006-pacing-ema-measures-the-http-exchange-only.md) (#216). Amended by #420, #579 and #601.
 
 ## Context
 
@@ -29,7 +29,7 @@ Configuration is read from `application.conf` under the `chess-com-client` prefi
 ## Consequences
 
 - Throttle-down is still all-the-way-to-1, but recovery is gradual, so the sawtooth of 0001 is gone.
-- `getAll[T](urls)` batches via `ZIO.foreachPar` capped at `maxPermits`. Network-bound fibers already bottleneck at the gate, so the cap is really there to bound cache-warm fan-outs against the Hikari pool — see [0004](0004-api-fan-out-concurrency-cap.md).
+- Fan-out is the caller's `ZIO.foreachPar`, capped by `ApiConcurrency.fiberCap` ([0004](0004-api-fan-out-concurrency-cap.md)): network-bound fibers already bottleneck at the gate, so the cap is really there to bound cache-warm fan-outs against the Hikari pool. The client's own `getAll` had no production caller and went in #601.
 - The `followRedirects(3)` aspect's error handler returns 304 responses as-is rather than failing on the missing `Location` header, which is what lets the conditional-GET path in [0007](0007-response-caching-in-postgres.md) work at all.
 - Every failed attempt is recorded per-attempt in `api_fetch_failure`, with response bodies deduped through `api_response_body`.
 - **`client_stats.completed_at` changes meaning at #420,** and nothing in the table marks the boundary. Earlier rows hold the session's end, so a long-lived server's window includes its idle time and understates throughput. Later rows hold the last write: about one flush interval after the last API work, or after a throttle that outlasted it closes. That drops the idle time after a session's last job, but a long-lived server's window still spans the idle time between its jobs. No row records when the server stopped.

@@ -8,8 +8,8 @@ import zio.json.{JsonCodec, JsonDecoder, JsonEncoder}
 
 import ccas.utils.opaque.OpaqueHelpers.orThrowDbRead
 
-/** Shared boilerplate for numeric opaque-type companions. Concrete companions (`IntCompanion`, `LongCompanion`,
-  * `DoubleCompanion`, `ShortCompanion`) declare their own `opaque type Type = T` and the `wrap`/`unwrap` reveals;
+/** Shared boilerplate for numeric opaque-type companions. Concrete companions (`LongCompanion`, `ShortCompanion`)
+  * declare their own `opaque type Type = T` and the `wrap`/`unwrap` reveals;
   * this trait derives the JSON / DB / Config / Ordering givens around them. Subclasses fill in `baseJsonCodec` /
   * `baseDbCodec` / `baseDeriveConfig` / `baseOrdering` — overriding them lets non-homomorphic wire types work
   * (e.g. `ShortCompanion` uses an `Int` JSON / Config wire with a range check).
@@ -17,7 +17,6 @@ import ccas.utils.opaque.OpaqueHelpers.orThrowDbRead
 trait BaseNumericCompanion[T] {
   type Type
 
-  def apply(value: T): Type
   def wrap(value: T): Type
   def unwrap(value: Type): T
 

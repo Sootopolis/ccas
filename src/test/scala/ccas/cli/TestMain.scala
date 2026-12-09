@@ -35,7 +35,13 @@ object TestMain extends ZIOSpecDefault {
         askedRef.update(_ :+ req.url.encode).as(Response.json("[]"))
       })
       wiring <- TempWiring(routes)
-      config = CliConfig.empty.copy(apiUrl = Some(DefaultServer), currentClubOption = Some("1:team-alpha"))
+      config = CliConfig(
+        apiUrl = Some(DefaultServer),
+        defaultClubs = Nil,
+        logDir = None,
+        currentClubOption = Some("1:team-alpha"),
+        readyTimeoutSeconds = None
+      )
       code  <- Main.runLine(wiring, config)(words).provide(ZLayer.succeed(ZIOAppArgs(Chunk.empty)))
       out   <- TestConsole.output
       err   <- TestConsole.outputErr

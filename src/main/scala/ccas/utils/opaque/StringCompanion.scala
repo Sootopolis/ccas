@@ -36,10 +36,6 @@ trait StringCompanion {
   given Ordering[Type]     = Ordering.by(unwrap)
 
   extension (s: Type) {
-    def value: String                          = unwrap(s)
-    def length: Int                            = unwrap(s).length
-    def toLowerCase: Type                      = wrap(unwrap(s).toLowerCase)
-    def toUpperCase: Type                      = wrap(unwrap(s).toUpperCase)
-    def equalsIgnoreCase(other: Type): Boolean = unwrap(s).equalsIgnoreCase(unwrap(other))
+    def value: String = unwrap(s)
   }
 }

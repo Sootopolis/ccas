@@ -202,9 +202,9 @@ object TestRefAppSupport {
       _ <- ZIO.foreachDiscard(testPlayerIds)(TestDbCleanup.deletePlayer)
       _ <- ZIO.foreachDiscard(testClubIds)(TestDbCleanup.deleteClub)
       // Insert test data
-      _ <- Player.insert(Player(pid0, t0, Username("alice"), Active, None, t0))
-      _ <- Player.insert(Player(pid1, t0, Username("bob"), Active, None, t0))
-      _ <- Player.insert(Player(pid2, t0, Username("charlie"), Active, None, t0))
+      _ <- Player.insertIfNew(Player(pid0, t0, Username("alice"), Active, None, t0))
+      _ <- Player.insertIfNew(Player(pid1, t0, Username("bob"), Active, None, t0))
+      _ <- Player.insertIfNew(Player(pid2, t0, Username("charlie"), Active, None, t0))
       _ <- Club.upsert(Club(clubId0, t0, clubSlug0, "Club 0", None, None, None))
       _ <- Club.upsert(Club(clubId1, t0, clubSlug1, "Club 1", None, None, None))
     } yield ()

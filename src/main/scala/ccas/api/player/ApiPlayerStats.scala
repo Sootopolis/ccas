@@ -20,20 +20,13 @@ final case class ApiPlayerStats(
 object ApiPlayerStats {
   def getUrl(username: Username): URL = ApiPlayer.getUrl(username).addPath("stats")
 
-  sealed trait ApiPlayerGameTypeStats[Record <: ApiPlayerGameTypeRecord] {
-    val last: LatestElo
-    val best: Option[BestElo]
-    val record: Record
-    val tournament: Option[TournamentRecord]
-  }
-
   @jsonMemberNames(SnakeCase)
   final case class ApiPlayerDailyStats(
     last: LatestElo,
     best: Option[BestElo],
     record: ApiDailyRecord,
     tournament: Option[TournamentRecord]
-  ) extends ApiPlayerGameTypeStats[ApiDailyRecord] derives JsonDecoder
+  ) derives JsonDecoder
 
   @jsonMemberNames(SnakeCase)
   final case class ApiPlayerLiveStats(
@@ -41,7 +34,7 @@ object ApiPlayerStats {
     best: Option[BestElo],
     record: ApiPlayerLiveRecord,
     tournament: Option[TournamentRecord]
-  ) extends ApiPlayerGameTypeStats[ApiPlayerLiveRecord] derives JsonDecoder
+  ) derives JsonDecoder
 
   @jsonMemberNames(SnakeCase)
   final case class LatestElo(rating: Elo, date: Long, rd: Option[Double]) derives JsonDecoder

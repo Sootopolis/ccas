@@ -8,7 +8,7 @@ import zio.ZIO
 
 import ccas.api.misc.subtypes.{ClubId, PlayerId}
 import ccas.utils.sql.PostgresClient
-import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO, withTransaction}
+import ccas.utils.sql.PostgresClient.{connectZIO, withTransaction}
 
 final case class ClubAdmin(clubId: ClubId, playerId: PlayerId) derives DbCodec
 
@@ -55,13 +55,6 @@ object ClubAdmin {
   def deleteByClub(clubId: ClubId): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
       sql"DELETE FROM club_admin WHERE club_id = $clubId".update.run()
-    }
-
-  def insertBatch(items: Iterable[ClubAdmin]): ZIO[PostgresClient, SQLException, BatchUpdateResult] =
-    transactZIO {
-      batchUpdate(items) { item =>
-        sql"""INSERT INTO club_admin (club_id, player_id) VALUES (${item.clubId}, ${item.playerId})""".update
-      }
     }
 
   /** Atomically replaces all admins for a club: deletes existing rows and inserts the new set.

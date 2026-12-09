@@ -66,13 +66,6 @@ object ClubMatchId extends LongCompanion {
   )
 }
 
-type ClubAlias = ClubAlias.Type
-
-object ClubAlias extends StringCompanion {
-  override protected def validateRaw(raw: String): Either[String, String] =
-    Either.cond(raw.nonEmpty, raw, s"$name must not be empty")
-}
-
 type TournamentSlug = TournamentSlug.Type
 
 object TournamentSlug extends StringCompanion {

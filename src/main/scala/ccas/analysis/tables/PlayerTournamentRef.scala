@@ -31,12 +31,6 @@ object PlayerTournamentRef {
   def selectId(playerId: PlayerId): ZIO[PostgresClient, SQLException, Option[PlayerTournamentRef]] =
     connectZIO(repo.findById(playerId))
 
-  def insert(ref: PlayerTournamentRef): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""INSERT INTO player_tournament_ref (player_id, tournament_slug, player_idx)
-            VALUES (${ref.playerId}, ${ref.tournamentSlug}, ${ref.playerIdx})""".update.run()
-    }
-
   def upsert(ref: PlayerTournamentRef): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
       sql"""INSERT INTO player_tournament_ref (player_id, tournament_slug, player_idx)

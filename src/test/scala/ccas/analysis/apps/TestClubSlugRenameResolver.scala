@@ -56,13 +56,13 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
   private val t0 = Instant.parse("2025-01-01T00:00:00Z")
 
   private def insertPlayer(pid: PlayerId, username: String): RIO[PostgresClient, Unit] =
-    Player.insert(Player(pid, t0, Username(username), PlayerStatusCategory.Active, None, t0))
+    Player.insertIfNew(Player(pid, t0, Username(username), PlayerStatusCategory.Active, None, t0)).unit
 
   private def insertClosedPlayer(pid: PlayerId, username: String): RIO[PostgresClient, Unit] =
-    Player.insert(Player(pid, t0, Username(username), PlayerStatusCategory.Closed, None, t0))
+    Player.insertIfNew(Player(pid, t0, Username(username), PlayerStatusCategory.Closed, None, t0)).unit
 
   private def insertAdmin(clubId: ClubId, playerId: PlayerId): RIO[PostgresClient, Unit] =
-    ClubAdmin.insertBatch(List(ClubAdmin(clubId, playerId))).unit
+    ClubAdmin.addForClub(clubId, Set(playerId)).unit
 
   // A club local history knows by `former-f`, now called `current-f`: only `club_name` can derive a hint for it.
   private val formerId = ClubId(901_010)
@@ -358,7 +358,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
       )
       for {
         _ <- Club.upsert(club)
-        _ <- ClubMatchRef.insert(ClubMatchRef(clubId = club.clubId, matchId = matchId, isLive = false, isTeam1 = true))
+        _ <- ClubMatchRef.upsert(ClubMatchRef(clubId = club.clubId, matchId = matchId, isLive = false, isTeam1 = true))
         client <- TestChessComClientSupport.fakeClient(routes)
         result <- ClubSlugRenameResolver.slugFromMatchRef(club.clubId, client).either
       } yield assertTrue(result.left.exists(_.isInstanceOf[IllegalArgumentException]))

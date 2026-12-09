@@ -1,6 +1,6 @@
 # Keep response bodies out of Postgres, in a content-addressed store
 
-**Status:** Accepted, 2026-08-07 (#191, #200). Amended by #211 (deadlines), #215 (three-valued read), #222 (attempt budget), #348 (the fs root resolves through `AppDir`), #242 (s3 keys under `bodies/`).
+**Status:** Accepted, 2026-08-07 (#191, #200). Amended by #211 (deadlines), #215 (three-valued read), #222 (attempt budget), #348 (the fs root resolves through `AppDir`), #242 (s3 keys under `bodies/`), #601 (a rolled-back put's object is never swept).
 
 ## Context
 
@@ -29,7 +29,7 @@ The trait is honest about I/O (`Task`), but the only companion accessors are the
 
 `ApiResponseBody.putBody` must run *before* the JDBC transaction that writes the pointer, cache or failure row. The `PutObject` is a network round-trip, and running it inside `withTransaction` would pin a pooled Postgres connection idle-in-transaction for that round-trip on the hot write path.
 
-Put-then-insert is also the safe order for readers: a committed pointer always has bytes behind it, where the reverse would let a reader see a pointer with no object. A put whose transaction later rolls back leaves a harmless dangling object — re-putting is idempotent, and `deleteOrphans` sweeps it.
+Put-then-insert is also the safe order for readers: a committed pointer always has bytes behind it, where the reverse would let a reader see a pointer with no object. A put whose transaction later rolls back leaves a harmless dangling object — re-putting is idempotent. No sweep removes it, since the sweeps enumerate pointer rows ([0009](0009-bound-every-body-store-operation.md), known leak).
 
 The SHA-256 is taken over the String's UTF-8 bytes, so the store key and the stored bytes stay consistent.
 
@@ -39,7 +39,7 @@ The SHA-256 is taken over the String's UTF-8 bytes, so the store key and the sto
 
 `NotStored` (pruned pointer row, absent object) means the `api_response_cache` row is a lie, so `ChessComClient.loadAndDecode` drops it. `Unavailable` (store error *or* deadline breach) means the row is still accurate and still holds the ETag and `max-age`, so it is **kept**: invalidating would spend a transient outage's worth of validators permanently, leaving every URL touched during it to pay a full unconditional GET after recovery instead of a 304.
 
-Either way the refetch is unconditional — a conditional GET could return 304 and leave us with metadata and still no body — and the refetch's own `upsertWithBody` no-ops while the store is down, so the preserved row self-heals on the first successful put. `BodyRead.toOption` exists for callers where the distinction genuinely does not matter (`ApiFetchFailure.selectRecent`'s audit display); cache code pattern-matches.
+Either way the refetch is unconditional — a conditional GET could return 304 and leave us with metadata and still no body — and the refetch's own `upsertWithBody` no-ops while the store is down, so the preserved row self-heals on the first successful put. `BodyRead.toOption` exists for callers where the distinction genuinely does not matter (`ApiFetchFailure.selectRecent`, the tests' read-back of the audit table, which operators read with SQL); cache code pattern-matches.
 
 ### Health reporting is separate from degradation policy
 

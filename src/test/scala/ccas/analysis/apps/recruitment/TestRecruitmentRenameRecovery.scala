@@ -515,7 +515,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     for {
       runId <- seedRenameHistoryAndRun
       // The row the evaluation under the player's other name already wrote.
-      _ <- RecruitmentCandidate.insert(
+      _ <- RecruitmentCandidate.insertIfNew(
         RecruitmentCandidate(
           runId = runId,
           playerId = pid,

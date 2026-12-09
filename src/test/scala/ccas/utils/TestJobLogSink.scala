@@ -54,12 +54,12 @@ object TestJobLogSink extends ZIOSpecDefault {
     JobLogSink.currentSink.get.map(sink => assertTrue(sink eq JobLogSink.StdoutSink))
   }
 
-  private def testFileSinkAppendsLines = test("FileSink.write appends each line as a separate line to its file") {
+  private def testFileSinkAppendsLines = test("FileSink appends each line as a separate line to its file") {
     captureStdout(
       for {
         dir  <- tempLogDir
         sink <- FileSink.make(dir, "job-append")
-        _    <- ZIO.foreachDiscard(List("first", "second"))(sink.write)
+        _    <- ZIO.foreachDiscard(List("first", "second"))(line => ZIO.succeed(sink.writeFileSync(line)))
         path = dir.resolve("job-append.log")
         lines <- ZIO.attempt(Files.readAllLines(path).asScala.toList)
       } yield assertTrue(lines == List("first", "second"))

@@ -509,7 +509,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
             row(runId, PlayerId(220), CandidateOutcome.Deferred, None),
             row(runId, PlayerId(221), CandidateOutcome.Error, None)
           )
-        )(RecruitmentCandidate.insert)
+        )(RecruitmentCandidate.insertIfNew)
         counts <- RecruitmentCandidate.selectRejectionCountsByRun(runId)
       } yield assertTrue(
         counts.toSet == Set(

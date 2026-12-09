@@ -63,7 +63,7 @@ object ClubSlugRenameResolver {
   def fetchOrRecover(
     client: ChessComClient,
     slug: ClubSlug,
-    clubIdHint: Option[ClubId] = None
+    clubIdHint: Option[ClubId]
   ): RIO[PostgresClient, ResolvedClub] =
     ApiClub.get(client, slug).map(ResolvedClub.fromApi).catchSome { case e: ReportedNotFound =>
       resolveAndPersist(client, slug, clubIdHint).someOrFail(e)
