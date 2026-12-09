@@ -35,7 +35,7 @@ Start the bug hunt with the built-in `/code-review`, at an effort level scaled t
 
 - bugs, including the edge cases no test reaches
 - security, when the change alters the server's HTTP routes, the handling of a secret, or what a shell script does: run the built-in `/security-review` as well. Its diff covers commits only (seen 2026-12-05), so when it comes back empty, apply its method to the working-tree diff yourself; once it shows uncommitted work, drop this workaround
-- claims: every statement the change makes about how the code behaves, in prose or comments, checked against the code rather than memory; absolutes (every, never, only, always) first, since false claims cluster there
+- claims: every statement the change makes about how the code behaves, in prose or comments, checked against the code rather than memory; for a claim that something is checked or guaranteed, also what it leaves out, since a check covers only the inputs that reach it; absolutes (every, never, only, always) first, since false claims cluster there
 - inconsistencies: names, behaviour or prose that disagree with the code around them
 - duplications and redundancies, in tests as much as in main code
 - inefficiencies `/simplify` cannot know of: extra queries, extra round trips to Chess.com, work repeated per row
