@@ -22,7 +22,8 @@ import ccas.utils.sql.FreshSchemaLayer
 object TestMembershipAppNetworkOutage extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestMembershipAppNetworkOutage")(
-    testClassifyDisappearedOutageStopsTheRun
+    testClassifyDisappearedOutageStopsTheRun,
+    testANewNamesOutageStopsTheRun
   ).provideShared(
     FreshSchemaLayer(schema = "test_membership_app_network_outage", onInit = Tables.ensureTables),
     ZLayer.succeed(ProgressDisplay.make(enabled = false)),
@@ -43,7 +44,33 @@ object TestMembershipAppNetworkOutage extends ZIOSpecDefault {
       )
       for {
         client <- TestChessComClientSupport.networkDownClient
-        exit   <- MembershipClassify.classifyDisappeared(client, storedRoster, Set.empty, Map.empty, Times.t2).exit
+        exit <- MembershipClassify.classifyDisappeared(
+          client,
+          storedRoster,
+          resolvedIds = Set.empty,
+          held = Set.empty,
+          rosterRead = true,
+          apiMap = Map.empty,
+          Times.t2
+        ).exit
+      } yield assertTrue(isOutage(exit))
+    }
+
+  // A failed read of a new name leaves it unread, so this guards the outage from reading as one (ADR 0036).
+  private def testANewNamesOutageStopsTheRun =
+    test("an outage while reading a new name on the roster stops the run") {
+      for {
+        client <- TestChessComClientSupport.networkDownClient
+        exit <- MembershipClassify
+          .classifyApiMembers(
+            client,
+            clubId,
+            Map(Username("newbie") -> Times.t1.getEpochSecond),
+            emptyStoredRoster,
+            Times.t2,
+            trustUsernames = true
+          )
+          .exit
       } yield assertTrue(isOutage(exit))
     }
 }

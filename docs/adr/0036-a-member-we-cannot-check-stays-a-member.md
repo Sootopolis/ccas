@@ -1,6 +1,6 @@
 # A member we cannot check stays a member, and their row holds when they were last listed
 
-**Status:** Accepted, 2026-12-10 (#606). Amends [0021](0021-membership-ends-are-windows.md): an open row can hold the last roster that listed it. Amends [0010](0010-rename-recovery-for-usernames-and-club-slugs.md): in Membership, a rename resolution that cannot tell leaves the member unchecked rather than failing the run.
+**Status:** Accepted, 2026-12-10 (#606). Amends [0021](0021-membership-ends-are-windows.md): an open row can hold the last roster that listed it. Amends [0010](0010-rename-recovery-for-usernames-and-club-slugs.md): in Membership, a rename resolution that cannot tell leaves the member unchecked rather than failing the run. Amended by #609: a new name on the roster whose profile cannot be read is left out of the save, rather than failing the run.
 
 ## Context
 
@@ -16,6 +16,8 @@ In the 30 days `api_fetch_failure` kept on 2026-12-10, no profile read failed ot
 
 **An open row holds the last roster that listed it.** `club_member.last_listed` is set when a run leaves an open row unchecked, to when the player was last known in (the last roster that listed them, or else the row's start), and only on an open row (`club_member_last_listed`). A later unchecked run keeps the first date. A run that ends or hides the row dates that from it, and clears it. A roster listing the player again clears it with no event, since the membership never stopped, even for a player whose verdict is refused ([0027](0027-a-verdict-the-rows-cannot-hold-is-refused.md)): the roster lists them all the same. A hidden row the roster should list, a reopened account's, already holds its date in `last_seen`, so an unchecked run leaves it as it is.
 
+**A name the run cannot read is left out.** A roster name we hold for no listed member is read to find whose it is. If that read or its rename recovery fails, including a reported 404 with no rename found, which says only that nobody holds the name now, nothing is stored for the entry. It is reported under `[NOT CHECKED]`, and the next run, finding the name still unknown, reads it again. Its join, once read, is the roster's own `joined`, so the coverage this run records does not date it. While such a name stands, a member the roster dropped whose rename is not found is unchecked rather than unresolvable, since the name may be theirs; so is a member listed under the name we hold at a join that would end their open row, since whoever took a name they gave up would be listed so; and a closed account with a row in the club that holds the unread name is not settled from a kept club list ([0022](0022-a-closure-hides-a-membership.md)): the roster lists it. A member the rename search then finds listed under that name lets go of a held date, as any member the roster lists does, and the name is no longer reported.
+
 ## Alternatives rejected
 
 - **Write `last_seen` on the open row.** That is the hidden shape: member counts would drop the player at that date, the date-range report would read a closure, and a return would be reported as an account reopening.
@@ -25,5 +27,6 @@ In the 30 days `api_fetch_failure` kept on 2026-12-10, no profile read failed ot
 ## Consequences
 
 - An unchecked member is reported on every run until one can tell, which shows how long a failure has lasted.
-- A **new** name on the roster whose profile cannot be read still fails the club's run: it has no player id yet, so no row can hold it.
+- A name the roster keeps listing that no run can read holds, for as long as it stands, every leaver whose rename is not found, and every member listed under the name we hold at a later join. Each run reports the name, so a hold that lasts shows.
+- A date-range report a completed run covers misses a join that run could not read, until a later run records it. Recruitment skips the roster's names as it fetches them, not our rows, so it does not invite such a member. History picks its players from the rows, so it leaves such a member's matches out until a run records them.
 - Rolling back means dropping `last_listed` before an older binary runs: it would end an unchecked row without clearing it, which the constraint refuses. The held dates are lost, and those leaves are dated from the club's latest roster, as before.

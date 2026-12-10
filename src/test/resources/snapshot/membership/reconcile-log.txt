@@ -42,6 +42,7 @@
 [INFO hh:mm:ss]   liam — old username: liam-old
 
 [INFO hh:mm:ss] [NOT CHECKED]
+[INFO hh:mm:ss]   yara — listed as joined at 2025-07-01T00:00:00Z — could not tell who they are: HTTP 500 for: https://api.chess.com/pub/player/yara — left out of this save, read again next run
 [INFO hh:mm:ss]   nina — last seen at 2025-06-02T00:00:00Z — could not tell why: ERROR: canceling statement due to statement timeout Where: SQL statement — still a member, checked again next run
 
 [INFO hh:mm:ss] [ACCOUNT STATUS CHANGE]

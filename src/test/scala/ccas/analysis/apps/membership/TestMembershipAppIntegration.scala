@@ -293,6 +293,13 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testUsernameChangeAndStatusChange,
     testTrustModeKnownPlayerJoins,
     testTrustUsernamesFalseBypassesLookup,
+    testANewNameAnswering500IsLeftUnread,
+    testANewNameWithAnUnreportedNotFoundIsLeftUnread,
+    testANewNameNotFoundIsLeftUnread,
+    testANewNameWhoseRenameCannotTellIsLeftUnread,
+    testAClosedAccountListedAgainIsLeftUnreadHeldByItsPlayer,
+    testANameWeHoldAtALaterJoinIsHeldOnlyBesideAnUnreadName,
+    testAFormerMemberBesideAnUnreadNameIsPlaced,
     testAnyListedJoinLeavesRowsValidAndApart,
     testAnyPlacedJoinPassesTheCheck
   )
@@ -704,9 +711,157 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         storedRoster = storedRoster,
         now = Times.t2,
         trustUsernames = false
-      ).exit
-    } yield assertTrue(result.isFailure)
+      )
+    } yield assertTrue(
+      // Chess.com was asked, and knew no diana, rather than the name we hold being taken on trust.
+      result.unread.map(entry => (entry.username, entry.heldByOption)) == Chunk((Username("diana"), Some(pid3))),
+      result.resolvedIds.isEmpty
+    )
   }
+
+  // --- A new name the run could not read (ADR 0036) ---
+
+  private val listedBob = activePlayer(pid1, "bob")
+
+  /** What a reconcile holds for a club whose only member is [[listedBob]], and `known` besides. */
+  private def storedRosterOfBob(known: List[Player]) = {
+    val state = MemberState(listedBob, openRow(pid1))
+    emptyStoredRoster.copy(
+      membersByPlayerId = Map(pid1 -> state),
+      membersByUsername = Map(listedBob.username -> state),
+      knownPlayersByUsername = (listedBob :: known).map(player => player.username -> player).toMap
+    )
+  }
+
+  /** Classifies a roster listing [[listedBob]] and `name`, joined at t1, which no listed member holds, with Chess.com
+    * answering the profiles of `profileFailures` with their responses and every other as not found.
+    */
+  private def classifyNewName(name: String, known: List[Player], profileFailures: Map[String, Response]) =
+    for {
+      client <- fakeChessComClient(responses = Map.empty, profileFailures = profileFailures)
+      result <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        Map(listedBob.username -> Times.t0.getEpochSecond, Username(name) -> Times.t1.getEpochSecond),
+        storedRosterOfBob(known),
+        Times.t2,
+        trustUsernames = true
+      )
+    } yield result
+
+  /** Whether `result` classified bob alone, leaving the one entry it could not read, `name`, held by `heldByOption`. */
+  private def leftUnread(result: MembershipClassify.PhaseBResult, name: String, heldByOption: Option[PlayerId]) =
+    result.unread.map(entry => (entry.username, entry.joinedAt, entry.heldByOption)) ==
+      Chunk((Username(name), Times.t1, heldByOption)) &&
+      result.resolvedIds == Set(pid1) &&
+      (result.changes ++ result.newPlayers ++ result.newMemberships ++ result.updatedPlayers).isEmpty
+
+  // bob's open row starts at t0, so a join at t1 under his name would end it: as it would list whoever took the name.
+  private def testANameWeHoldAtALaterJoinIsHeldOnlyBesideAnUnreadName =
+    test(
+      "a member listed under the name we hold at a later join is held, not rejoined, only while the roster lists a " +
+        "name the run could not read"
+    ) {
+      def classify(roster: Map[Username, Long]) =
+        for {
+          client <- fakeChessComClient(responses = Map.empty, profileFailures = Map("newbie" -> serverError))
+          result <- MembershipClassify.classifyApiMembers(
+            client,
+            clubId,
+            roster,
+            storedRosterOfBob(Nil),
+            Times.t2,
+            trustUsernames = true
+          )
+        } yield result
+      val bobLater = listedBob.username -> Times.t1.getEpochSecond
+      for {
+        beside <- classify(Map(bobLater, Username("newbie") -> Times.t1.getEpochSecond))
+        alone  <- classify(Map(bobLater))
+      } yield assertTrue(
+        beside.held == Set(pid1),
+        beside.resolvedIds.isEmpty,
+        (beside.changes ++ beside.newMemberships ++ beside.closedMemberships).isEmpty,
+        beside.unread.map(_.username) == Chunk(Username("newbie")),
+        alone.held.isEmpty,
+        alone.closedMemberships.map(_.playerId) == Chunk(pid1),
+        alone.newMemberships == Chunk(ClubMember.joined(clubId = clubId, playerId = pid1, since = Times.t1))
+      )
+    }
+
+  // carol's ended row runs to t2, so her join at t1 ends it too; Phase C sees only members, so holding her would lose her.
+  private def testAFormerMemberBesideAnUnreadNameIsPlaced =
+    test("a former member listed again beside a name the run could not read is placed, since only a member is held") {
+      val carol = activePlayer(pid3, "carol")
+      val ended = endedRow(playerId = pid3, since = Times.t0, until = Times.t2)
+      for {
+        client <- fakeChessComClient(responses = Map.empty, profileFailures = Map("newbie" -> serverError))
+        result <- MembershipClassify.classifyApiMembers(
+          client,
+          clubId,
+          Map(
+            listedBob.username -> Times.t0.getEpochSecond,
+            carol.username     -> Times.t1.getEpochSecond,
+            Username("newbie") -> Times.t1.getEpochSecond
+          ),
+          storedRosterOfBob(List(carol)).copy(unlistedByPlayerId = Map(pid3 -> List(ended))),
+          Times.t2,
+          trustUsernames = true
+        )
+      } yield assertTrue(
+        result.held.isEmpty,
+        result.resolvedIds == Set(pid1, pid3),
+        result.newMemberships == Chunk(ClubMember.joined(clubId = clubId, playerId = pid3, since = Times.t1))
+      )
+    }
+
+  private def testANewNameAnswering500IsLeftUnread =
+    test("a new name whose profile answers 500 is left unread, and the rest of the roster is classified") {
+      (seedDb() *> classifyNewName("newbie", Nil, Map("newbie" -> serverError))).map { result =>
+        assertTrue(leftUnread(result, "newbie", None), result.unread.forall(_.reason.contains("HTTP 500")))
+      }
+    }
+
+  private def testANewNameWithAnUnreportedNotFoundIsLeftUnread =
+    test("a new name whose profile 404s without Chess.com reporting it is left unread") {
+      (seedDb() *> classifyNewName("newbie", Nil, Map("newbie" -> unreportedNotFound))).map { result =>
+        assertTrue(leftUnread(result, "newbie", None), result.unread.forall(_.reason.contains("HTTP 404")))
+      }
+    }
+
+  // The roster was built before the player renamed, and nothing shows the new name yet.
+  private def testANewNameNotFoundIsLeftUnread =
+    test("a new name Chess.com reports not found, with no rename found, is left unread rather than failing the run") {
+      (seedDb() *> classifyNewName("kev", Nil, Map.empty)).map { result =>
+        assertTrue(
+          leftUnread(result, "kev", None),
+          result.unread.map(_.reason) ==
+            Chunk("Chess.com reports no account under this name, and no rename was found")
+        )
+      }
+    }
+
+  // gus-old reports 404; we hold that gus took gus-new, whose profile answers 500, so the resolution cannot tell.
+  private def testANewNameWhoseRenameCannotTellIsLeftUnread =
+    test("a new name whose rename resolution cannot tell is left unread") {
+      val gus = activePlayer(pid4, "gus-old")
+      for {
+        _ <- seedDb(players = List(gus))
+        _ <- Player.writeBatch(
+          inserted = Nil,
+          updated = List(gus.copy(username = Username("gus-new"), since = Times.t1))
+        )
+        result <- classifyNewName("gus-old", Nil, Map("gus-new" -> serverError))
+      } yield assertTrue(leftUnread(result, "gus-old", None), result.unread.forall(_.reason.contains("gus-new")))
+    }
+
+  private def testAClosedAccountListedAgainIsLeftUnreadHeldByItsPlayer =
+    test("a closed account listed again whose profile cannot be read is left unread, held by the player we know") {
+      val lena = Player(pid3, Times.t0, Username("lena"), Closed, None, Times.t0)
+      (seedDb() *> classifyNewName("lena", List(lena), Map("lena" -> serverError))).map { result =>
+        assertTrue(leftUnread(result, "lena", Some(pid3)))
+      }
+    }
 
   // ==========================================================================
   // Suite H: classifyDisappeared (fake HTTP)
@@ -729,7 +884,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testAnUnreportedNotFoundLeavesTheMemberUnchecked,
     testARenameThatCannotTellLeavesTheMemberUnchecked,
     testAnUncheckedHiddenMemberKeepsItsRow,
-    testAMemberUncheckedTwiceKeepsTheFirstDate
+    testAMemberUncheckedTwiceKeepsTheFirstDate,
+    testAMemberWhoseRenameIsNotFoundStaysWhileANameIsUnread
   )
 
   private def testActivePlayerLeftClub = test("active player left club → LeftClub with now timestamp") {
@@ -751,6 +907,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         client = client,
         storedRoster = storedRoster,
         resolvedIds = Set.empty,
+        held = Set.empty,
+        rosterRead = true,
         apiMap = Map.empty,
         now = Times.t2
       )
@@ -792,7 +950,15 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         responses = Map("bob" -> profile),
         clubsResponses = clubsOption.map("bob" -> _).toMap
       )
-      result <- MembershipClassify.classifyDisappeared(client, storedRoster, Set.empty, Map.empty, Times.t2)
+      result <- MembershipClassify.classifyDisappeared(
+        client,
+        storedRoster,
+        resolvedIds = Set.empty,
+        held = Set.empty,
+        rosterRead = true,
+        apiMap = Map.empty,
+        Times.t2
+      )
     } yield (row, result)
   }
 
@@ -873,26 +1039,12 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       slugs = Set(club.slug),
       knownPlayersByUsername = Map.empty
     )
-    val responses = Map("ed-new" -> profile)
-    val matchJson = apiDailyMatchJson(
-      matchId = matchRefId.value,
-      team1Club = "test-club",
-      team2Club = "other-club",
-      team1Players = List("ed-new" -> 1),
-      team2Players = List("opponent" -> 1)
-    )
-    val matchResponses = Map(matchRefId.value.toString -> matchJson)
+    val responses      = Map("ed-new" -> profile)
+    val matchResponses = Map(matchRefId.value.toString -> matchShowing("ed-new"))
     // The resolver's Tier B board-endpoint trick fetches /pub/match/{id}/{board} and reads the surviving username
     // after eliminating the opposing side. Provide a fixture where ed-new (the renamed player) appears as team1's
     // board-1 occupant alongside `opponent`.
-    val boardResponses = Map(
-      (matchRefId.value.toString, "1") -> apiMatchBoardJson(
-        matchId = matchRefId.value,
-        board = 1,
-        team1Username = "ed-new",
-        team2Username = "opponent"
-      )
-    )
+    val boardResponses = Map((matchRefId.value.toString, "1") -> boardShowing("ed-new"))
 
     for {
       _ <- seedDb(players = List(player), members = List(mem), matchRefs = List(ref))
@@ -908,16 +1060,32 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         client = client,
         storedRoster = storedRoster,
         resolvedIds = Set.empty,
+        held = Set.empty,
+        rosterRead = true,
         apiMap = apiMap,
         now = Times.t2
       )
     } yield result
   }
 
+  /** The match at [[matchRefId]], with `name` on the test club's board 1 against `opponent`. */
+  private def matchShowing(name: String) =
+    apiDailyMatchJson(
+      matchId = matchRefId.value,
+      team1Club = "test-club",
+      team2Club = "other-club",
+      team1Players = List(name -> 1),
+      team2Players = List("opponent" -> 1)
+    )
+
+  /** Board 1 of [[matchShowing]]. */
+  private def boardShowing(name: String) =
+    apiMatchBoardJson(matchId = matchRefId.value, board = 1, team1Username = name, team2Username = "opponent")
+
   private val edNewProfile = apiPlayerJson(playerId = 105, username = "ed-new")
 
   private def testMatchRefFallbackRenamedStillInClub =
-    test("matchRefFallback: renamed player still in club → no LeftClub, membership not closed") {
+    test("matchRefFallback: renamed player still in club → no LeftClub, membership not closed, listed after all") {
       runMatchRefFallbackRenamed(
         apiMap = Map(Username("ed-new") -> Times.t0.getEpochSecond),
         storedStatus = Active,
@@ -931,7 +1099,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           changes.exists(_.isInstanceOf[UsernameChange]),
           !changes.exists(_.isInstanceOf[LeftClub]),
           result.updatedPlayers.head.username == Username("ed-new"),
-          result.closedMemberships.isEmpty
+          result.closedMemberships.isEmpty,
+          result.listed == Map(Username("ed-new") -> pid5)
         )
       }
     }
@@ -952,7 +1121,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           changes.exists(_.isInstanceOf[LeftClub]),
           result.updatedPlayers.head.username == Username("ed-new"),
           result.closedMemberships.nonEmpty,
-          result.closedMemberships.head.until.contains(Times.t2)
+          result.closedMemberships.head.until.contains(Times.t2),
+          result.listed.isEmpty
         )
       }
     }
@@ -1021,6 +1191,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         client = client,
         storedRoster = storedRoster,
         resolvedIds = Set.empty,
+        held = Set.empty,
+        rosterRead = true,
         apiMap = Map.empty,
         now = Times.t2
       )
@@ -1050,6 +1222,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         client = client,
         storedRoster = storedRoster,
         resolvedIds = Set.empty,
+        held = Set.empty,
+        rosterRead = true,
         apiMap = Map.empty,
         now = Times.t2
       )
@@ -1078,6 +1252,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         client = client,
         storedRoster = storedRoster,
         resolvedIds = Set(pid0),
+        held = Set.empty,
+        rosterRead = true,
         apiMap = Map.empty,
         now = Times.t2
       )
@@ -1103,6 +1279,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         client = client,
         storedRoster = storedRosterOfAlice(List(row), Some(rosterBefore)),
         resolvedIds = Set.empty,
+        held = Set.empty,
+        rosterRead = true,
         apiMap = Map.empty,
         now = Times.t2
       )
@@ -1184,6 +1362,33 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       }
     }
 
+  // alice's held name reports 404 and no rename turns up, but the roster lists alice2, which could not be read.
+  private def testAMemberWhoseRenameIsNotFoundStaysWhileANameIsUnread =
+    test(
+      "a disappeared member whose rename is not found stays unchecked while the roster lists a name the run " +
+        "could not read"
+    ) {
+      for {
+        _      <- seedDb(players = List(listedAlice), members = List(openRow(pid0)))
+        client <- fakeChessComClient(responses = Map.empty, failures = Set("alice"))
+        result <- MembershipClassify.classifyDisappeared(
+          client = client,
+          storedRoster = storedRosterOfAlice(List(openRow(pid0)), Some(rosterBefore)),
+          resolvedIds = Set.empty,
+          held = Set.empty,
+          rosterRead = false,
+          apiMap = Map(Username("alice2") -> Times.t0.getEpochSecond),
+          now = Times.t2
+        )
+      } yield assertTrue(
+        result.changes.flatMap(_.changes) == uncheckedIn(result),
+        uncheckedIn(result).map(_.lastSeen) == Chunk(rosterBefore),
+        uncheckedIn(result).forall(_.reason.contains("may be theirs")),
+        result.uncheckedMemberships == Chunk(openRow(pid0).copy(lastListed = Some(rosterBefore))),
+        result.closedMemberships.isEmpty
+      )
+    }
+
   // ==========================================================================
   // Suite I: reconcile (end-to-end)
   // ==========================================================================
@@ -1253,7 +1458,13 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testAnUncheckedMemberWhoClosedIsHiddenBeforeIt,
     testAnUncheckedMemberListedAgainHoldsNothing,
     testAnUncheckedMemberListedAtAnEarlierJoinHoldsNothing,
-    testAnUncheckedMemberWhoRejoinedEndsBeforeIt
+    testAnUncheckedMemberWhoRejoinedEndsBeforeIt,
+    testANewNameLeftUnreadWhileTheRestSaves,
+    testANewNameLeftUnreadIsRecordedOnceRead,
+    testAMemberUnderAnUnreadNameStaysUntilItIsRead,
+    testAMemberTheRenameSearchFindsListedLetsGoOfTheDate,
+    testAClosedAccountListedAgainUnreadKeepsItsRows,
+    testAMemberWhoseNameMayHavePassedKeepsTheirRow
   )
 
   /** Chess.com for the test club: `roster` as its members with when each joined, and `profiles` as the players it
@@ -1288,7 +1499,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     onRosterFetch: UIO[Any],
     onProfileFetch: UIO[Any]
   ): Routes[Any, Response] = {
-    val notFound = Response.json("""{"code": 0, "message": "Resource \"\" not found."}""").status(Status.NotFound)
+    val notFound = reportedNotFound
     Routes(
       Method.GET / "pub" / "club" / string("slug") / "members" -> handler { (_: String, _: Request) =>
         onRosterFetch.as(Response.json(apiClubMembersJson(roster.map((name, joined) => (name, joined.getEpochSecond)))))
@@ -1344,6 +1555,15 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       ) *> ClubRosterCoverage.observe(clubId, uncheckedObserved) *>
       completedRun(startedAt = uncheckedObserved, completedAt = uncheckedObserved.plusSeconds(60))
 
+  /** alice's open row, the roster at [[aliceLastListed]] that listed her as the club's coverage, and that run as the
+    * last report.
+    */
+  private def seedAliceListed =
+    deleteRuns *>
+      seedDb(players = List(activePlayer(pid0, "alice")), members = List(openRow(pid0))) *>
+      ClubRosterCoverage.observe(clubId, aliceLastListed) *>
+      completedRun(startedAt = aliceLastListed, completedAt = aliceLastListed.plusSeconds(60))
+
   private def testAnUncheckedMemberStaysWhileTheRestSaves =
     test("a disappeared member whose profile answers 500 stays a member while the rest of the roster saves") {
       val routes = clubRoutesRunning(
@@ -1355,10 +1575,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         onProfileFetch = ZIO.unit
       )
       for {
-        _      <- deleteRuns
-        _      <- seedDb(players = List(activePlayer(pid0, "alice")), members = List(openRow(pid0)))
-        _      <- ClubRosterCoverage.observe(clubId, aliceLastListed)
-        _      <- completedRun(startedAt = aliceLastListed, completedAt = aliceLastListed.plusSeconds(60))
+        _      <- seedAliceListed
         result <- reconcileWith(routes, RunTrigger.Cli)
         rows   <- ClubMember.selectClub(clubId)
         now    <- Clock.instant
@@ -1443,6 +1660,212 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           openRow(pid0).copy(lastSeen = Some(aliceLastListed), until = Some(Times.t1)),
           ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t1)
         )
+      )
+    }
+
+  // --- A new name the run could not read, across runs (ADR 0036) ---
+
+  /** The test club listing `roster`, with `profiles` as the players it knows by name, and `name`'s profile answered
+    * with `answer`: a failure, or the profile.
+    */
+  private def rosterAnswering(
+    roster: List[(String, Instant)],
+    profiles: Map[String, String],
+    name: String,
+    answer: Either[Response, String]
+  ) =
+    clubRoutesRunning(
+      roster = roster,
+      profiles = profiles ++ answer.toOption.map(name -> _),
+      clubLists = Map.empty,
+      profileFailures = answer.left.toOption.map(name -> _).toMap,
+      onRosterFetch = ZIO.unit,
+      onProfileFetch = ZIO.unit
+    )
+
+  /** The test club listing bob since t1 and newbie since t2, newbie's profile answered with `newbie`. */
+  private def rosterWithNewbie(newbie: Either[Response, String]) =
+    rosterAnswering(List("bob" -> Times.t1, "newbie" -> Times.t2), Map(profileOf(pid1, "bob")), "newbie", newbie)
+
+  private def testANewNameLeftUnreadWhileTheRestSaves =
+    test(
+      "a new name whose profile answers 500 is left out while the rest of the roster saves, and is reported under " +
+        "[NOT CHECKED]"
+    ) {
+      for {
+        _         <- deleteRuns
+        _         <- seedDb()
+        result    <- reconcileWith(rosterWithNewbie(Left(serverError)), RunTrigger.Cli)
+        rows      <- ClubMember.selectClub(clubId)
+        completed <- MembershipRun.selectLatestCompleted(clubId)
+        output = reconciliationText(result)
+      } yield assertTrue(
+        rows == List(ClubMember.joined(clubId = clubId, playerId = pid1, since = Times.t1)),
+        result.newPlayers.map(_.playerId) == Chunk(pid1),
+        completed.nonEmpty,
+        output.contains(
+          s"[NOT CHECKED]\n  newbie — listed as joined at ${Times.t2} — could not tell who they are: HTTP 500 for: "
+        ),
+        output.contains("/pub/player/newbie — left out of this save, read again next run\n")
+      )
+    }
+
+  private def testANewNameLeftUnreadIsRecordedOnceRead =
+    test(
+      "a new name left out is recorded by the next run that reads it, joined at the date the roster gives, and " +
+        "named as a join"
+    ) {
+      for {
+        _      <- deleteRuns
+        _      <- seedDb()
+        _      <- reconcileWith(rosterWithNewbie(Left(serverError)), RunTrigger.Cli)
+        result <- reconcileWith(rosterWithNewbie(Right(profileOf(pid2, "newbie")._2)), RunTrigger.Cli)
+        rows   <- ClubMember.selectClub(clubId)
+      } yield assertTrue(
+        rows.toSet == Set(
+          ClubMember.joined(clubId = clubId, playerId = pid1, since = Times.t1),
+          ClubMember.joined(clubId = clubId, playerId = pid2, since = Times.t2)
+        ),
+        result.unread.isEmpty,
+        result.rosterMovement.gains == Set(pid2),
+        reconciliationText(result).contains(s"[JOINED]\n  newbie — at ${Times.t2}\n")
+      )
+    }
+
+  // alice took the name alice2, whose profile answers 500; nothing shows the rename, so only the roster says she stays.
+  private def testAMemberUnderAnUnreadNameStaysUntilItIsRead =
+    test(
+      "a member listed under a new name that cannot be read, whose rename is not found, stays a member until a run " +
+        "reads the name"
+    ) {
+      def roster(alice2: Either[Response, String]) =
+        rosterAnswering(List("alice2" -> Times.t0), Map.empty, "alice2", alice2)
+      for {
+        _         <- seedAliceListed
+        unchecked <- reconcileWith(roster(Left(serverError)), RunTrigger.Cli)
+        heldRows  <- ClubMember.selectClub(clubId)
+        read      <- reconcileWith(roster(Right(profileOf(pid0, "alice2")._2)), RunTrigger.Cli)
+        rows      <- ClubMember.selectClub(clubId)
+      } yield assertTrue(
+        heldRows == List(openRow(pid0).copy(lastListed = Some(aliceLastListed))),
+        unchecked.changes.flatMap(_.changes).map(_.getClass.getSimpleName) == Chunk("Unchecked"),
+        rows == List(openRow(pid0)),
+        read.changes.flatMap(_.changes).map(_.getClass.getSimpleName) == Chunk("UsernameChange")
+      )
+    }
+
+  // Only a read of alice2 that fails and then answers reaches this: the roster's read fails, the rename search's works.
+  private def testAMemberTheRenameSearchFindsListedLetsGoOfTheDate =
+    test(
+      "a member the rename search finds listed under a name the run could not first read lets go of the date an " +
+        "earlier run held"
+    ) {
+      val ref      = PlayerMatchRef(playerId = pid0, matchId = matchRefId, isLive = false, isTeam1 = true, boardIdx = 1)
+      val matchId  = matchRefId.value.toString
+      val notFound = reportedNotFound
+      def routes(alice2Reads: Ref[Int]): Routes[Any, Response] =
+        Routes(
+          Method.GET / "pub" / "club" / string("slug") / "members" -> handler { (_: String, _: Request) =>
+            Response.json(apiClubMembersJson(List("alice2" -> Times.t0.getEpochSecond)))
+          },
+          Method.GET / "pub" / "club" / string("slug") -> handler { (slug: String, _: Request) =>
+            Response.json(apiClubJson(ClubId.unwrap(clubId), slug))
+          },
+          Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
+            if (username == "alice2") {
+              alice2Reads.getAndUpdate(_ + 1).map { reads =>
+                if (reads == 0) { serverError }
+                else { Response.json(profileOf(pid0, "alice2")._2) }
+              }
+            } else { ZIO.succeed(notFound) }
+          },
+          Method.GET / "pub" / "match" / string("id") -> handler { (id: String, _: Request) =>
+            if (id == matchId) { Response.json(matchShowing("alice2")) }
+            else { notFound }
+          },
+          Method.GET / "pub" / "match" / string("id") / string("board") -> handler {
+            (id: String, boardIdx: String, _: Request) =>
+              if (id == matchId && boardIdx == "1") { Response.json(boardShowing("alice2")) }
+              else { notFound }
+          }
+        )
+      for {
+        _      <- seedAliceUnchecked
+        _      <- PlayerMatchRef.upsert(ref)
+        reads  <- Ref.make(0)
+        result <- reconcileWith(routes(reads), RunTrigger.Cli)
+        rows   <- ClubMember.selectClub(clubId)
+        name   <- PlayerName.selectCurrentName(pid0)
+      } yield assertTrue(
+        rows == List(openRow(pid0)),
+        name.contains(Username("alice2")),
+        // Read in the end, alice2 is no longer reported as a name the run could not read.
+        result.unread.isEmpty,
+        result.changes.flatMap(_.changes).map(_.getClass.getSimpleName) == Chunk("UsernameChange")
+      )
+    }
+
+  // alice took alice2, whose profile first answers 500, and bob took the name she gave up, joining later.
+  private def testAMemberWhoseNameMayHavePassedKeepsTheirRow =
+    test(
+      "a member whose name we hold is listed at a later join beside a name the run could not read keeps their row, " +
+        "held unchecked, until the name reads as theirs"
+    ) {
+      def roster(alice2: Either[Response, String]) =
+        rosterAnswering(
+          List("alice" -> Times.t2, "alice2" -> Times.t0),
+          Map(profileOf(pid1, "alice")),
+          "alice2",
+          alice2
+        )
+      for {
+        _        <- seedAliceListed
+        held     <- reconcileWith(roster(Left(serverError)), RunTrigger.Cli)
+        heldRows <- ClubMember.selectClub(clubId)
+        read     <- reconcileWith(roster(Right(profileOf(pid0, "alice2")._2)), RunTrigger.Cli)
+        rows     <- ClubMember.selectClub(clubId)
+        name     <- PlayerName.selectCurrentName(pid0)
+      } yield assertTrue(
+        heldRows == List(openRow(pid0).copy(lastListed = Some(aliceLastListed))),
+        held.changes.flatMap(_.changes).map(_.getClass.getSimpleName) == Chunk("Unchecked"),
+        held.unread.map(_.username) == Chunk(Username("alice2")),
+        reconciliationText(held).contains("the roster lists the name we hold for them at a later join"),
+        rows == List(openRow(pid0)),
+        name.contains(Username("alice2")),
+        read.changes.flatMap(_.changes).map(_.getClass.getSimpleName) == Chunk("UsernameChange")
+      )
+    }
+
+  // erin's account reopened, but her profile answers 500, so all we know is that the roster lists the name we hold.
+  private def testAClosedAccountListedAgainUnreadKeepsItsRows =
+    test(
+      "a closed account listed again whose profile cannot be read keeps its rows, whatever its kept club list says"
+    ) {
+      val erin  = Player(pid4, Times.t0, Username("erin"), Closed, None, Times.t1)
+      val ended = endedRow(playerId = pid4, since = Times.t0, until = Times.t1)
+      val kept = PlayerClubList(
+        playerId = pid4,
+        fetchedAt = Times.t2,
+        lastOnlineOption = Some(Times.t1),
+        clubs = Map(club.slug -> Times.t0)
+      )
+      val routes = clubRoutesRunning(
+        roster = List("erin" -> Times.t0),
+        profiles = Map.empty,
+        clubLists = Map.empty,
+        profileFailures = Map("erin" -> serverError),
+        onRosterFetch = ZIO.unit,
+        onProfileFetch = ZIO.unit
+      )
+      for {
+        _      <- seedDb(players = List(erin), members = List(ended))
+        _      <- PlayerClubList.save(kept)
+        result <- reconcileWith(routes, RunTrigger.Cli)
+        rows   <- ClubMember.selectClub(clubId)
+      } yield assertTrue(
+        rows == List(ended),
+        result.unread.map(_.heldByOption) == Chunk(Some(pid4)),
+        result.settlement.hidden.isEmpty
       )
     }
 
@@ -2745,7 +3168,15 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         rows   <- ClubMember.selectClub(clubId)
         stored <- MembershipApp.loadStoredRoster(clubId)
         client <- fakeChessComClient(Map("rita" -> profile))
-        next   <- MembershipClassify.classifyDisappeared(client, stored, Set.empty, Map.empty, nextSeen)
+        next <- MembershipClassify.classifyDisappeared(
+          client,
+          stored,
+          resolvedIds = Set.empty,
+          held = Set.empty,
+          rosterRead = true,
+          apiMap = Map.empty,
+          nextSeen
+        )
         checked = MembershipVerdictCheck(stored, nothingListed, next, noSettlement)
       } yield assertTrue(
         rows == List(row),

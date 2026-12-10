@@ -198,15 +198,33 @@ private[membership] object MembershipReport {
       details = details
     )
 
-  /** A reconcile's changes to members, then what closed accounts' kept club lists showed, as the events they record. */
+  /** A reconcile's changes to members, then what closed accounts' kept club lists showed, as the events they record,
+    * and the roster entries it could not read.
+    */
   private def reconciliationLines(
     result: ReconciliationResult,
     invitations: Map[PlayerId, List[Instant]]
   ): List[ReportLine] = {
     val runStartOption = Some(result.startedAt)
     memberLines(result.changes.toList, invitations, runStartOption) ++
-      memberLines(settlementChanges(result.settlement), Map.empty, runStartOption)
+      memberLines(settlementChanges(result.settlement), Map.empty, runStartOption) ++
+      result.unread.toList.map(unreadLine)
   }
+
+  /** A roster entry nothing was stored for, as it could not be told who it is (ADR 0036). */
+  private def unreadLine(entry: UnreadEntry): ReportLine =
+    ReportLine(
+      section = Section.Unchecked,
+      subject = entry.username.value,
+      timestamp = entry.joinedAt,
+      details = List(
+        s"listed as joined at ${entry.joinedAt}",
+        s"could not tell who they are: ${oneLine(entry.reason)}",
+        "left out of this save, read again next run"
+      )
+    )
+
+  private def oneLine(reason: String): String = reason.linesIterator.map(_.trim).filter(_.nonEmpty).mkString(" ")
 
   /** The latest of `invites` that could have led to `change`: none sent after it, nor, for a rejoin, before the player
     * was last known to be in the membership before it.
@@ -290,7 +308,7 @@ private[membership] object MembershipReport {
   private def uncheckedDetails(lastSeen: Instant, reason: String): List[String] =
     List(
       s"last seen at $lastSeen",
-      s"could not tell why: ${reason.linesIterator.map(_.trim).filter(_.nonEmpty).mkString(" ")}",
+      s"could not tell why: ${oneLine(reason)}",
       "still a member, checked again next run"
     )
 
@@ -406,9 +424,9 @@ private[membership] object MembershipReport {
     s"${verdict.username} — ${sawPart}recording it would $breaks"
   }
 
-  /** Warns of each join date that conflicts with our record (ADR 0026), each verdict refused (ADR 0027) and each
-    * member the run could not check (ADR 0036). Only a Membership reconcile prints its report, so without this another
-    * job's reconcile, or one a report runs first, would not say.
+  /** Warns of each join date that conflicts with our record (ADR 0026), each verdict refused (ADR 0027), and each
+    * member or roster entry the run could not check (ADR 0036). Only a Membership reconcile prints its report, so
+    * without this another job's reconcile, or one a report runs first, would not say.
     */
   def warnOfWhatWasNotRecorded(result: ReconciliationResult): UIO[Unit] =
     ZIO.foreachDiscard(result.unsettledJoins) { join =>
@@ -419,9 +437,9 @@ private[membership] object MembershipReport {
       ZIO.logWarning(s"${Section.Unchecked.label} $line")
     }
 
-  /** Each member the reconcile could not check, as its report names them. */
+  /** Each member, and each roster entry, the reconcile could not check, as its report names them. */
   private def uncheckedMembers(result: ReconciliationResult): List[String] =
-    memberLines(result.changes.toList, Map.empty, Some(result.startedAt))
+    reconciliationLines(result, invitations = Map.empty)
       .filter(_.section == Section.Unchecked)
       .map(_.text)
 

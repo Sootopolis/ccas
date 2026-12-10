@@ -91,7 +91,9 @@ object TestMembershipAppSupport {
     newMemberships = Chunk.empty,
     closedMemberships = Chunk.empty,
     reopenedMemberships = Chunk.empty,
-    unsettledJoins = Chunk.empty
+    unsettledJoins = Chunk.empty,
+    unread = Chunk.empty,
+    held = Set.empty
   )
 
   val nothingDisappeared: PhaseCResult = PhaseCResult(
@@ -100,7 +102,8 @@ object TestMembershipAppSupport {
     archivedSnapshots = Chunk.empty,
     closedMemberships = Chunk.empty,
     hiddenMemberships = Chunk.empty,
-    uncheckedMemberships = Chunk.empty
+    uncheckedMemberships = Chunk.empty,
+    listed = Map.empty
   )
 
   /** A player's club list: each club by slug, with when they joined it. */
@@ -112,6 +115,9 @@ object TestMembershipAppSupport {
 
   // Mirrors Chess.com's canonical "not found." 404 body so HttpStatusException.classify dispatches to ReportedNotFound.
   private val notFoundBody: String = """{"code": 0, "message": "Resource \"\" not found."}"""
+
+  /** Chess.com's 404 reporting that what was asked for does not exist (ADR 0019). */
+  val reportedNotFound: Response = Response.json(notFoundBody).copy(status = Status.NotFound)
 
   /** A 404 whose body is not Chess.com's "not found.", which is a malfunction rather than an answer (ADR 0019). */
   val unreportedNotFound: Response =

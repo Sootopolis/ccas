@@ -94,6 +94,16 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
       )
   )
 
+  /** A name on the roster that no listed member holds, whose profile could not be read. */
+  private val unread = Chunk(
+    UnreadEntry(
+      username = Username("yara"),
+      joinedAt = TestTimes.t2,
+      heldByOption = None,
+      reason = "HTTP 500 for: https://api.chess.com/pub/player/yara"
+    )
+  )
+
   /** alice and carol were invited; bob joined uninvited. */
   private val invitations = {
     val invitedAt = Map("alice" -> TestTimes.t1, "carol" -> TestTimes.t0)
@@ -181,6 +191,7 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
     newPlayers = Chunk.empty,
     updatedPlayers = Chunk.empty,
     unsettledJoins = unsettledJoins,
+    unread = unread,
     refused = refused,
     settlement = settlement,
     rosterMovement = RosterMovement(before = onRoster(1 to 40), after = onRoster(3 to 44)),
@@ -194,6 +205,7 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
     newPlayers = Chunk.empty,
     updatedPlayers = Chunk.empty,
     unsettledJoins = Chunk.empty,
+    unread = Chunk.empty,
     refused = Chunk.empty,
     settlement = noSettlement,
     rosterMovement = RosterMovement(before = onRoster(1 to 40), after = onRoster(1 to 40)),

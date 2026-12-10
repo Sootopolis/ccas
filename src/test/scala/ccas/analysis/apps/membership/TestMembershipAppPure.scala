@@ -547,11 +547,13 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       conflict = MemberRowConflict.SameStart(ritasRow),
       unreported = Chunk.empty
     )
+    val bUnread = UnreadEntry(Username("sid"), Times.t0, heldByOption = None, reason = "a reason")
     val phaseB = nothingListed.copy(
       changes = Chunk(bChange),
       newPlayers = Chunk(bPlayer),
       updatedPlayers = Chunk(bUpdated),
-      unsettledJoins = Chunk(bUnsettled)
+      unsettledJoins = Chunk(bUnsettled),
+      unread = Chunk(bUnread)
     )
     val phaseC = nothingDisappeared.copy(changes = Chunk(cChange), updatedPlayers = Chunk(cUpdated))
     val result = MembershipApp.mergeResults(
@@ -571,6 +573,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       result.newPlayers == Chunk(bPlayer),
       result.updatedPlayers == Chunk(bUpdated, cUpdated),
       result.unsettledJoins == Chunk(bUnsettled),
+      result.unread == Chunk(bUnread),
       result.refused == Chunk(refused)
     )
   }
@@ -607,6 +610,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     newPlayers = Chunk.empty,
     updatedPlayers = Chunk.empty,
     unsettledJoins = Chunk.empty,
+    unread = Chunk.empty,
     refused = Chunk.empty,
     settlement = settlement,
     rosterMovement = noMovement,
