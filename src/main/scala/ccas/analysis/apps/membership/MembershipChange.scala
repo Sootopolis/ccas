@@ -119,6 +119,16 @@ object MembershipChange {
     }
   }
 
+  /** A roster entry under a name we hold for no listed member, whose profile this run could not read, so nothing is
+    * stored for it and the next run reads it again (ADR 0036). `heldByOption` is the player we hold the name for.
+    */
+  final case class UnreadEntry(
+    username: Username,
+    joinedAt: Instant,
+    heldByOption: Option[PlayerId],
+    reason: String
+  )
+
   /** A join a player's rows cannot place, which changes none of them (ADR 0026). */
   final case class UnsettledJoin(playerId: PlayerId, username: Username, joinedAt: Instant, latest: ClubMember)
 
@@ -189,6 +199,7 @@ object MembershipChange {
     newPlayers: Chunk[Player],
     updatedPlayers: Chunk[Player],
     unsettledJoins: Chunk[UnsettledJoin],
+    unread: Chunk[UnreadEntry],
     refused: Chunk[RefusedMembershipVerdict],
     settlement: ClosedAccountClubs.Settlement,
     rosterMovement: RosterMovement,

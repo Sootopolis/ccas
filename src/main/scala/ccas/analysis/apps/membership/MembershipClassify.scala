@@ -12,7 +12,7 @@ import ccas.api.misc.enums.{PlayerStatusCategory, Title}
 import ccas.api.misc.subtypes.{ClubId, PlayerId, Username}
 import ccas.api.player.ApiPlayer
 import ccas.utils.{ApiConcurrency, ProgressDisplay}
-import ccas.utils.client.ChessComClient
+import ccas.utils.client.{ChessComClient, ReportedNotFound}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
@@ -29,8 +29,20 @@ private[membership] object MembershipClassify {
     newMemberships: Chunk[ClubMember],
     closedMemberships: Chunk[ClubMember],
     reopenedMemberships: Chunk[ClubMember],
-    unsettledJoins: Chunk[UnsettledJoin]
-  )
+    unsettledJoins: Chunk[UnsettledJoin],
+    unread: Chunk[UnreadEntry],
+    held: Set[PlayerId]
+  ) {
+
+    /** These results, with the entries Phase C read among those left unread: a member it found listed under a name
+      * this phase could not read, by the name (ADR 0036).
+      */
+    def withListed(listed: Map[Username, PlayerId]): PhaseBResult =
+      copy(
+        resolvedIds = resolvedIds ++ listed.values,
+        unread = unread.filterNot(entry => listed.contains(entry.username))
+      )
+  }
 
   /** What ties a roster entry to its player, weakest first. The name we hold outranks a profile under another name, or
     * a stale entry would take back the name the last run saved.
@@ -67,7 +79,10 @@ private[membership] object MembershipClassify {
           case (username, joinedEpoch) =>
             classifyOneMember(client, clubId, username, joinedEpoch, storedRoster, now, trustUsernames)
         }
-        kept = oneEntryPerPlayer(results)
+        (unread, classified) = results.partitionMap(identity)
+        (held, kept) = oneEntryPerPlayer(classified).partition { result =>
+          unread.nonEmpty && mayHavePassed(storedRoster, result)
+        }
       } yield PhaseBResult(
         resolvedIds = kept.map(_.resolvedId).toSet,
         changes = kept.flatMap(_.changes),
@@ -77,10 +92,20 @@ private[membership] object MembershipClassify {
         newMemberships = kept.flatMap(_.newMemberships),
         closedMemberships = kept.flatMap(_.closedMemberships),
         reopenedMemberships = kept.flatMap(_.reopenedMemberships),
-        unsettledJoins = kept.flatMap(_.unsettledJoins)
+        unsettledJoins = kept.flatMap(_.unsettledJoins),
+        unread = unread,
+        held = held.map(_.resolvedId).toSet
       )
     }
   }
+
+  /** Whether `result` is a member's entry under the name we hold, at a join that ends their open row: whoever took a
+    * name they gave up would be listed so. While the roster lists a name this run could not read, which may be the one
+    * they took, Phase C holds them instead (ADR 0036).
+    */
+  private def mayHavePassed(storedRoster: StoredRoster, result: PhaseBMemberResult): Boolean =
+    result.claim == RosterEntryClaim.NameWeHold && result.closedMemberships.nonEmpty &&
+      storedRoster.membersByPlayerId.contains(result.resolvedId)
 
   /** A name a member gave up can be listed for whoever took it, and still reach that member by the name we hold
     * (docs/chess-com-api.md, "Usernames change, and a freed one can be taken"). The entry with the strongest claim is
@@ -100,13 +125,13 @@ private[membership] object MembershipClassify {
     storedRoster: StoredRoster,
     now: Instant,
     trustUsernames: Boolean
-  ): RIO[PostgresClient, PhaseBMemberResult] = {
+  ): RIO[PostgresClient, Either[UnreadEntry, PhaseBMemberResult]] = {
     val since     = Instant.ofEpochSecond(joinedEpoch)
     val unchanged = PlayerChangeResult(updated = None, archived = None, changes = Chunk.empty)
 
     storedRoster.membersByUsername.get(username) match {
       case Some(state) =>
-        ZIO.succeed(classifyListedJoin(storedRoster, clubId, state.player.playerId, username, since, unchanged))
+        ZIO.right(classifyListedJoin(storedRoster, clubId, state.player.playerId, username, since, unchanged))
 
       case None =>
         // Unknown by username — check the club's former members first, then fall back to API
@@ -116,7 +141,7 @@ private[membership] object MembershipClassify {
             // A former member joining again. An active account with an open row would have matched `membersByUsername`
             // above: both maps are keyed by the name each player holds now, and only one holds it.
             case Some(knownPlayer) if knownPlayer.status == PlayerStatusCategory.Active =>
-              ZIO.succeed(classifyListedJoin(storedRoster, clubId, knownPlayer.playerId, username, since, unchanged))
+              ZIO.right(classifyListedJoin(storedRoster, clubId, knownPlayer.playerId, username, since, unchanged))
             // A closed account listed again has reopened, which only its profile records.
             case _ => fetchAndClassifyNewMember(client, clubId, username, since, storedRoster, now)
           }
@@ -195,6 +220,11 @@ private[membership] object MembershipClassify {
     }
   }
 
+  /** A name we hold for no listed member, read to find who it is. Only an answer places the entry: if the read or its
+    * rename recovery fails, a reported 404 with no rename found included, it is left unread, and the next run reads it
+    * again (ADR 0036). An outage is a defect, so it stops the run, as does a database error after the read; one
+    * during rename recovery leaves the entry unread, as it leaves a member unchecked.
+    */
   private def fetchAndClassifyNewMember(
     client: ChessComClient,
     clubId: ClubId,
@@ -202,46 +232,67 @@ private[membership] object MembershipClassify {
     since: Instant,
     storedRoster: StoredRoster,
     now: Instant
-  ): RIO[PostgresClient, PhaseBMemberResult] =
-    UsernameRenameResolver.fetchOrRecover(client, username).flatMap { apiPlayer =>
-      val playerId       = apiPlayer.playerId
-      val statusCategory = apiPlayer.status.category
-      val claim =
-        if (apiPlayer.username == username) RosterEntryClaim.ProfileUnderThisName else RosterEntryClaim.Profile
+  ): RIO[PostgresClient, Either[UnreadEntry, PhaseBMemberResult]] =
+    UsernameRenameResolver.fetchOrRecover(client, username).foldZIO(
+      error => ZIO.left(unreadEntry(storedRoster, username, since, error)),
+      apiPlayer => classifyNewMemberProfile(clubId, username, since, storedRoster, now, apiPlayer).map(Right(_))
+    )
 
-      storedRoster.membersByPlayerId.get(playerId) match {
-        case Some(state) =>
-          val change =
-            playerChanges(state.player, storedRoster.heldName(state), username, statusCategory, apiPlayer.title, now)
-          ZIO.succeed(classifyListedJoin(storedRoster, clubId, playerId, username, since, change).copy(claim = claim))
-
-        case None =>
-          // Check if player exists in DB at all
-          (Player.selectId(playerId) <*> PlayerName.selectCurrentName(playerId)).map {
-            case (Some(existing), heldNameOption) =>
-              val change = playerChanges(existing, heldNameOption, username, statusCategory, apiPlayer.title, now)
-              classifyListedJoin(storedRoster, clubId, playerId, username, since, change).copy(claim = claim)
-
-            case (None, _) =>
-              // Brand new player — create with all fields, no snapshot
-              val player  = Player(playerId, apiPlayer.joinedAt, username, statusCategory, apiPlayer.title, now)
-              val member  = ClubMember.joined(clubId = clubId, playerId = playerId, since = since)
-              val summary = MemberChangeSummary(playerId, username, Chunk(NewMember(since)))
-              PhaseBMemberResult(
-                resolvedId = playerId,
-                changes = Chunk(summary),
-                newPlayers = Chunk(player),
-                updatedPlayers = Chunk.empty,
-                archivedSnapshots = Chunk.empty,
-                newMemberships = Chunk(member),
-                closedMemberships = Chunk.empty,
-                reopenedMemberships = Chunk.empty,
-                unsettledJoins = Chunk.empty,
-                claim = claim
-              )
-          }
-      }
+  private def unreadEntry(storedRoster: StoredRoster, username: Username, since: Instant, error: Throwable) = {
+    val reason = error match {
+      case _: ReportedNotFound => "Chess.com reports no account under this name, and no rename was found"
+      case _                   => error.safeMessage
     }
+    UnreadEntry(username, since, storedRoster.knownPlayersByUsername.get(username).map(_.playerId), reason)
+  }
+
+  /** The entry listing `username` since `since`, whose profile `apiPlayer` is. */
+  private def classifyNewMemberProfile(
+    clubId: ClubId,
+    username: Username,
+    since: Instant,
+    storedRoster: StoredRoster,
+    now: Instant,
+    apiPlayer: ApiPlayer
+  ): RIO[PostgresClient, PhaseBMemberResult] = {
+    val playerId       = apiPlayer.playerId
+    val statusCategory = apiPlayer.status.category
+    val claim =
+      if (apiPlayer.username == username) RosterEntryClaim.ProfileUnderThisName else RosterEntryClaim.Profile
+
+    storedRoster.membersByPlayerId.get(playerId) match {
+      case Some(state) =>
+        val change =
+          playerChanges(state.player, storedRoster.heldName(state), username, statusCategory, apiPlayer.title, now)
+        ZIO.succeed(classifyListedJoin(storedRoster, clubId, playerId, username, since, change).copy(claim = claim))
+
+      case None =>
+        // Check if player exists in DB at all
+        (Player.selectId(playerId) <*> PlayerName.selectCurrentName(playerId)).map {
+          case (Some(existing), heldNameOption) =>
+            val change = playerChanges(existing, heldNameOption, username, statusCategory, apiPlayer.title, now)
+            classifyListedJoin(storedRoster, clubId, playerId, username, since, change).copy(claim = claim)
+
+          case (None, _) =>
+            // Brand new player — create with all fields, no snapshot
+            val player  = Player(playerId, apiPlayer.joinedAt, username, statusCategory, apiPlayer.title, now)
+            val member  = ClubMember.joined(clubId = clubId, playerId = playerId, since = since)
+            val summary = MemberChangeSummary(playerId, username, Chunk(NewMember(since)))
+            PhaseBMemberResult(
+              resolvedId = playerId,
+              changes = Chunk(summary),
+              newPlayers = Chunk(player),
+              updatedPlayers = Chunk.empty,
+              archivedSnapshots = Chunk.empty,
+              newMemberships = Chunk(member),
+              closedMemberships = Chunk.empty,
+              reopenedMemberships = Chunk.empty,
+              unsettledJoins = Chunk.empty,
+              claim = claim
+            )
+        }
+    }
+  }
 
   // --- What other reconciles recorded ---
 
@@ -357,23 +408,27 @@ private[membership] object MembershipClassify {
     archivedSnapshots: Chunk[PlayerSnapshot],
     closedMemberships: Chunk[ClubMember],
     hiddenMemberships: Chunk[ClubMember],
-    uncheckedMemberships: Chunk[ClubMember]
+    uncheckedMemberships: Chunk[ClubMember],
+    listed: Map[Username, PlayerId]
   )
 
   /** The member's row as this roster leaves it, if it changed: ended, hidden by a closed account, or holding when it
-    * was last listed.
+    * was last listed. `listedOption` is the new name the roster lists the member under after all, with their id.
     */
   private case class PhaseCMemberResult(
     changes: Chunk[MemberChangeSummary],
     updatedPlayers: Chunk[Player],
     archivedSnapshots: Chunk[PlayerSnapshot],
-    rowOption: Option[ClubMember]
+    rowOption: Option[ClubMember],
+    listedOption: Option[(Username, PlayerId)]
   )
 
   def classifyDisappeared(
     client: ChessComClient,
     storedRoster: StoredRoster,
     resolvedIds: Set[PlayerId],
+    held: Set[PlayerId],
+    rosterRead: Boolean,
     apiMap: Map[Username, Long],
     now: Instant
   ): RIO[ProgressDisplay & PostgresClient, PhaseCResult] = {
@@ -382,7 +437,9 @@ private[membership] object MembershipClassify {
     ZIO.scoped {
       for {
         results <- ProgressDisplay.foreachParProgress(disappeared, ApiConcurrency.fiberCap(client))(label) { state =>
-          classifyOneDisappeared(client, storedRoster, state, apiMap, now)
+          if (held.contains(state.player.playerId)) {
+            ZIO.succeed(uncheckedMember(storedRoster, state, now, NameWeHoldMayHavePassed))
+          } else { classifyOneDisappeared(client, storedRoster, state, rosterRead, apiMap, now) }
         }
         rows = results.flatMap(_.rowOption)
       } yield PhaseCResult(
@@ -391,7 +448,8 @@ private[membership] object MembershipClassify {
         archivedSnapshots = results.flatMap(_.archivedSnapshots),
         closedMemberships = rows.filter(_.until.nonEmpty),
         hiddenMemberships = rows.filter(_.hiddenAt.nonEmpty),
-        uncheckedMemberships = rows.filter(_.lastListed.nonEmpty)
+        uncheckedMemberships = rows.filter(_.lastListed.nonEmpty),
+        listed = results.flatMap(_.listedOption).toMap
       )
     }
   }
@@ -403,15 +461,16 @@ private[membership] object MembershipClassify {
     client: ChessComClient,
     storedRoster: StoredRoster,
     state: MemberState,
+    rosterRead: Boolean,
     apiMap: Map[Username, Long],
     now: Instant
   ): RIO[PostgresClient, PhaseCMemberResult] =
     client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(state.player.username)).foldZIO(
-      error => ZIO.succeed(uncheckedMember(storedRoster, state, now, error)),
+      error => ZIO.succeed(uncheckedMember(storedRoster, state, now, error.safeMessage)),
       {
         case Some(apiPlayer) if apiPlayer.playerId == state.player.playerId =>
           profileUnderHeldName(client, storedRoster, state, apiPlayer, now)
-        case _ => matchRefFallback(client, storedRoster, state, apiMap, now)
+        case _ => matchRefFallback(client, storedRoster, state, rosterRead, apiMap, now)
       }
     )
 
@@ -440,7 +499,8 @@ private[membership] object MembershipClassify {
           changes = Chunk(MemberChangeSummary(state.player.playerId, apiPlayer.username, allChanges)),
           updatedPlayers = Chunk.fromIterable(change.updated),
           archivedSnapshots = Chunk.fromIterable(change.archived),
-          rowOption = Some(storedRoster.close(member = state.member, at = now))
+          rowOption = Some(storedRoster.close(member = state.member, at = now)),
+          listedOption = None
         )
       )
     } else {
@@ -457,21 +517,22 @@ private[membership] object MembershipClassify {
     }
   }
 
-  /** A member the roster dropped for a reason `error` kept this run from telling: still a member, with the row holding
+  /** A member the roster dropped where this run could not tell why, for `reason`: still a member, with the row holding
     * when they were last listed, so the run that can tell dates their leave from then (ADR 0036).
     */
   private def uncheckedMember(
     storedRoster: StoredRoster,
     state: MemberState,
     now: Instant,
-    error: Throwable
+    reason: String
   ): PhaseCMemberResult = {
-    val unchecked = Unchecked(now, lastSeen = storedRoster.lastKnownIn(state.member), reason = error.safeMessage)
+    val unchecked = Unchecked(now, lastSeen = storedRoster.lastKnownIn(state.member), reason = reason)
     PhaseCMemberResult(
       changes = Chunk(MemberChangeSummary(state.player.playerId, state.player.username, Chunk(unchecked))),
       updatedPlayers = Chunk.empty,
       archivedSnapshots = Chunk.empty,
-      rowOption = storedRoster.unchecked(state.member)
+      rowOption = storedRoster.unchecked(state.member),
+      listedOption = None
     )
   }
 
@@ -508,7 +569,8 @@ private[membership] object MembershipClassify {
         changes = Chunk(MemberChangeSummary(state.player.playerId, profile.username, changes)),
         updatedPlayers = updatedPlayers,
         archivedSnapshots = archivedSnapshots,
-        rowOption = Some(row)
+        rowOption = Some(row),
+        listedOption = None
       )
     }
 
@@ -547,6 +609,7 @@ private[membership] object MembershipClassify {
     client: ChessComClient,
     storedRoster: StoredRoster,
     state: MemberState,
+    rosterRead: Boolean,
     apiMap: Map[Username, Long],
     now: Instant
   ): RIO[PostgresClient, PhaseCMemberResult] = {
@@ -558,8 +621,14 @@ private[membership] object MembershipClassify {
       ),
       updatedPlayers = Chunk.empty,
       archivedSnapshots = Chunk.empty,
-      rowOption = Some(storedRoster.close(member = state.member, at = now))
+      rowOption = Some(storedRoster.close(member = state.member, at = now)),
+      listedOption = None
     )
+
+    // Unless the run read every name on the roster, one it could not may be the one they took (ADR 0036).
+    def notFound: PhaseCMemberResult =
+      if (rosterRead) { unresolvable }
+      else { uncheckedMember(storedRoster, state, now, UnreadNameMayBeTheirs) }
 
     // `resolveAndVerify` does not reconcile: the rename goes out through `updatedPlayers`, so the membership save
     // commits it with the rows. A resolution that cannot tell fails, and says nothing about the member (ADR 0036).
@@ -571,14 +640,22 @@ private[membership] object MembershipClassify {
         tournamentFallback = true
       )
       .foldZIO(
-        error => ZIO.succeed(uncheckedMember(storedRoster, state, now, error)),
+        error => ZIO.succeed(uncheckedMember(storedRoster, state, now, error.safeMessage)),
         {
-          case None => ZIO.succeed(unresolvable)
+          case None => ZIO.succeed(notFound)
           case Some((resolvedUsername, resolvedProfile)) =>
             onProfileResolved(client, storedRoster, state, apiMap, now, resolvedUsername, resolvedProfile)
         }
       )
   }
+
+  private val NameWeHoldMayHavePassed =
+    "the roster lists the name we hold for them at a later join, as it would whoever took the name, and lists a " +
+      "name this run could not read, which may be theirs"
+
+  private val UnreadNameMayBeTheirs =
+    "the name we hold is no longer theirs and no rename was found, but the roster lists a name this run could not " +
+      "read, which may be theirs"
 
   private def onProfileResolved(
     client: ChessComClient,
@@ -610,7 +687,8 @@ private[membership] object MembershipClassify {
           changes = Chunk(MemberChangeSummary(playerId, resolvedUsername, changes)),
           updatedPlayers = Chunk(updated),
           archivedSnapshots = Chunk(archive),
-          rowOption = Option.when(hasLeft)(storedRoster.close(member = state.member, at = now))
+          rowOption = Option.when(hasLeft)(storedRoster.close(member = state.member, at = now)),
+          listedOption = Option.when(!hasLeft)(resolvedUsername -> playerId)
         )
       )
     } else {

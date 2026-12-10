@@ -183,10 +183,27 @@ object MembershipApp {
       // Read before this run completes, or it would be its own baseline.
       previousOption <- loadPreviousReport(clubId)
       apiMap = apiMembers.toMap
-      phaseB <- MembershipClassify.classifyApiMembers(client, clubId, apiMap, storedRoster, observedAt, trustUsernames)
-      phaseC <- MembershipClassify.classifyDisappeared(client, storedRoster, phaseB.resolvedIds, apiMap, observedAt)
-      // Closed accounts neither roster lists: their club lists settle their rows (ADR 0022).
-      rostered = storedRoster.membersByPlayerId.keySet ++ phaseB.resolvedIds
+      classified <- MembershipClassify.classifyApiMembers(
+        client,
+        clubId,
+        apiMap,
+        storedRoster,
+        observedAt,
+        trustUsernames
+      )
+      phaseC <- MembershipClassify.classifyDisappeared(
+        client,
+        storedRoster,
+        classified.resolvedIds,
+        classified.held,
+        rosterRead = classified.unread.isEmpty,
+        apiMap,
+        observedAt
+      )
+      phaseB = classified.withListed(phaseC.listed)
+      // Closed accounts neither roster lists: their club lists settle their rows (ADR 0022). One listed under a name we
+      // hold for them, though this run could not read it, is listed all the same (ADR 0036).
+      rostered = storedRoster.membersByPlayerId.keySet ++ phaseB.resolvedIds ++ phaseB.unread.flatMap(_.heldByOption)
       settlement <- ClosedAccountClubs.settle(
         client,
         clubId,
@@ -376,6 +393,7 @@ object MembershipApp {
       newPlayers = b.newPlayers,
       updatedPlayers = b.updatedPlayers ++ c.updatedPlayers,
       unsettledJoins = b.unsettledJoins,
+      unread = b.unread,
       refused = refused,
       settlement = settlement,
       rosterMovement = rosterMovement,
