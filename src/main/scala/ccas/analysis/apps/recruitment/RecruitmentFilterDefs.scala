@@ -217,14 +217,14 @@ private[recruitment] object RecruitmentFilterDefs {
         // foldLeft short-circuits via the boolean accumulator: once rejected, no further API work.
         rejected <- ZIO.foldLeft(playerClubs.clubs)(false) { (rejected, playerClub) =>
           if (rejected) ZIO.succeed(true)
-          else evaluateClub(env.run, playerClub.clubName, apiPlayer.playerId, min, cutoff)
+          else evaluateClub(env.run, playerClub.clubName, Candidate(apiPlayer, env.candidate.username), min, cutoff)
         }
       } yield FilterResult(Option.when(rejected)(AdminOfDiscoveredClub), env.candidate)
 
     private def evaluateClub(
       run: RunContext,
       slug: ClubSlug,
-      candidatePlayerId: PlayerId,
+      candidate: Candidate,
       min: Int,
       cutoff: Instant
     ): RIO[PostgresClient, Boolean] =
@@ -244,9 +244,9 @@ private[recruitment] object RecruitmentFilterDefs {
                 // candidate's membership directly. Skips the API call.
                 val membersCount = club.membersCount.getOrElse(0)
                 val gateOk       = passesGate(membersCount, existingAdmins.size, club.latestMatchAt, min, cutoff)
-                ZIO.succeed(gateOk && existingAdmins.contains(candidatePlayerId))
+                ZIO.succeed(gateOk && existingAdmins.contains(candidate.profile.playerId))
               case _ =>
-                fetchEvaluatePersist(run, slug, existingClubOption, candidatePlayerId, min, cutoff)
+                fetchEvaluatePersist(run, slug, existingClubOption, candidate, min, cutoff)
             }
           } yield rejected
       }
@@ -255,7 +255,7 @@ private[recruitment] object RecruitmentFilterDefs {
       run: RunContext,
       slug: ClubSlug,
       existingClubOption: Option[Club],
-      candidatePlayerId: PlayerId,
+      candidate: Candidate,
       min: Int,
       cutoff: Instant
     ): RIO[PostgresClient, Boolean] = {
@@ -281,21 +281,37 @@ private[recruitment] object RecruitmentFilterDefs {
           else {
             // Resolve + persist admin rows, then check the candidate against the admins now on record, which future
             // early-prune runs read too. No admin rows are passed in: none are held under this slug, though a rename
-            // can land on a club id that holds some.
+            // can land on a club id that holds some. Handing in the candidate's profile saves fetching it again.
             ClubAdminResolver
               .resolveAndPersistAdmins(
                 client = run.client,
                 clubId = apiClub.clubId,
                 adminUsernames = apiClub.adminUsernames,
-                existingAdminIds = Set.empty
+                existingAdminIds = Set.empty,
+                profileOption = candidate.currentProfileOption
               )
-              .map(_.onRecord.contains(candidatePlayerId))
+              .map(isListedAdmin(apiClub, candidate, _))
           }
       } yield rejected).catchAll { error =>
         run.failedAdminSlugs.update(_ + slug) *>
           ZIO.logInfo(s"[Recruitment] Admin late-check failed for $slug: ${error.safeMessage}").as(false)
       }
     }
+
+    /** A candidate's profile, and the name they answer to now: a filter after the profile's may have recovered a
+      * rename.
+      */
+    final case class Candidate(profile: ApiPlayer, currentName: Username) {
+
+      /** The profile, unless a rename recovered since makes it stale: reconciling it would undo the rename. */
+      def currentProfileOption: Option[ApiPlayer] = Option.when(profile.username == currentName)(profile)
+    }
+
+    /** Whether the candidate is among the club's admins: by their current name on its list, or by id among those now on
+      * record. The name alone settles it, so a failed look-up of the candidate cannot let an admin through (#593).
+      */
+    def isListedAdmin(apiClub: ApiClub, candidate: Candidate, resolution: ClubAdminResolver.AdminResolution): Boolean =
+      apiClub.adminUsernames.contains(candidate.currentName) || resolution.onRecord.contains(candidate.profile.playerId)
 
     /** Mirrors the SQL gate from `ClubAdmin.selectPlayerIdsForSizableClubs` so the in-filter check stays consistent
       * with the run-start early prune: a club qualifies when it has at least `min` members, was active within

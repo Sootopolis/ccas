@@ -3,13 +3,19 @@ package ccas.analysis.apps.recruitment
 import java.time.{Duration, Instant}
 
 import com.augustnagro.magnum.sql
-import zio.{Clock, RIO, ZLayer}
+import zio.{Clock, RIO, ZIO, ZLayer}
+import zio.json.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
+import ccas.analysis.apps.clubdata.ClubAdminResolver.AdminResolution
+import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub
+import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.Candidate
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
+import ccas.api.club.ApiClub
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo, Username}
+import ccas.api.player.ApiPlayer
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, BodyStore}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDbCleanup}
@@ -82,6 +88,9 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testAdminOfSizableClubRejected,
     testAdminOfSmallClubAccepted,
     testAdminOfNewlyDiscoveredSizableClubRejected,
+    testLateAdminCheckUsesTheCandidatesProfile,
+    testListedCandidateIsAnAdminUnresolved,
+    testRenamedCandidateHandsInNoProfile,
     testAdminOfNewlyDiscoveredSmallClubAccepted,
     testTwoCandidatesAdminsOfSameNewlyDiscoveredClub,
     testAdminsRejectedWhenAnotherAdminFails
@@ -843,6 +852,68 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       persistedAdmins.contains(pid0)
     )
   }
+
+  /** The late check hands the candidate's profile to the admin resolver, which stores them as an admin without a second
+    * fetch of it, which here would fail (#593).
+    */
+  private def testLateAdminCheckUsesTheCandidatesProfile = test(
+    "the late admin check rejects and stores a new candidate listed as a discovered club's admin without fetching " +
+      "their profile again"
+  ) {
+    val mysterySlug = "mystery-club"
+    val responses = Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List(mysterySlug)),
+      s"club/$mysterySlug" -> apiClubJson(
+        clubId = sizableClubId.value,
+        slug = mysterySlug,
+        admins = List("alice"),
+        membersCount = 500
+      )
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClientProfileOnce(responses)
+      _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
+      cands      <- RecruitmentCandidate.selectByRun(runId)
+      admins     <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+    } yield assertTrue(
+      recordedOf(cands.head) == rejectedFor(RejectionReason.AdminOfDiscoveredClub),
+      admins.contains(pid0)
+    )
+  }
+
+  private def testListedCandidateIsAnAdminUnresolved =
+    test(
+      "a candidate on a club's admin list under their current name counts as its admin even when the resolver could " +
+        "not resolve them"
+    ) {
+      def decode[A: JsonDecoder](json: String) = ZIO.fromEither(json.fromJson[A]).mapError(IllegalStateException(_))
+      for {
+        apiClub  <- decode[ApiClub](apiClubJson(sizableClubId.value, "mystery-club", admins = List("alice")))
+        alice    <- decode[ApiPlayer](apiPlayerJson(200, "alice"))
+        stranger <- decode[ApiPlayer](apiPlayerJson(201, "stranger"))
+        unresolved = AdminResolution(Set.empty, Set(Username("alice")))
+      } yield assertTrue(
+        CheckAdminOfDiscoveredClub.isListedAdmin(apiClub, Candidate(alice, Username("alice")), unresolved),
+        // Renamed to alice since their profile was read: the list names who they are now.
+        CheckAdminOfDiscoveredClub.isListedAdmin(apiClub, Candidate(stranger, Username("alice")), unresolved),
+        !CheckAdminOfDiscoveredClub.isListedAdmin(apiClub, Candidate(stranger, Username("stranger")), unresolved)
+      )
+    }
+
+  private def testRenamedCandidateHandsInNoProfile =
+    test("a candidate renamed since their profile was read hands the admin resolver no profile") {
+      for {
+        alice <- ZIO.fromEither(apiPlayerJson(200, "alice").fromJson[ApiPlayer]).mapError(IllegalStateException(_))
+      } yield assertTrue(
+        Candidate(alice, Username("alice")).currentProfileOption.contains(alice),
+        Candidate(alice, Username("alice-2")).currentProfileOption.isEmpty
+      )
+    }
 
   /** Regression test for the mid-run skip bug: when the late-confirm filter persists club_admin rows during a run,
     * subsequent candidates with the same club must NOT be silently accepted just because the rows now exist (the

@@ -9,7 +9,7 @@ import ccas.api.clubmatch.TeamMatchPlayerStarted
 import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, Username}
 import ccas.api.player.ApiPlayer
 import ccas.api.tournament.ApiTournament
-import ccas.utils.client.{onNotFound, swallowRecoveryErrors, ChessComClient, HttpStatusException, ReportedNotFound}
+import ccas.utils.client.{swallowRecoveryErrors, ChessComClient, HttpStatusException, ReportedNotFound}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
 
@@ -34,6 +34,9 @@ object UsernameRenameResolver {
     * — callers that batch the rename into their own transaction (alongside other writes) should use this and run
     * `PlayerUpdater.reconcile` themselves so the rename and downstream writes commit atomically. Callers that just
     * want the rename persisted with no other side effects should use [[resolveAndReconcile]].
+    *
+    * `None` means no rename was found. A resolution that cannot tell — a database error, or a verification fetch that
+    * fails other than by a reported 404 — fails with its own error instead.
     */
   def resolveAndVerify(
     client: ChessComClient,
@@ -62,7 +65,8 @@ object UsernameRenameResolver {
     }
 
   /** Convenience: fetches `/pub/player/{username}` and falls back to rename recovery on 404. Returns the verified
-    * (post-recovery) `ApiPlayer`; on 404 with no rename inferred, the original 404 propagates. Suitable for callers
+    * (post-recovery) `ApiPlayer`; on 404 with no rename found, the original 404 propagates, and a resolution that
+    * cannot tell fails with its own error, so a caller never reads it as absence. Suitable for callers
     * that will run their own `PlayerUpdater.reconcile` inside a transaction with subsequent writes.
     */
   def fetchOrRecover(
@@ -218,9 +222,9 @@ object UsernameRenameResolver {
 
   // ---- Orchestration ----
 
-  /** Tier A first; if it returns None and we have a hint, try Tier B. Any failure inside Tier A or Tier B is
-    * swallowed and logged at debug — recovery must never replace the caller's original 404 with a different error,
-    * since the caller's onNotFound block uses the resolver's `None` to signal "fall through to original failure."
+  /** Tier A first; if it returns None and we have a hint, try Tier B. A tier whose resource cannot answer yields
+    * `None`, so the caller's original 404 stands; a database error fails, since it says nothing about the name
+    * ([[swallowRecoveryErrors]]).
     */
   private def resolveCandidate(
     staleUsername: Username,
@@ -238,7 +242,9 @@ object UsernameRenameResolver {
     }.swallowRecoveryErrors(s"resolver for $staleUsername")
 
   /** Verification fetch. Confirms the candidate username resolves on Chess.com and (when hint is present) that the
-    * playerId matches our expectation. Returns `None` on 404 (resolver guessed wrong) or on playerId mismatch.
+    * playerId matches our expectation. Returns `None` on a reported 404 (resolver guessed wrong) or on playerId
+    * mismatch. Any other failure, a 404 with an internal-error body included, says nothing about the guess, so it
+    * fails (#593).
     */
   private def verify(
     client: ChessComClient,
@@ -247,13 +253,13 @@ object UsernameRenameResolver {
   ): RIO[Any, Option[(Username, ApiPlayer)]] =
     client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(candidate)).map { apiPlayerOption =>
       apiPlayerOption.filter(apiPlayer => playerIdHint.forall(_ == apiPlayer.playerId)).map(p => (p.username, p))
-    }.onNotFound(_ => ZIO.none)
+    }
 }
 
 /** Adds a `withPlayerRenameRecovery` combinator that wraps any 404-prone effect with the resolver and a caller-
   * supplied retry. The caller passes the URL's username and an optional `playerIdHint`; on a 404 we attempt the
   * full Tier-A → Tier-B → verification → reconcile flow and re-execute `retryWith(freshUsername)` on success. Any
-  * other failure (or a resolver miss) propagates the original error.
+  * other failure, or a resolver miss, propagates the original error; a resolution that cannot tell fails with its own.
   */
 extension [R, A](self: ZIO[R, Throwable, A])
   def withPlayerRenameRecovery(

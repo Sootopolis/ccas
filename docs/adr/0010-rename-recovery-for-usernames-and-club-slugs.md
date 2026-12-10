@@ -1,6 +1,6 @@
 # Recover renamed usernames and club slugs instead of treating a 404 as death
 
-**Status:** Accepted, 2026-05-07 (#23); the tombstone consequence superseded in part by [0016](0016-identity-is-the-id-names-are-observations.md) (#254) — for clubs 2026-09-21, for players 2026-09-26. Neither `club.slug` nor `player.username` carries a unique index any more, so nothing needs a `_stale_<id>` to free a slot, and the code writes none: a club or player whose name another has taken holds none in `club_name` / `player_name`. The tier design below stays live for both. Amended by #504 (Tier B's club lookup moved into `ClubSlugRenameResolver`).
+**Status:** Accepted, 2026-05-07 (#23); the tombstone consequence superseded in part by [0016](0016-identity-is-the-id-names-are-observations.md) (#254) — for clubs 2026-09-21, for players 2026-09-26. Neither `club.slug` nor `player.username` carries a unique index any more, so nothing needs a `_stale_<id>` to free a slot, and the code writes none: a club or player whose name another has taken holds none in `club_name` / `player_name`. The tier design below stays live for both. Amended by #504 (Tier B's club lookup moved into `ClubSlugRenameResolver`). Amended by #593 (a resolution that cannot tell fails, rather than reading as no rename).
 
 ## Context
 
@@ -18,7 +18,7 @@ A 404 is also not stable over time: `"X not found"` bodies are timeline-unstable
 
 Tier A accepts an unambiguous match only. With a `playerIdHint` it can detect a recycled handle directly — the freed username re-registered by someone else — and without one it accepts a snapshot match only when exactly one player matches.
 
-A verification fetch confirms the `playerId` / `clubId` matches the hint before the new name is returned. A 404 on verification means the resolver guessed wrong, and it returns `None` so the caller's original 404 propagates unchanged. `UsernameRenameResolver.resolveAndReconcile` additionally runs `PlayerUpdater.reconcile` against the verified `ApiPlayer`, so the `player` row carries the new username and future lookups skip the resolver entirely.
+A verification fetch confirms the `playerId` / `clubId` matches the hint before the new name is returned. A 404 on verification means the resolver guessed wrong — for a username, only a reported one (below) — and it returns `None` so the caller's original 404 propagates unchanged. `UsernameRenameResolver.resolveAndReconcile` additionally runs `PlayerUpdater.reconcile` against the verified `ApiPlayer`, so the `player` row carries the new username and future lookups skip the resolver entirely.
 
 ### Recovery runs only on a canonical 404 body
 
@@ -26,7 +26,10 @@ The entry points gate on `ReportedNotFound` — the canonical Chess.com `X "id" 
 
 Callers wire recovery in via the `withPlayerRenameRecovery` and `withClubSlugRenameRecovery` extension methods on any 404-prone effect, or `UsernameRenameResolver.fetchOrRecover` for the common "fetch `ApiPlayer` with rename fallback" shape.
 
-**Resolver internals never replace the caller's original 404** with a recovery-internal error. Tier A SQL exceptions and Tier B/C HTTP errors are debug-logged and fall through to "no rename inferred".
+**A tier that cannot answer falls through; a resolution that cannot tell fails.** A tier whose resource fails — a Tier B board or tournament, a Tier C club list, a 5xx or an unreadable body — yields "no rename inferred", so the caller's original 404 stands: that resource will most likely fail the same way next time, and failing on it would leave the name unresolvable for good. Two failures are different, since they say nothing about the name and a caller would read "no rename" as the entity being gone, removing a club admin or closing a membership (#593). Each fails the resolution with its own error instead, so the caller takes its failure path:
+
+- a database error, in any tier of either resolver: the database not answering is not the name's absence;
+- a username's verification fetch failing other than by a reported 404, including a 404 with an internal-error body. A club's verification still fails on a 5xx or an unreadable body, but reads that 404 as a wrong guess: on `/club` it is about 93% of 404s and sticks to a slug for days, so failing on it would fail those clubs on every sweep, whereas on `/pub/player` none has been seen ([docs/chess-com-api.md](../chess-com-api.md#a-404-can-mean-absent-or-broken)).
 
 ## Consequences
 

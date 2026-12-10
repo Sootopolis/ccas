@@ -1,7 +1,9 @@
 package ccas.analysis.apps
 
+import java.sql.SQLException
+
 import com.augustnagro.magnum.sql
-import zio.RIO
+import zio.{RIO, ZEnvironment, ZIO}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
@@ -9,8 +11,8 @@ import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, Username}
-import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
-import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
+import ccas.utils.client.{BodyStore, ChessComClient, ReportedNotFound, TestChessComClientSupport}
+import ccas.utils.sql.{FailOnceDataSource, FreshSchemaLayer, PostgresClient}
 import ccas.utils.sql.PostgresClient.transactZIO
 
 object TestUsernameRenameResolver extends ZIOSpecDefault {
@@ -33,7 +35,10 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
     testTierASnapshotResolves,
     testTierAAmbiguousSnapshotWithoutHint,
     testTierASoleFormerHolderHoldingNoName,
+    testTierADatabaseErrorFails,
     testVerificationFailureReturnsNone,
+    testVerificationUnreportedNotFoundFails,
+    testFetchOrRecoverFailsWithItsOwnError,
     testVerificationPlayerIdMismatchReturnsNone,
     testTierBBoardEndpointResolves,
     testTierBFallsBackToMatchEndpointWhenOpponentUnlinked,
@@ -145,13 +150,49 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
     }
 
   private def testVerificationFailureReturnsNone =
-    test("Verification: 404 on candidate → resolver returns None and original error propagates") {
+    test("Verification: a reported 404 on the candidate → None, so the original error propagates") {
       // Tier A finds "newA" candidate from snapshot, but verification fetch 404s.
       for {
         client <- fakeChessComClient(responses = Map.empty, failures = Set("newa"))
         _      <- insertRenamed(pidA, "alpha", "newa")
         result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
       } yield assertTrue(result.isEmpty)
+    }
+
+  private def testTierADatabaseErrorFails =
+    test("Tier A: a database error fails the resolution, rather than reading as no rename") {
+      for {
+        client <- fakeChessComClient(Map.empty)
+        _      <- insertRenamed(pidA, "alpha", "newa")
+        base   <- ZIO.service[PostgresClient]
+        (failing, _) = FailOnceDataSource.rig(base, transient = false)
+        exit <- UsernameRenameResolver
+          .resolveAndVerify(client, Username("alpha"), Some(pidA))
+          .provideEnvironment(ZEnvironment(failing))
+          .exit
+      } yield assertTrue(exit.causeOption.flatMap(_.failureOption).exists(_.isInstanceOf[SQLException]))
+    }
+
+  private def testVerificationUnreportedNotFoundFails =
+    test("Verification: a 404 Chess.com did not report fails the resolution") {
+      for {
+        client <- fakeChessComClient(Map.empty, unreportedNotFound = Set("player/newa"))
+        _      <- insertRenamed(pidA, "alpha", "newa")
+        exit   <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).exit
+      } yield assertTrue(exit.isFailure)
+    }
+
+  private def testFetchOrRecoverFailsWithItsOwnError =
+    test("fetchOrRecover: a resolution that cannot tell fails with its own error, not the original 404") {
+      for {
+        client <- fakeChessComClient(Map.empty, unreportedNotFound = Set("player/newa"))
+        _      <- insertRenamed(pidA, "alpha", "newa")
+        exit   <- UsernameRenameResolver.fetchOrRecover(client, Username("alpha"), Some(pidA)).exit
+        errorOption = exit.causeOption.flatMap(_.failureOption)
+      } yield assertTrue(
+        errorOption.exists(!_.isInstanceOf[ReportedNotFound]),
+        errorOption.exists(_.getMessage.contains("newa"))
+      )
     }
 
   private def testVerificationPlayerIdMismatchReturnsNone =

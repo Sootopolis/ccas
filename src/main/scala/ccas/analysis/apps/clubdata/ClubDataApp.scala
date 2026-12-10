@@ -157,8 +157,14 @@ object ClubDataApp {
 
       adminUsernames = apiClub.adminUsernames
       existingAdminIds <- ClubAdmin.selectPlayerIdsByClub(club.clubId)
-      admins <- ClubAdminResolver.resolveAndPersistAdmins(client, club.clubId, adminUsernames, existingAdminIds)
-      _      <- logAdminDiff(club, existingAdminIds, admins.onRecord)
+      admins <- ClubAdminResolver.resolveAndPersistAdmins(
+        client,
+        club.clubId,
+        adminUsernames,
+        existingAdminIds,
+        profileOption = None
+      )
+      _ <- logAdminDiff(club, existingAdminIds, admins.onRecord)
       // Must remain the last step: `minAgeHours` relies on fetched_at being stamped only on full success.
       _ <-
         if (admins.complete) { Clock.instant.flatMap(Club.updateFetchedAt(club.clubId, _)) }

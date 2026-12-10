@@ -1,13 +1,15 @@
 package ccas.utils.client
 
 import java.net.UnknownHostException
+import java.sql.SQLException
 
 import zio.{RIO, ZIO}
 import zio.http.URL
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
 /** Unit contract for the `swallowRecoveryErrors` extension (issue #119): an outage, a defect, passes through and stops
-  * the run; expected HTTP errors and any other unexpected error resolve to `None`; success passes through unchanged.
+  * the run; a database error fails (#593); expected HTTP errors and any other unexpected error resolve to `None`;
+  * success passes through unchanged.
   */
 object TestRecoveryErrors extends ZIOSpecDefault {
 
@@ -29,7 +31,14 @@ object TestRecoveryErrors extends ZIOSpecDefault {
       val eff: RIO[Any, Option[Int]] = ZIO.fail(ReportedNotFound(url, "not found.\""))
       eff.swallowRecoveryErrors("ctx").map(r => assertTrue(r.isEmpty))
     },
-    test("other Throwable (DB / decode) → None (debug-logged)") {
+    test("a database error fails rather than reading as no answer") {
+      val error                      = new SQLException("connection lost")
+      val eff: RIO[Any, Option[Int]] = ZIO.fail(error)
+      eff.swallowRecoveryErrors("ctx").exit.map { exit =>
+        assertTrue(exit.causeOption.flatMap(_.failureOption).contains(error))
+      }
+    },
+    test("other Throwable (decode) → None (debug-logged)") {
       val eff: RIO[Any, Option[Int]] = ZIO.fail(new RuntimeException("decode boom"))
       eff.swallowRecoveryErrors("ctx").map(r => assertTrue(r.isEmpty))
     },
