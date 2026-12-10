@@ -11,7 +11,7 @@ The diff is where a review starts, not where it ends. The defects this review ex
 
 `printenv CLAUDE_EFFORT`, for the report. `git status`, then `git merge-base origin/main HEAD` and `git diff <that commit>`, plus the untracked files, which a diff never shows: `git ls-files --others --exclude-standard`. Diffing against `origin/main` itself would show anything merged since the branch was cut as reversed in this change. Read the issue with its comments, and the agreed plan: the change is checked against what was promised, not only against itself.
 
-When the change touches code, not only prose, run the built-in `/simplify` now, on trial (#544), and let it finish: it edits the tree, so the steps below read what it leaves.
+When the change touches code, not only prose, run the built-in `/simplify` now (#612), and let it finish: it edits the tree, so the steps below read what it leaves.
 
 ## 2. Map the blast radius
 
@@ -69,6 +69,7 @@ Under a **Reference** heading, last:
 - for each new test, the fault injected into the code it guards and the failure that followed, so the user can trust a test by its name
 - for a bug fix, the change that introduced the bug and, if `/review-change` reviewed it (merged from #319 on), the `escape` label added to the issue
 - the few places worth the user's own reading, as `file:line`
+- for each step on trial that ran (CLAUDE.md, Workflow), one line of data point in its issue's measure, which `/land` posts there
 - a draft commit message, to `/land`'s rules for one (step 1), so the user has read it before shipping
 
 End with one `AskUserQuestion` call: the report's questions, and a last one for the next step, offering "Land now" (recommended when nothing blocks), the second review where offered, and "Hold". "Land now" is the go-ahead for `/land` (CLAUDE.md, Git).
