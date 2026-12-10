@@ -99,7 +99,8 @@ object TestMembershipAppSupport {
     updatedPlayers = Chunk.empty,
     archivedSnapshots = Chunk.empty,
     closedMemberships = Chunk.empty,
-    hiddenMemberships = Chunk.empty
+    hiddenMemberships = Chunk.empty,
+    uncheckedMemberships = Chunk.empty
   )
 
   /** A player's club list: each club by slug, with when they joined it. */
@@ -112,18 +113,26 @@ object TestMembershipAppSupport {
   // Mirrors Chess.com's canonical "not found." 404 body so HttpStatusException.classify dispatches to ReportedNotFound.
   private val notFoundBody: String = """{"code": 0, "message": "Resource \"\" not found."}"""
 
+  /** A 404 whose body is not Chess.com's "not found.", which is a malfunction rather than an answer (ADR 0019). */
+  val unreportedNotFound: Response =
+    Response.json(TestChessComClientSupport.internalErrorBody).copy(status = Status.NotFound)
+
   def fakeChessComClient(
     responses: Map[String, String],
     failures: Set[String] = Set.empty,
     clubsResponses: Map[String, String] = Map.empty,
     matchResponses: Map[String, String] = Map.empty,
-    boardResponses: Map[(String, String), String] = Map.empty
+    boardResponses: Map[(String, String), String] = Map.empty,
+    profileFailures: Map[String, Response] = Map.empty
   ): RIO[PostgresClient & BodyStore, ChessComClient] = {
     val routes: Routes[Any, Response] = Routes(
       Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
         if (failures.contains(username)) { Response.json(notFoundBody).copy(status = Status.NotFound) }
         else {
-          responses.get(username).fold(Response.json(notFoundBody).copy(status = Status.NotFound))(Response.json(_))
+          profileFailures.getOrElse(
+            username,
+            responses.get(username).fold(Response.json(notFoundBody).copy(status = Status.NotFound))(Response.json(_))
+          )
         }
       },
       Method.GET / "pub" / "player" / string("username") / "clubs" -> handler { (username: String, _: Request) =>

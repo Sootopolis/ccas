@@ -162,19 +162,22 @@ private[membership] object MembershipReport {
     case Reopenings    extends Section("[ACCOUNT REOPENED]")
     case Renames       extends Section("[USERNAME CHANGED]")
     case Unresolved    extends Section("[UNRESOLVED MEMBER]")
+    case Unchecked     extends Section("[NOT CHECKED]")
     case StatusChanges extends Section("[ACCOUNT STATUS CHANGE]")
   }
 
   /** What happened to `subject`, under `section`, placed in it by `timestamp`. `details` is empty when the section says
     * it all.
     */
-  private final case class ReportLine(section: Section, subject: String, timestamp: Instant, details: List[String])
+  private final case class ReportLine(section: Section, subject: String, timestamp: Instant, details: List[String]) {
+    def text: String = (subject :: details).mkString(" — ")
+  }
 
   /** Each section with anything in it, its label then its lines earliest first. */
   private def sections(lines: List[ReportLine]): List[List[String]] =
     lines.groupBy(_.section).toList.sortBy((section, _) => section.ordinal).map { (section, inSection) =>
       val ordered = inSection.sortBy(line => (line.timestamp, line.subject))
-      section.label :: ordered.map(line => "  " + (line.subject :: line.details).mkString(" — "))
+      section.label :: ordered.map("  " + _.text)
     }
 
   /** The lines `summaries`' changes make, one per event. */
@@ -277,10 +280,19 @@ private[membership] object MembershipReport {
       case _: LeftClub                     => Section.Leaves   -> noticedBy
       case AccountClosed(lastSeen, status) => Section.Closures -> List(closure(status, lastSeen))
       case Unresolvable(_, oldUsername)          => Section.Unresolved -> (noticedBy :+ s"old username: $oldUsername")
+      case Unchecked(_, lastSeen, reason)        => Section.Unchecked  -> uncheckedDetails(lastSeen, reason)
       case _: UsernameChange                     => Section.Renames    -> noticedBy
       case StatusChange(_, oldStatus, newStatus) => statusChangeLine(oldStatus, newStatus, noticedBy)
     }
   }
+
+  /** Why a member the roster left out is still one (ADR 0036). */
+  private def uncheckedDetails(lastSeen: Instant, reason: String): List[String] =
+    List(
+      s"last seen at $lastSeen",
+      s"could not tell why: ${reason.linesIterator.map(_.trim).filter(_.nonEmpty).mkString(" ")}",
+      "still a member, checked again next run"
+    )
 
   /** A row reopened at its start `since`. A hidden one was a closed account's; an ended one we had taken as gone. */
   private def reopening(since: Instant, was: MembershipStanding.OffRoster): (Section, List[String]) =
@@ -394,16 +406,24 @@ private[membership] object MembershipReport {
     s"${verdict.username} — ${sawPart}recording it would $breaks"
   }
 
-  /** Warns of each join date that conflicts with our record (ADR 0026) and each verdict refused (ADR 0027). Only a
-    * Membership reconcile prints its report, so without this another job's reconcile, or one a report runs first,
-    * would not say.
+  /** Warns of each join date that conflicts with our record (ADR 0026), each verdict refused (ADR 0027) and each
+    * member the run could not check (ADR 0036). Only a Membership reconcile prints its report, so without this another
+    * job's reconcile, or one a report runs first, would not say.
     */
   def warnOfWhatWasNotRecorded(result: ReconciliationResult): UIO[Unit] =
     ZIO.foreachDiscard(result.unsettledJoins) { join =>
       ZIO.logWarning(s"$JoinConflictLabel ${joinConflict(join)} — $JoinConflictAdvice")
     } *> ZIO.foreachDiscard(refusals(result)) { refusal =>
       ZIO.logWarning(s"$RefusedLabel $refusal — $RefusedAdvice")
+    } *> ZIO.foreachDiscard(uncheckedMembers(result)) { line =>
+      ZIO.logWarning(s"${Section.Unchecked.label} $line")
     }
+
+  /** Each member the reconcile could not check, as its report names them. */
+  private def uncheckedMembers(result: ReconciliationResult): List[String] =
+    memberLines(result.changes.toList, Map.empty, Some(result.startedAt))
+      .filter(_.section == Section.Unchecked)
+      .map(_.text)
 
   /** No one is seen in and out at once, so recorded ends that meet hold no sighting of the player gone, only of them
     * in.

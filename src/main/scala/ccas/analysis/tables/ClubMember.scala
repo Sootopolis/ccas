@@ -9,6 +9,7 @@ import zio.ZIO
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.enums.PlayerStatusCategory.Active
 import ccas.api.misc.subtypes.{ClubId, PlayerId}
+import ccas.utils.sql.DbCodecs.given
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO}
 
@@ -26,19 +27,21 @@ object MembershipStanding {
 }
 
 /** One period a player was a member of a club. The player was known to be in at `lastSeen` and known to be out at
-  * `until` (ADR 0021). Both are empty while the club's roster lists them, and only `until` while a closed account hides
-  * them from it (ADR 0022).
+  * `until` (ADR 0021). Both are empty while the membership is open, and only `until` while a closed account hides
+  * them from the roster (ADR 0022). An open row the roster left out, where the run could not tell why, holds in
+  * `lastListed` when the player was last known in: the last roster that listed them, or else the row's start (ADR 0036).
   */
 final case class ClubMember(
   clubId: ClubId,
   playerId: PlayerId,
   since: Instant,
   lastSeen: Option[Instant],
-  until: Option[Instant]
+  until: Option[Instant],
+  lastListed: Option[Instant]
 ) derives DbCodec {
 
   /** This membership hidden by a closed account, last known in at `lastSeen`. */
-  def hidden(lastSeen: Instant): ClubMember = copy(lastSeen = Some(lastSeen), until = None)
+  def hidden(lastSeen: Instant): ClubMember = copy(lastSeen = Some(lastSeen), until = None, lastListed = None)
 
   /** When a closed account hid this membership, dated by when it was last known in; `None` while a roster lists it or
     * once it has ended (ADR 0022).
@@ -56,10 +59,13 @@ final case class ClubMember(
       case (None, None)           => MembershipStanding.Open
     }
 
-  /** Whether `club_member_window` passes this row, as SQL reads the `CHECK`, where a comparison with null passes. */
+  /** Whether `club_member_window` and `club_member_last_listed` pass this row, as SQL reads each `CHECK`, where a
+    * comparison with null passes.
+    */
   def windowHolds: Boolean =
     (until.isEmpty || lastSeen.nonEmpty) &&
-      lastSeen.forall(seen => !seen.isBefore(since) && until.forall(!seen.isAfter(_)))
+      lastSeen.forall(seen => !seen.isBefore(since) && until.forall(!seen.isAfter(_))) &&
+      lastListed.forall(listed => lastSeen.isEmpty && until.isEmpty && !listed.isBefore(since))
 
   /** Whether `club_member_no_overlap` refuses this row and `other` together. Each is `[since, until)`: unbounded without
     * an `until`, and empty, overlapping nothing, when its ends meet.
@@ -72,7 +78,7 @@ final case class ClubMember(
 }
 
 object ClubMember {
-  private val selectCols = SqlLiteral("club_id, player_id, since, last_seen, until")
+  private val selectCols = SqlLiteral("club_id, player_id, since, last_seen, until, last_listed")
 
   /** The row of a member who joined at `since`, by Chess.com's account. */
   def joined(clubId: ClubId, playerId: PlayerId, since: Instant): ClubMember =
@@ -81,7 +87,8 @@ object ClubMember {
       playerId = playerId,
       since = since,
       lastSeen = None,
-      until = None
+      until = None,
+      lastListed = None
     )
 
   /** Fails with a pointer to the runbook when `btree_gist` is missing: see [[BtreeGist]]. */
@@ -94,11 +101,14 @@ object ClubMember {
               since             TIMESTAMPTZ NOT NULL,
               last_seen         TIMESTAMPTZ,
               until             TIMESTAMPTZ,
+              last_listed       TIMESTAMPTZ,
               PRIMARY KEY (club_id, player_id, since),
               FOREIGN KEY (club_id) REFERENCES club (club_id) ON DELETE RESTRICT,
               FOREIGN KEY (player_id) REFERENCES player (player_id) ON DELETE RESTRICT,
               CONSTRAINT club_member_window
                 CHECK ((until IS NULL OR last_seen IS NOT NULL) AND since <= last_seen AND last_seen <= until),
+              CONSTRAINT club_member_last_listed
+                CHECK (last_listed IS NULL OR (last_seen IS NULL AND until IS NULL AND since <= last_listed)),
               CONSTRAINT club_member_no_overlap
                 EXCLUDE USING gist (club_id WITH =, player_id WITH =, tstzrange(since, until) WITH &&)
             )""".update.run()
@@ -114,7 +124,7 @@ object ClubMember {
   /** The rows the club's roster should list: every open one but those a closure hid while the account stays closed. */
   def selectClubListed(clubId: ClubId): ZIO[PostgresClient, SQLException, List[ClubMember]] =
     connectZIO(
-      sql"""SELECT cm.club_id, cm.player_id, cm.since, cm.last_seen, cm.until FROM club_member cm
+      sql"""SELECT cm.club_id, cm.player_id, cm.since, cm.last_seen, cm.until, cm.last_listed FROM club_member cm
             JOIN player p ON p.player_id = cm.player_id
             WHERE cm.club_id = $clubId AND cm.until IS NULL
               AND (cm.last_seen IS NULL OR p.status = ${Active})""".query[ClubMember].run().toList
@@ -123,8 +133,9 @@ object ClubMember {
   def insertBatch(items: Iterable[ClubMember]): ZIO[PostgresClient, SQLException, BatchUpdateResult] =
     transactZIO {
       batchUpdate(items) { item =>
-        sql"""INSERT INTO club_member (club_id, player_id, since, last_seen, until)
-              VALUES (${item.clubId}, ${item.playerId}, ${item.since}, ${item.lastSeen}, ${item.until})""".update
+        sql"""INSERT INTO club_member (club_id, player_id, since, last_seen, until, last_listed)
+              VALUES (${item.clubId}, ${item.playerId}, ${item.since}, ${item.lastSeen}, ${item.until},
+                      ${item.lastListed})""".update
       }
     }
 
@@ -132,8 +143,21 @@ object ClubMember {
     transactZIO {
       batchUpdate(items) { item =>
         sql"""UPDATE club_member
-              SET last_seen = ${item.lastSeen}, until = ${item.until}
+              SET last_seen = ${item.lastSeen}, until = ${item.until}, last_listed = ${item.lastListed}
               WHERE club_id = ${item.clubId} AND player_id = ${item.playerId} AND since = ${item.since}""".update
+      }
+    }
+
+  /** Lets go of the date each of `playerIds`' open rows held for a roster that left them out, as a roster lists them
+    * again (ADR 0036), answering with the rows changed.
+    */
+  def clearLastListed(clubId: ClubId, playerIds: Set[PlayerId]): ZIO[PostgresClient, SQLException, Int] =
+    if (playerIds.isEmpty) { ZIO.succeed(0) }
+    else {
+      connectZIO {
+        val ids = playerIds.toList
+        sql"""UPDATE club_member SET last_listed = NULL
+              WHERE club_id = $clubId AND last_listed IS NOT NULL AND player_id = ANY($ids)""".update.run()
       }
     }
 

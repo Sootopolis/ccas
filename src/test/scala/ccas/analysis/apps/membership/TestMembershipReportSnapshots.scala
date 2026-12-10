@@ -84,7 +84,14 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
     "jack"  -> StatusChange(TestTimes.t3, Closed, Active),
     "kate"  -> UsernameChange(TestTimes.t3, Username("kate-old"), Username("kate")),
     "liam"  -> Unresolvable(TestTimes.t3, Username("liam-old")),
-    "mia"   -> StatusChange(TestTimes.t3, Closed, Fairplay)
+    "mia"   -> StatusChange(TestTimes.t3, Closed, Fairplay),
+    "nina"  ->
+      // A database error's message runs over lines, which the report keeps on one.
+      Unchecked(
+        TestTimes.t3,
+        lastSeen = TestTimes.t1,
+        reason = "ERROR: canceling statement due to statement timeout\n  Where: SQL statement"
+      )
   )
 
   /** alice and carol were invited; bob joined uninvited. */
@@ -140,7 +147,8 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
       playerId = Other.Vic.id,
       since = TestTimes.t1,
       lastSeen = Some(TestTimes.t0),
-      until = Some(TestTimes.t0)
+      until = Some(TestTimes.t0),
+      lastListed = None
     )
     Chunk(
       RefusedMembershipVerdict(

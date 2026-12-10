@@ -132,7 +132,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       playerId = pid0,
       since = Times.t0,
       lastSeen = Some(Times.t0),
-      until = Some(Times.t1)
+      until = Some(Times.t1),
+      lastListed = None
     )
 
     for {
@@ -209,7 +210,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         playerId = pid0,
         since = Times.t0,
         lastSeen = Some(Times.t0),
-        until = Some(Times.t1)
+        until = Some(Times.t1),
+        lastListed = None
       )
 
       for {
@@ -348,8 +350,10 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
             val changed  = result.closedMemberships ++ result.reopenedMemberships
             val after    = rows.map(row => changed.find(key(_) == key(row)).getOrElse(row)) ++ result.newMemberships
             val reported = result.unsettledJoins
+            // The save lets go of a held date for whoever the roster lists, which classifying leaves to it (ADR 0036).
             val opened = reported.isEmpty &&
-              after.filter(_.until.isEmpty) == List(ClubMember.joined(clubId = clubId, playerId = pid0, since = join))
+              after.filter(_.until.isEmpty).map(_.copy(lastListed = None)) ==
+              List(ClubMember.joined(clubId = clubId, playerId = pid0, since = join))
             val untouched = after == rows && reported == Chunk(
               UnsettledJoin(playerId = pid0, username = listedAlice.username, joinedAt = join, latest = rows.last)
             )
@@ -720,7 +724,12 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testMatchRefFallbackRenamedReopened,
     testApi404Unresolvable,
     testDifferentPlayerIdUnresolvable,
-    testAllResolvedEmptyResults
+    testAllResolvedEmptyResults,
+    testAnUnreadableProfileLeavesTheMemberUnchecked,
+    testAnUnreportedNotFoundLeavesTheMemberUnchecked,
+    testARenameThatCannotTellLeavesTheMemberUnchecked,
+    testAnUncheckedHiddenMemberKeepsItsRow,
+    testAMemberUncheckedTwiceKeepsTheFirstDate
   )
 
   private def testActivePlayerLeftClub = test("active player left club → LeftClub with now timestamp") {
@@ -850,7 +859,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     apiMap: Map[Username, Long],
     storedStatus: PlayerStatusCategory,
     profile: String,
-    clubLists: Map[String, String]
+    clubLists: Map[String, String],
+    profileFailures: Map[String, Response]
   ) = {
     val player = Player(pid5, Times.t0, Username("ed-old"), storedStatus, None, Times.t0)
     val mem    = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t0)
@@ -891,7 +901,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         failures = Set("ed-old"),
         clubsResponses = clubLists,
         matchResponses = matchResponses,
-        boardResponses = boardResponses
+        boardResponses = boardResponses,
+        profileFailures = profileFailures
       )
       result <- MembershipClassify.classifyDisappeared(
         client = client,
@@ -911,7 +922,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         apiMap = Map(Username("ed-new") -> Times.t0.getEpochSecond),
         storedStatus = Active,
         profile = edNewProfile,
-        clubLists = Map.empty
+        clubLists = Map.empty,
+        profileFailures = Map.empty
       ).map { result =>
         val changes = result.changes.head.changes
         assertTrue(
@@ -930,7 +942,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         apiMap = Map.empty,
         storedStatus = Active,
         profile = edNewProfile,
-        clubLists = Map.empty
+        clubLists = Map.empty,
+        profileFailures = Map.empty
       ).map { result =>
         val changes = result.changes.head.changes
         assertTrue(
@@ -957,7 +970,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         apiMap = Map.empty,
         storedStatus = Active,
         profile = closed,
-        clubLists = Map("ed-new" -> clubListJson("test-club" -> Times.t0))
+        clubLists = Map("ed-new" -> clubListJson("test-club" -> Times.t0)),
+        profileFailures = Map.empty
       ).map { result =>
         assertTrue(
           result.changes.flatMap(_.changes).toSet ==
@@ -974,7 +988,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         apiMap = Map(Username("ed-new") -> Times.t0.getEpochSecond),
         storedStatus = Closed,
         profile = edNewProfile,
-        clubLists = Map.empty
+        clubLists = Map.empty,
+        profileFailures = Map.empty
       ).map { result =>
         assertTrue(
           result.changes.flatMap(_.changes).toSet ==
@@ -1073,6 +1088,102 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     )
   }
 
+  // --- A member the run could not check (ADR 0036) ---
+
+  private val rosterBefore = Times.t1
+
+  /** `row` as alice's, whom the roster after one at [[rosterBefore]] leaves out, with Chess.com answering her profile
+    * with `profile`.
+    */
+  private def classifyAliceGone(row: ClubMember, profile: Response) =
+    for {
+      _      <- seedDb(players = List(listedAlice), members = List(row))
+      client <- fakeChessComClient(responses = Map.empty, profileFailures = Map("alice" -> profile))
+      result <- MembershipClassify.classifyDisappeared(
+        client = client,
+        storedRoster = storedRosterOfAlice(List(row), Some(rosterBefore)),
+        resolvedIds = Set.empty,
+        apiMap = Map.empty,
+        now = Times.t2
+      )
+    } yield result
+
+  private def uncheckedIn(result: MembershipClassify.PhaseCResult) =
+    result.changes.flatMap(_.changes).collect { case unchecked: Unchecked => unchecked }
+
+  private val serverError = Response.status(Status.InternalServerError)
+
+  private def testAnUnreadableProfileLeavesTheMemberUnchecked =
+    test("a disappeared member whose profile answers 500 stays a member, last listed at the previous roster") {
+      classifyAliceGone(openRow(pid0), serverError).map { result =>
+        assertTrue(
+          result.changes.flatMap(_.changes) == uncheckedIn(result),
+          uncheckedIn(result).map(unchecked => (unchecked.ts, unchecked.lastSeen)) == Chunk((Times.t2, rosterBefore)),
+          uncheckedIn(result).forall(_.reason.contains("HTTP 500")),
+          result.uncheckedMemberships == Chunk(openRow(pid0).copy(lastListed = Some(rosterBefore))),
+          (result.closedMemberships ++ result.hiddenMemberships).isEmpty
+        )
+      }
+    }
+
+  private def testAnUnreportedNotFoundLeavesTheMemberUnchecked =
+    test("a disappeared member whose profile 404s without Chess.com reporting it is unchecked, not unresolvable") {
+      classifyAliceGone(openRow(pid0), unreportedNotFound).map { result =>
+        assertTrue(
+          result.changes.flatMap(_.changes) == uncheckedIn(result),
+          uncheckedIn(result).map(unchecked => (unchecked.ts, unchecked.lastSeen)) == Chunk((Times.t2, rosterBefore)),
+          uncheckedIn(result).forall(_.reason.contains("HTTP 404")),
+          result.uncheckedMemberships == Chunk(openRow(pid0).copy(lastListed = Some(rosterBefore))),
+          (result.closedMemberships ++ result.hiddenMemberships).isEmpty
+        )
+      }
+    }
+
+  // ed-old reports 404, the board leads to ed-new, and ed-new's profile answers 500: nothing says whether he left.
+  private def testARenameThatCannotTellLeavesTheMemberUnchecked =
+    test("a rename resolution that cannot tell leaves the member unchecked rather than failing the run") {
+      runMatchRefFallbackRenamed(
+        apiMap = Map.empty,
+        storedStatus = Active,
+        profile = edNewProfile,
+        clubLists = Map.empty,
+        profileFailures = Map("ed-new" -> serverError)
+      ).map { result =>
+        val row = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t0)
+        assertTrue(
+          uncheckedIn(result).map(_.lastSeen) == Chunk(Times.t0),
+          result.changes.flatMap(_.changes).size == 1,
+          result.uncheckedMemberships == Chunk(row.copy(lastListed = Some(Times.t0))),
+          result.updatedPlayers.isEmpty,
+          result.closedMemberships.isEmpty
+        )
+      }
+    }
+
+  private def testAnUncheckedHiddenMemberKeepsItsRow =
+    test(
+      "a hidden member the roster should list but the run cannot check keeps the row, which holds the date already"
+    ) {
+      val lastSeen = Times.t0.plusSeconds(60)
+      classifyAliceGone(openRow(pid0).hidden(lastSeen), serverError).map { result =>
+        assertTrue(
+          uncheckedIn(result).map(_.lastSeen) == Chunk(lastSeen),
+          (result.uncheckedMemberships ++ result.closedMemberships ++ result.hiddenMemberships).isEmpty
+        )
+      }
+    }
+
+  private def testAMemberUncheckedTwiceKeepsTheFirstDate =
+    test("a member unchecked on two runs keeps the first run's date") {
+      val firstLastListed = Times.t0.plusSeconds(60)
+      classifyAliceGone(openRow(pid0).copy(lastListed = Some(firstLastListed)), serverError).map { result =>
+        assertTrue(
+          uncheckedIn(result).map(_.lastSeen) == Chunk(firstLastListed),
+          (result.uncheckedMemberships ++ result.closedMemberships).isEmpty
+        )
+      }
+    }
+
   // ==========================================================================
   // Suite I: reconcile (end-to-end)
   // ==========================================================================
@@ -1136,7 +1247,13 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testAnotherJobsReconcileWarnsOfARefusedPlayer,
     testAMembershipReconcileListsARefusedPlayerOnce,
     testARejoinReadsTheSameInBothReports,
-    testARejoinADependencySawIsReportedAsARejoin
+    testARejoinADependencySawIsReportedAsARejoin,
+    testAnUncheckedMemberStaysWhileTheRestSaves,
+    testAnUncheckedMemberWhoLeftIsLastSeenBeforeIt,
+    testAnUncheckedMemberWhoClosedIsHiddenBeforeIt,
+    testAnUncheckedMemberListedAgainHoldsNothing,
+    testAnUncheckedMemberListedAtAnEarlierJoinHoldsNothing,
+    testAnUncheckedMemberWhoRejoinedEndsBeforeIt
   )
 
   /** Chess.com for the test club: `roster` as its members with when each joined, and `profiles` as the players it
@@ -1155,17 +1272,19 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       roster = roster,
       profiles = profiles,
       clubLists = clubLists,
+      profileFailures = Map.empty,
       onRosterFetch = ZIO.unit,
       onProfileFetch = ZIO.unit
     )
 
-  /** [[clubRoutesListing]], running `onRosterFetch` before it answers each fetch of the roster, and `onProfileFetch`
-    * before each of a player's profile.
+  /** [[clubRoutesListing]], answering the profiles of `profileFailures` with their responses, and running
+    * `onRosterFetch` before it answers each fetch of the roster, and `onProfileFetch` before each of a player's profile.
     */
   private def clubRoutesRunning(
     roster: List[(String, Instant)],
     profiles: Map[String, String],
     clubLists: Map[String, String],
+    profileFailures: Map[String, Response],
     onRosterFetch: UIO[Any],
     onProfileFetch: UIO[Any]
   ): Routes[Any, Response] = {
@@ -1178,7 +1297,9 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         Response.json(apiClubJson(ClubId.unwrap(clubId), slug))
       },
       Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
-        onProfileFetch.as(profiles.get(username).fold(notFound)(Response.json(_)))
+        onProfileFetch.as(
+          profileFailures.get(username).orElse(profiles.get(username).map(Response.json(_))).getOrElse(notFound)
+        )
       },
       Method.GET / "pub" / "player" / string("username") / "clubs" -> handler { (username: String, _: Request) =>
         clubLists.get(username).fold(notFound)(Response.json(_))
@@ -1204,6 +1325,125 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         }
       reconciled
         .provideSomeLayer[ProgressDisplay & PostgresClient](ZLayer.succeed(client))
+    }
+
+  // --- A member the run could not check, across runs (ADR 0036) ---
+
+  // The roster that last listed alice, before the one a run could not check her against, and the one after that.
+  private val aliceLastListed   = Times.t0.plusSeconds(3600)
+  private val uncheckedObserved = Times.t0.plusSeconds(7200)
+
+  /** alice's row as a run that could not check her left it, the club's roster coverage as that run moved it, and that
+    * run as the last report.
+    */
+  private def seedAliceUnchecked =
+    deleteRuns *>
+      seedDb(
+        players = List(activePlayer(pid0, "alice")),
+        members = List(openRow(pid0).copy(lastListed = Some(aliceLastListed)))
+      ) *> ClubRosterCoverage.observe(clubId, uncheckedObserved) *>
+      completedRun(startedAt = uncheckedObserved, completedAt = uncheckedObserved.plusSeconds(60))
+
+  private def testAnUncheckedMemberStaysWhileTheRestSaves =
+    test("a disappeared member whose profile answers 500 stays a member while the rest of the roster saves") {
+      val routes = clubRoutesRunning(
+        roster = List("bob" -> Times.t1),
+        profiles = Map(profileOf(pid1, "bob")),
+        clubLists = Map.empty,
+        profileFailures = Map("alice" -> serverError),
+        onRosterFetch = ZIO.unit,
+        onProfileFetch = ZIO.unit
+      )
+      for {
+        _      <- deleteRuns
+        _      <- seedDb(players = List(activePlayer(pid0, "alice")), members = List(openRow(pid0)))
+        _      <- ClubRosterCoverage.observe(clubId, aliceLastListed)
+        _      <- completedRun(startedAt = aliceLastListed, completedAt = aliceLastListed.plusSeconds(60))
+        result <- reconcileWith(routes, RunTrigger.Cli)
+        rows   <- ClubMember.selectClub(clubId)
+        now    <- Clock.instant
+        count  <- ClubMember.countAt(clubId, now)
+      } yield assertTrue(
+        rows.toSet == Set(
+          openRow(pid0).copy(lastListed = Some(aliceLastListed)),
+          ClubMember.joined(clubId = clubId, playerId = pid1, since = Times.t1)
+        ),
+        result.changes.map(summary => (summary.playerId, summary.changes.map(_.getClass.getSimpleName).toList)).toSet ==
+          Set((pid0, List("Unchecked")), (pid1, List("NewMember"))),
+        count == 2
+      )
+    }
+
+  private def testAnUncheckedMemberWhoLeftIsLastSeenBeforeIt =
+    test(
+      "an unchecked member seen active and still gone next run leaves, last seen at the roster before the unchecked one"
+    ) {
+      val routes = clubRoutes(roster = Nil, profiles = Map(profileOf(pid0, "alice")))
+      for {
+        _      <- seedAliceUnchecked
+        result <- reconcileWith(routes, RunTrigger.Cli)
+        rows   <- ClubMember.selectClub(clubId)
+      } yield assertTrue(
+        rows.map(row => (row.lastSeen, row.until.nonEmpty, row.lastListed)) == List(
+          (Some(aliceLastListed), true, None)
+        ),
+        result.changes.flatMap(_.changes).map(_.getClass.getSimpleName) == Chunk("LeftClub")
+      )
+    }
+
+  private def testAnUncheckedMemberWhoClosedIsHiddenBeforeIt =
+    test("an unchecked member found closed next run is hidden from the roster before the unchecked one") {
+      val routes = clubRoutesListing(
+        roster = Nil,
+        profiles = Map(closedProfileOf(pid0, "alice", lastOnline = Times.t0.plusSeconds(1800))),
+        clubLists = Map("alice" -> clubListJson("test-club" -> Times.t0))
+      )
+      for {
+        _    <- seedAliceUnchecked
+        _    <- reconcileWith(routes, RunTrigger.Cli)
+        rows <- ClubMember.selectClub(clubId)
+      } yield assertTrue(rows == List(openRow(pid0).hidden(aliceLastListed)))
+    }
+
+  private def testAnUncheckedMemberListedAgainHoldsNothing =
+    test("an unchecked member listed again with the same join holds nothing and is named nowhere") {
+      val routes = clubRoutes(roster = List("alice" -> Times.t0), profiles = Map(profileOf(pid0, "alice")))
+      for {
+        _      <- seedAliceUnchecked
+        result <- reconcileWith(routes, RunTrigger.Cli)
+        rows   <- ClubMember.selectClub(clubId)
+      } yield assertTrue(rows == List(openRow(pid0)), result.changes.isEmpty)
+    }
+
+  // The join contradicts the row, which keeps its start (ADR 0026), but the roster lists her all the same.
+  private def testAnUncheckedMemberListedAtAnEarlierJoinHoldsNothing =
+    test("an unchecked member listed at a join before their row's start lets go of the held date") {
+      val row    = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t1)
+      val routes = clubRoutes(roster = List("alice" -> Times.t0), profiles = Map(profileOf(pid0, "alice")))
+      for {
+        _ <- seedDb(
+          players = List(activePlayer(pid0, "alice")),
+          members = List(row.copy(lastListed = Some(Times.t1.plusSeconds(3600))))
+        )
+        _      <- ClubRosterCoverage.observe(clubId, Times.t1.plusSeconds(7200))
+        result <- reconcileWith(routes, RunTrigger.Cli)
+        rows   <- ClubMember.selectClub(clubId)
+      } yield assertTrue(rows == List(row), result.unsettledJoins.map(_.joinedAt) == Chunk(Times.t0))
+    }
+
+  private def testAnUncheckedMemberWhoRejoinedEndsBeforeIt =
+    test("an unchecked member who rejoins with a new join ends at the roster before the unchecked one") {
+      val routes = clubRoutes(roster = List("alice" -> Times.t1), profiles = Map(profileOf(pid0, "alice")))
+      for {
+        _    <- seedAliceUnchecked
+        _    <- reconcileWith(routes, RunTrigger.Cli)
+        rows <- ClubMember.selectClub(clubId)
+      } yield assertTrue(
+        rows.toSet == Set(
+          openRow(pid0).copy(lastSeen = Some(aliceLastListed), until = Some(Times.t1)),
+          ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t1)
+        )
+      )
     }
 
   private def completedRun(startedAt: Instant, completedAt: Instant) =
@@ -1612,6 +1852,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           roster = List("alice-new" -> Times.t0),
           profiles = Map(profileOf(pid0, "alice-new")),
           clubLists = Map.empty,
+          profileFailures = Map.empty,
           onRosterFetch = ZIO.unit,
           onProfileFetch = rename
         )
@@ -1714,6 +1955,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           roster = List("alice" -> Times.t0, "bob" -> Times.t1),
           profiles = Map("bob" -> apiPlayerJson(playerId = PlayerId.unwrap(pid1), username = "bob")),
           clubLists = Map.empty,
+          profileFailures = Map.empty,
           onRosterFetch = holdFirst,
           onProfileFetch = ZIO.unit
         )
@@ -1827,7 +2069,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     playerId = playerId,
     since = since,
     lastSeen = Some(since),
-    until = Some(until)
+    until = Some(until),
+    lastListed = None
   )
 
   private def closedProfile(playerId: PlayerId, username: String, lastOnline: Instant) = apiPlayerJson(

@@ -19,21 +19,27 @@ object MembershipGen {
 
   val instant: Gen[Any, Instant] = Gen.int(0, Days).map(day)
 
-  /** A row a roster lists, or one a closure hides, last seen no earlier than its start. */
+  /** A row a roster lists, one a closure hides, or an open one holding when it was last listed, each date no earlier
+    * than its start.
+    */
   def current(clubId: ClubId, playerId: PlayerId): Gen[Any, ClubMember] =
     for {
       since       <- Gen.int(0, Days)
       lastSeenDay <- Gen.option(Gen.int(since, Days))
+      lastListedDay <-
+        if (lastSeenDay.isEmpty) { Gen.option(Gen.int(since, Days)) }
+        else { Gen.const(None) }
     } yield ClubMember(
       clubId = clubId,
       playerId = playerId,
       since = day(since),
       lastSeen = lastSeenDay.map(day),
-      until = None
+      until = None,
+      lastListed = lastListedDay.map(day)
     )
 
   /** From `minRows` to three of `playerId`'s rows in `clubId`, oldest first: each valid, and none overlapping another
-    * or sharing its start. All have ended but the latest, which may instead be open or hidden.
+    * or sharing its start. All have ended but the latest, which may instead be open, unchecked or hidden.
     */
   def history(clubId: ClubId, playerId: PlayerId, minRows: Int): Gen[Any, List[ClubMember]] = {
     val rows = for {
@@ -47,7 +53,8 @@ object MembershipGen {
           playerId = playerId,
           since = day(since),
           lastSeen = Some(day(lastSeen)),
-          until = Some(day(until))
+          until = Some(day(until)),
+          lastListed = None
         )
       }
       ended.dropRight(1) ++ ended.lastOption.map(latest.standing)
@@ -56,12 +63,13 @@ object MembershipGen {
   }
 
   private enum Latest {
-    case Ended, Open, Hidden
+    case Ended, Open, Unchecked, Hidden
 
     def standing(row: ClubMember): ClubMember = this match {
-      case Ended  => row
-      case Open   => row.copy(lastSeen = None, until = None)
-      case Hidden => row.copy(until = None)
+      case Ended     => row
+      case Open      => row.copy(lastSeen = None, until = None)
+      case Unchecked => row.copy(lastSeen = None, until = None, lastListed = row.lastSeen)
+      case Hidden    => row.copy(until = None)
     }
   }
 
@@ -71,13 +79,28 @@ object MembershipGen {
   def anyRows(clubId: ClubId, playerId: PlayerId): Gen[Any, List[ClubMember]] = {
     val nearby = Gen.int(0, 5).map(day)
     val row = for {
-      since    <- nearby
-      lastSeen <- Gen.option(nearby)
-      until    <- Gen.option(nearby)
-    } yield ClubMember(clubId = clubId, playerId = playerId, since = since, lastSeen = lastSeen, until = until)
+      since      <- nearby
+      lastSeen   <- Gen.option(nearby)
+      until      <- Gen.option(nearby)
+      lastListed <- Gen.option(nearby)
+    } yield ClubMember(
+      clubId = clubId,
+      playerId = playerId,
+      since = since,
+      lastSeen = lastSeen,
+      until = until,
+      lastListed = lastListed
+    )
     // Two empty rows with one start break only the key, which rows drawn at random would all but never show.
     val empty = nearby.map { at =>
-      ClubMember(clubId = clubId, playerId = playerId, since = at, lastSeen = Some(at), until = Some(at))
+      ClubMember(
+        clubId = clubId,
+        playerId = playerId,
+        since = at,
+        lastSeen = Some(at),
+        until = Some(at),
+        lastListed = None
+      )
     }
     Gen.listOfBounded(1, 3)(Gen.oneOf(row, empty))
   }

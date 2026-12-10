@@ -206,7 +206,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         playerId = pid0,
         since = Times.t0,
         lastSeen = Some(lastSeen),
-        until = Some(Times.t1)
+        until = Some(Times.t1),
+        lastListed = None
       )
       val newMember = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t2)
       val members   = List(oldMember, newMember)
@@ -223,7 +224,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         playerId = pid0,
         since = since,
         lastSeen = Some(since),
-        until = Some(until)
+        until = Some(until),
+        lastListed = None
       )
       val members = List(closed(since = Times.t0, until = Times.t1), closed(since = Times.t2, until = Times.t3))
       val result =
@@ -256,7 +258,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
         playerId = pid0,
         since = Times.t0,
         lastSeen = Some(Times.t0),
-        until = Some(Times.t0.plusSeconds(3600))
+        until = Some(Times.t0.plusSeconds(3600)),
+        lastListed = None
       )
       val earlier  = InferredMembership(playerId = pid0, firstMatch = Times.t1, lastMatch = Times.t1, matches = 1)
       val later    = InferredMembership(playerId = pid0, firstMatch = Times.t3, lastMatch = Times.t3, matches = 1)
@@ -275,7 +278,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       playerId = pid0,
       since = Times.t0,
       lastSeen = Some(Times.t0),
-      until = Some(Times.t1)
+      until = Some(Times.t1),
+      lastListed = None
     )
     val snap = PlayerSnapshot(pid0, Times.t0, Active, None)
     val result =
@@ -292,7 +296,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       playerId = pid0,
       since = Times.t0,
       lastSeen = Some(Times.t0),
-      until = Some(Times.t1)
+      until = Some(Times.t1),
+      lastListed = None
     )
     val snap = PlayerSnapshot(pid0, Times.t0, Closed, None)
     val result =
@@ -309,7 +314,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       playerId = pid0,
       since = Times.t0,
       lastSeen = Some(Times.t0),
-      until = Some(Times.t1)
+      until = Some(Times.t1),
+      lastListed = None
     )
     val result =
       MembershipReport.classifyFromDb(clubId, List(member), Nil, Nil, Nil, ReportRange(Times.t0, Some(Times.t2)))
@@ -322,8 +328,9 @@ object TestMembershipAppPure extends ZIOSpecDefault {
   /** A closure hides the membership rather than ending it, dated when the player was last known in (ADR 0022). */
   private def testAClosureOnAnEndedRowIsDatedByItsLastSighting =
     test("an account closure on an ended row is dated by its last sighting, not by when a roster missed it") {
-      val member = ClubMember(clubId, pid0, Times.t0, lastSeen = Some(Times.t0), until = Some(Times.t1))
-      val snap   = PlayerSnapshot(pid0, Times.t0, Closed, None)
+      val member =
+        ClubMember(clubId, pid0, Times.t0, lastSeen = Some(Times.t0), until = Some(Times.t1), lastListed = None)
+      val snap = PlayerSnapshot(pid0, Times.t0, Closed, None)
       val result = MembershipReport.classifyFromDb(
         clubId,
         List(member),
@@ -468,7 +475,8 @@ object TestMembershipAppPure extends ZIOSpecDefault {
 
   private def testAFormerMembersRenameIsNotNamed =
     test("a member who left, or whose account closed, before the range is not named for a later rename") {
-      val ended  = ClubMember(clubId, pid0, Times.t0, lastSeen = Some(Times.t0), until = Some(Times.t1))
+      val ended =
+        ClubMember(clubId, pid0, Times.t0, lastSeen = Some(Times.t0), until = Some(Times.t1), lastListed = None)
       val hidden = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0).hidden(Times.t1)
       def named(row: ClubMember) =
         MembershipReport.classifyFromDb(
@@ -813,7 +821,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
     ) {
       val first   = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t0)
       val second  = ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t2)
-      val outside = ClubMember(clubId, pid2, Times.t1, Some(Times.t0), Some(Times.t0))
+      val outside = ClubMember(clubId, pid2, Times.t1, Some(Times.t0), Some(Times.t0), lastListed = None)
       val refused = Chunk(
         RefusedMembershipVerdict(
           playerId = pid0,

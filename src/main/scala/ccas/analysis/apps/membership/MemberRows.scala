@@ -111,7 +111,7 @@ private[membership] object MemberRowChanges {
 
   def of(b: PhaseBResult, c: PhaseCResult, settlement: ClosedAccountClubs.Settlement): MemberRowChanges =
     MemberRowChanges(
-      narrowed = b.closedMemberships ++ c.closedMemberships ++ c.hiddenMemberships,
+      narrowed = b.closedMemberships ++ c.closedMemberships ++ c.hiddenMemberships ++ c.uncheckedMemberships,
       widened = b.reopenedMemberships ++ settlement.hidden.map(_.row),
       opened = b.newMemberships ++ settlement.opened.map(_.row)
     )
@@ -164,7 +164,8 @@ private[membership] object MembershipVerdictCheck {
       c = c.copy(
         changes = withoutRowEvents(c.changes),
         closedMemberships = c.closedMemberships.filter(kept),
-        hiddenMemberships = c.hiddenMemberships.filter(kept)
+        hiddenMemberships = c.hiddenMemberships.filter(kept),
+        uncheckedMemberships = c.uncheckedMemberships.filter(kept)
       ),
       settlement = settlement.copy(
         hidden = settlement.hidden.filter(hidden => kept(hidden.row)),

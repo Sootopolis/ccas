@@ -1,0 +1,29 @@
+# A member we cannot check stays a member, and their row holds when they were last listed
+
+**Status:** Accepted, 2026-12-10 (#606). Amends [0021](0021-membership-ends-are-windows.md): an open row can hold the last roster that listed it. Amends [0010](0010-rename-recovery-for-usernames-and-club-slugs.md): in Membership, a rename resolution that cannot tell leaves the member unchecked rather than failing the run.
+
+## Context
+
+When a member drops off a club's roster, Membership reads their profile under the name we hold, to tell a leave from a closed account ([0022](0022-a-closure-hides-a-membership.md)). Every failure of that read went to rename recovery, which, for a member still holding their name, answers "no rename". So a 500, a 429 after retries, an unreadable body or a 404 Chess.com did not report ended the membership as unresolved. That was wrong for a closed account, whose membership should be hidden, and mislabelled a leave. Since #593, a rename resolution that cannot tell failed instead, and with it the club's whole run, History's and Recruitment's reconciles included. A 500 can stick to one URL for weeks ([chess-com-api.md](../chess-com-api.md#a-502-passes-in-seconds-a-500-stays-on-one-url)), so one member's profile could stall the club for that long.
+
+Skipping the member is not enough. The save moves `club_roster_coverage.last_observed_at` to this roster, and the run that can finally tell would date the leave from it, a roster that did not list them (0021). The row's existing way of holding a date, `last_seen` without `until`, already means a closure hid it (0022).
+
+In the 30 days `api_fetch_failure` kept on 2026-12-10, no profile read failed other than by a reported 404, and none of the 7 rows ended in that time was a wrong close. The gap was found in review (#608), not in the data.
+
+## Decision
+
+**Only an answer moves a membership.** A reported 404, or the name answering for another player, still asks for a rename, and a rename not found is still unresolvable. Any other failure of the profile read, and a rename resolution that cannot tell, leaves the member **unchecked**: still a member, reported under `[NOT CHECKED]` with when they were last seen and the reason, and checked again by the next run. An open row stays counted. An outage is a defect and still stops the run ([0034](0034-an-outage-stops-a-run-outside-the-error-channel.md)).
+
+**An open row holds the last roster that listed it.** `club_member.last_listed` is set when a run leaves an open row unchecked, to when the player was last known in (the last roster that listed them, or else the row's start), and only on an open row (`club_member_last_listed`). A later unchecked run keeps the first date. A run that ends or hides the row dates that from it, and clears it. A roster listing the player again clears it with no event, since the membership never stopped, even for a player whose verdict is refused ([0027](0027-a-verdict-the-rows-cannot-hold-is-refused.md)): the roster lists them all the same. A hidden row the roster should list, a reopened account's, already holds its date in `last_seen`, so an unchecked run leaves it as it is.
+
+## Alternatives rejected
+
+- **Write `last_seen` on the open row.** That is the hidden shape: member counts would drop the player at that date, the date-range report would read a closure, and a return would be reported as an account reopening.
+- **A table of unchecked members.** One row's window would live in two tables, and every reading of when a member was last known in would join them.
+- **Fail the club's run on any such failure.** No wrong row, but one profile answering 500 for weeks stalls Membership, History and Recruitment for that club.
+
+## Consequences
+
+- An unchecked member is reported on every run until one can tell, which shows how long a failure has lasted.
+- A **new** name on the roster whose profile cannot be read still fails the club's run: it has no player id yet, so no row can hold it.
+- Rolling back means dropping `last_listed` before an older binary runs: it would end an unchecked row without clearing it, which the constraint refuses. The held dates are lost, and those leaves are dated from the club's latest roster, as before.
