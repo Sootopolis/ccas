@@ -1,5 +1,6 @@
 package ccas.server
 
+import com.augustnagro.magnum.sql
 import zio.{RIO, UIO, URIO, ZIO, ZLayer}
 import zio.stream.ZStream
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
@@ -12,16 +13,20 @@ import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
 import ccas.utils.config.Settings
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
+import ccas.utils.sql.PostgresClient.connectZIO
 
-/** Covers the composition in `CcasServer.retentionPass` rather than either sweep on its own: that both halves run in
-  * one pass, cheap-and-bounded first, and that neither half's failure can skip the other or end the pass (#244).
+/** Covers the composition in `CcasServer.retentionPass` rather than any step on its own: that both sweeps and the
+  * settings check (#604) run in one pass, the cheap-and-bounded sweep first and the table sweep last; that a failing
+  * step is logged and does not end the pass; and that neither sweep's failure can skip the other (#244).
   */
 object TestRetentionPass extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestRetentionPass")(
     testPassRunsBothHalvesFileSweepFirst,
     testTableHalfFailureStillRunsTheFileSweep,
-    testFileHalfDefectStillRunsTheTableSweep
+    testFileHalfDefectStillRunsTheTableSweep,
+    testPassWarnsAboutAnUnknownSettingKey,
+    testSettingsCheckFailureDoesNotFailThePass
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
 
   private def testPassRunsBothHalvesFileSweepFirst =
@@ -73,11 +78,55 @@ object TestRetentionPass extends ZIOSpecDefault {
       ZTestLogger.default
     )
 
-  private val sweepLines =
-    ZTestLogger.logOutput.map(_.map(_.message()).filter(_.startsWith("Retention sweep:")))
+  private def testPassWarnsAboutAnUnknownSettingKey =
+    test(
+      "a pass warns about an app_setting row with an unknown key, naming the known settings, before the table sweep"
+    ) {
+      for {
+        _    <- connectZIO(sql"INSERT INTO app_setting (key, value) VALUES ('cache_retention_day', '14')".update.run())
+        _    <- CcasServer.retentionPass
+        logs <- allMessages
+        isWarning = (line: String) => line.contains("'cache_retention_day' = '14' is not a known setting")
+        warns     = logs.filter(isWarning)
+        warnIdx   = logs.indexWhere(isWarning)
+        tableIdx  = logs.indexWhere(_.contains("cache rows"))
+      } yield assertTrue(
+        warns.size == 1,
+        warns.headOption.exists(warning => AppSetting.Key.names.forall(warning.contains)),
+        tableIdx >= 0,
+        warnIdx < tableIdx
+      )
+    }.provide(
+      FreshSchemaLayer(schema = "test_retention_pass_unknown_setting", onInit = ServerTables.ensureTables),
+      liveJobRunner,
+      ZTestLogger.default
+    )
 
-  private def loggedMessages(fragment: String) =
-    ZTestLogger.logOutput.map(_.map(_.message()).filter(_.contains(fragment)))
+  /** With no `app_setting` table both sweeps fail to read their windows too, so this asserts only the check's own
+    * guard, which is what keeps a failed check from skipping the table sweep after it.
+    */
+  private def testSettingsCheckFailureDoesNotFailThePass =
+    test("a failing settings check is logged and does not fail the pass") {
+      for {
+        exit <- CcasServer.retentionPass.exit
+        errs <- loggedMessages("Settings check failed")
+      } yield assertTrue(exit.isSuccess, errs.nonEmpty)
+    }.provide(
+      FreshSchemaLayer(
+        schema = "test_retention_pass_no_settings",
+        onInit = (Club.createTable *> JobRun.createTable).unit
+      ),
+      liveJobRunner,
+      ZTestLogger.default
+    )
+
+  private val allMessages = ZTestLogger.logOutput.map(_.map(_.message()))
+
+  private def isSweepLine(line: String) = line.startsWith("Retention sweep:")
+
+  private val sweepLines = allMessages.map(_.filter(isSweepLine))
+
+  private def loggedMessages(fragment: String) = allMessages.map(_.filter(_.contains(fragment)))
 
   // `ProgressDisplay.make` installs no ZLogger of its own, so the sweep's lines reach `ZTestLogger` (see TestJobRunner).
   private val liveJobRunner =

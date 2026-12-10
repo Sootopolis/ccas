@@ -7,6 +7,7 @@ import java.nio.file.{Files, Path, Paths}
 import java.sql.{Connection, SQLException}
 import java.time.Instant
 import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.atomic.AtomicBoolean
 
 import com.typesafe.config.ConfigFactory
 import org.postgresql.ds.PGSimpleDataSource
@@ -748,6 +749,23 @@ object TestServerBoot extends ZIOSpecDefault {
       ) *> bootTargets
   }
 
+  /** The stub pool's database, which a boot must never ask for a connection: one that does fails at once, with a state
+    * the pool does not retry, and is counted for the pool's release to record. A connection the stub can't make was
+    * retried on the test clock, so a boot that asked hung in CI and passed locally (#604).
+    */
+  private final class RefusingDataSource extends PGSimpleDataSource {
+    val asked = new AtomicBoolean(false)
+
+    override def getConnection(): Connection = refuse()
+
+    override def getConnection(user: String, password: String): Connection = refuse()
+
+    private def refuse(): Connection = {
+      asked.set(true)
+      throw new SQLException("TestServerBoot's stub pool must not be asked for a connection", "55000")
+    }
+  }
+
   /** A database that never hands over a connection: `getConnection` blocks until the thread is interrupted. */
   private final class StuckDataSource(entered: CountDownLatch) extends PGSimpleDataSource {
     override def getConnection(): Connection = {
@@ -799,12 +817,14 @@ object TestServerBoot extends ZIOSpecDefault {
           record("job runner released")
         }
       ),
-      // A data source that is never asked for a connection, so the pool's release is all the test sees of it.
-      ZLayer.scoped(
-        ZIO.acquireRelease(ZIO.succeed(TestDatabases.over(new PGSimpleDataSource()))) { _ =>
-          pidFileAtPoolClose *> record("pool closed")
+      // A data source the boot must never ask for a connection, so the pool's release is all the test sees of it.
+      ZLayer.scoped {
+        val source = new RefusingDataSource
+        ZIO.acquireRelease(ZIO.succeed(TestDatabases.over(source))) { _ =>
+          ZIO.whenDiscard(source.asked.get)(record("pool asked for a connection")) *>
+            pidFileAtPoolClose *> record("pool closed")
         }
-      ),
+      },
       ZLayer.succeed[BodyStore](new FsBodyStore(Paths.get("target/test-bodies"))),
       TestChessComClientSupport.dummyLayer
     )

@@ -16,10 +16,10 @@ import ccas.utils.sql.PostgresClient.connectZIO
   * (see CLAUDE.md, Deployment). Kept orthogonal to `client_config`, which holds per-process `ChessComClient`
   * tuning.
   *
-  * Typed access goes through [[AppSetting.Key]] and the registry in the companion (`CacheRetentionDays`, `all`) so the
-  * stringly-typed table is confined to one place; each key carries a compiled-in default, the fallback when its row is
-  * absent (fresh DB) or unparseable. There is no HOCON/env mirror — the DB row is the only tunable source, the code
-  * constant the only default.
+  * Typed access goes through [[AppSetting.Key]], whose cases are every known setting, so the stringly-typed table is
+  * confined to one place; each key carries a compiled-in default, the fallback when its row is absent (fresh DB) or
+  * unparseable. A row under any other key has no effect: [[AppSetting.unknownRows]] finds it, for the server to warn
+  * about. There is no HOCON/env mirror — the DB row is the only tunable source, the code constant the only default.
   */
 @Table(PostgresDbType, SqlNameMapper.CamelToSnakeCase)
 final case class AppSetting(key: String, value: String) derives DbCodec
@@ -27,40 +27,48 @@ final case class AppSetting(key: String, value: String) derives DbCodec
 object AppSetting {
 
   /** A typed setting: its DB key, compiled-in default, and the string <-> A codec used to (de)serialise the row. */
-  final case class Key[A](key: String, default: A, parse: String => Option[A], render: A => String)
+  enum Key[A](val key: String, val default: A, val parse: String => Option[A], val render: A => String) {
 
-  /** Retention window (days) for `api_response_cache`, applied by the server's retention sweep. */
-  // 60 rather than the original 7: bodies left metered Postgres for the BodyStore (#191), so the cost of keeping an
-  // entry is R2 storage plus a ~200-byte metadata row. `touch` bumps `fetched_at` on every revalidation, so this only
-  // decides how long an entry nothing revisits survives — 60 days covers a monthly crawl cycle with room for drift.
-  val CacheRetentionDays: Key[Int] = Key("cache_retention_days", 60, _.toIntOption, _.toString)
+    /** Retention window (days) for `api_response_cache`, applied by the server's retention sweep. */
+    // 60 rather than the original 7: bodies left metered Postgres for the BodyStore (#191), so keeping an entry costs
+    // R2 storage plus a ~200-byte metadata row. `touch` bumps `fetched_at` on every revalidation, so this only decides
+    // how long an entry nothing revisits survives — 60 days covers a monthly crawl cycle with room for drift.
+    case CacheRetentionDays extends Key[Int]("cache_retention_days", 60, _.toIntOption, _.toString)
 
-  /** Retention window (days) for `api_fetch_failure`, applied alongside the cache sweep. Every failed attempt writes
-    * a row (plus a deduped body), a 404 body embeds the requested slug so SHA-256 dedup never collapses distinct bogus
-    * slugs, and orphan bodies are pinned by `ON DELETE RESTRICT` — so without this sweep the table grows unbounded
-    * under any volume of bogus-slug traffic. These rows are the diagnostic audit trail for API failures, kept for
-    * post-hoc analysis rather than to serve reads.
-    */
-  val FetchFailureRetentionDays: Key[Int] = Key("fetch_failure_retention_days", 30, _.toIntOption, _.toString)
+    /** Retention window (days) for `api_fetch_failure`, applied alongside the cache sweep. Every failed attempt writes
+      * a row (plus a deduped body), a 404 body embeds the requested slug so SHA-256 dedup never collapses distinct
+      * bogus slugs, and orphan bodies are pinned by `ON DELETE RESTRICT` — so without this sweep the table grows
+      * unbounded under any volume of bogus-slug traffic. These rows are the diagnostic audit trail for API failures,
+      * kept for post-hoc analysis rather than to serve reads.
+      */
+    case FetchFailureRetentionDays extends Key[Int]("fetch_failure_retention_days", 30, _.toIntOption, _.toString)
 
-  /** Retention window (days) for per-job log files in `${JOB_LOGS_DIR}`, applied by the server's retention sweep.
-    * Must be positive — a non-positive value is rejected in favour of this default, so it cannot wipe the directory
-    * on every pass.
-    */
-  val JobLogRetentionDays: Key[Int] = Key("job_log_retention_days", 14, _.toIntOption, _.toString)
+    /** Retention window (days) for per-job log files in `${JOB_LOGS_DIR}`, applied by the server's retention sweep.
+      * Must be positive — a non-positive value is rejected in favour of this default, so it cannot wipe the directory
+      * on every pass.
+      */
+    case JobLogRetentionDays extends Key[Int]("job_log_retention_days", 14, _.toIntOption, _.toString)
 
-  /** Sample spacing (milliseconds) for progress-bar frames on `GET /api/jobs/{id}/progress`. The server samples the
-    * merged bar state at this interval and de-duplicates, so a busy job's updates collapse to at most one encoded +
-    * sent frame per interval (an idle job sends none). Caps server work + follower traffic while still delivering the
-    * latest state within one interval. Default 100ms (10 fps): smooth for a bar, light on the server; floored at 16ms.
-    * Read per subscribe in `JobRunner`.
-    */
-  val ProgressRefreshIntervalMillis: Key[Int] = Key("progress_refresh_interval_ms", 100, _.toIntOption, _.toString)
+    /** Sample spacing (milliseconds) for progress-bar frames on `GET /api/jobs/{id}/progress`. The server samples the
+      * merged bar state at this interval and de-duplicates, so a busy job's updates collapse to at most one encoded +
+      * sent frame per interval (an idle job sends none). Caps server work + follower traffic while still delivering
+      * the latest state within one interval. Default 100ms (10 fps): smooth for a bar, light on the server; floored
+      * at 16ms. Read per subscribe in `JobRunner`.
+      */
+    case ProgressRefreshIntervalMillis extends Key[Int]("progress_refresh_interval_ms", 100, _.toIntOption, _.toString)
+  }
 
-  /** Every known key: the registry README points operators to. */
-  @unused // a test checks no two keys share a name, but nothing checks the list is complete (#604)
-  val all: List[Key[?]] =
-    List(CacheRetentionDays, FetchFailureRetentionDays, JobLogRetentionDays, ProgressRefreshIntervalMillis)
+  object Key {
+
+    /** Every setting's DB key, in declaration order. */
+    val names: List[String] = values.toList.map(_.key)
+  }
+
+  /** Every stored row whose key is not a [[Key]]: a typo, or a key since renamed or removed. No setting reads one. */
+  def unknownRows: ZIO[PostgresClient, SQLException, List[AppSetting]] =
+    connectZIO {
+      sql"SELECT key, value FROM app_setting ORDER BY key".query[AppSetting].run().toList
+    }.map(_.filterNot(row => Key.names.contains(row.key)))
 
   def createTable: ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
