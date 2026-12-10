@@ -56,7 +56,7 @@ object MembershipApp {
 
   /** Reconciles the club as a step of another job or report. It is recorded as a [[RunTrigger.Dependency]], so
     * Membership's next report still names its roster moves and renames (ADR 0021), and it prints no report, so it warns
-    * of what it could not record (ADRs 0026, 0027).
+    * of what it could not record or check (ADRs 0026, 0027, 0036).
     */
   def reconcile(
     clubSlug: ClubSlug,
@@ -396,6 +396,8 @@ object MembershipApp {
     val rows        = MemberRowChanges.of(b, c, settlement)
     for {
       _ <- Player.writeBatch(inserted = b.newPlayers, updated = allUpdated)
+      // Whatever their rows otherwise do, the roster lists these players, so none holds a date for one that did not.
+      _ <- ClubMember.clearLastListed(clubId, b.resolvedIds)
       _ <- ZIO.whenDiscard(allArchived.nonEmpty)(PlayerSnapshot.insertBatch(allArchived))
       _ <- ZIO.whenDiscard(rows.narrowed.nonEmpty)(ClubMember.updateBatch(rows.narrowed))
       _ <- ZIO.whenDiscard(rows.widened.nonEmpty)(ClubMember.updateBatch(rows.widened))

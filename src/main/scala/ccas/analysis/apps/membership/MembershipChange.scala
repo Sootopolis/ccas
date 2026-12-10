@@ -29,6 +29,7 @@ object MembershipChange {
     case LeftClub(ts: Instant)                                                     extends MemberChange(ts)
     case AccountClosed(ts: Instant, newStatus: PlayerStatusCategory)               extends MemberChange(ts)
     case Unresolvable(ts: Instant, oldUsername: Username)                          extends MemberChange(ts)
+    case Unchecked(ts: Instant, lastSeen: Instant, reason: String)                 extends MemberChange(ts)
     case UsernameChange(ts: Instant, oldUsername: Username, newUsername: Username) extends MemberChange(ts)
     case StatusChange(ts: Instant, oldStatus: PlayerStatusCategory, newStatus: PlayerStatusCategory)
         extends MemberChange(ts)
@@ -36,21 +37,21 @@ object MembershipChange {
     /** Whether this only happened if the player's rows changed, so a refused verdict takes it back (ADR 0027). */
     def changesRows: Boolean = this match {
       case _: NewMember | _: JoinedClub | _: Rejoined | _: Reopened | _: LeftClub | _: Unresolvable => true
-      case _: AccountClosed | _: UsernameChange | _: StatusChange                                   => false
+      case _: AccountClosed | _: Unchecked | _: UsernameChange | _: StatusChange                    => false
     }
 
     /** Whether this puts a player on the active roster. */
     def gains: Boolean = this match {
       case _: NewMember | _: JoinedClub | _: Rejoined | _: Reopened => true
       case StatusChange(_, _, newStatus)                            => newStatus == PlayerStatusCategory.Active
-      case _: LeftClub | _: AccountClosed | _: Unresolvable | _: UsernameChange => false
+      case _: LeftClub | _: AccountClosed | _: Unresolvable | _: Unchecked | _: UsernameChange => false
     }
 
     /** Whether this takes a player off the active roster. */
     def loses: Boolean = this match {
       case _: LeftClub | _: AccountClosed | _: Unresolvable => true
       case StatusChange(_, oldStatus, _)                    => oldStatus == PlayerStatusCategory.Active
-      case _: NewMember | _: JoinedClub | _: Rejoined | _: Reopened | _: UsernameChange => false
+      case _: NewMember | _: JoinedClub | _: Rejoined | _: Reopened | _: Unchecked | _: UsernameChange => false
     }
   }
 
@@ -152,16 +153,26 @@ object MembershipChange {
       * fails [[MembershipVerdictCheck]] and is reported, rather than given an end nothing observed (ADR 0027).
       */
     def close(member: ClubMember, at: Instant): ClubMember =
-      member.copy(lastSeen = Some(earlier(lastKnownIn(member), at)), until = Some(at))
+      member.copy(lastSeen = Some(earlier(lastKnownIn(member), at)), until = Some(at), lastListed = None)
+
+    /** `member`'s row holding [[lastKnownIn]], left off this roster for a reason the run could not tell, if that
+      * changes it: a hidden row holds the date already, in `lastSeen`, and so does a row unchecked before (ADR 0036).
+      */
+    def unchecked(member: ClubMember): Option[ClubMember] =
+      Option.when(member.standing == MembershipStanding.Open && member.lastListed.isEmpty)(
+        member.copy(lastListed = Some(lastKnownIn(member)))
+      )
 
     /** When `member` was last known in, its account having closed after `lastOnline` with the club on its list. */
     def hiddenAt(member: ClubMember, lastOnline: Instant): Instant = later(lastKnownIn(member), lastOnline)
 
-    /** The last time `member` is known to have been in, before this roster: the club's previous roster, which listed
-      * it, or its start if it began after that roster (ADR 0021).
+    /** The last time `member` is known to have been in, before this roster: the last roster that listed it, which is
+      * the club's previous one unless a run could not tell why a later one left it out, or its start if it began after
+      * that roster (ADRs 0021, 0036).
       */
-    private def lastKnownIn(member: ClubMember): Instant =
-      member.lastSeen.getOrElse(lastObservedAt.filterNot(_.isBefore(member.since)).getOrElse(member.since))
+    def lastKnownIn(member: ClubMember): Instant =
+      member.lastSeen.orElse(member.lastListed)
+        .getOrElse(lastObservedAt.filterNot(_.isBefore(member.since)).getOrElse(member.since))
 
     /** The name `state`'s player holds now. `membersByUsername` is keyed by exactly that, so a member absent from it
       * under the name its row stores holds none: the row keeps a name another player took as a display label.

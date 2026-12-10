@@ -32,7 +32,14 @@ object TestInferredMembership extends ZIOSpecDefault {
   private def against(playerId: PlayerId, at: Instant) = Sighting(playerId = playerId, startTime = at, forClub = false)
 
   private def ended(playerId: PlayerId, since: Instant, lastSeen: Instant, until: Instant) =
-    ClubMember(clubId = clubId, playerId = playerId, since = since, lastSeen = Some(lastSeen), until = Some(until))
+    ClubMember(
+      clubId = clubId,
+      playerId = playerId,
+      since = since,
+      lastSeen = Some(lastSeen),
+      until = Some(until),
+      lastListed = None
+    )
 
   private def membership(playerId: PlayerId, first: Instant, last: Instant, matches: Int) =
     InferredMembership(playerId = playerId, firstMatch = first, lastMatch = last, matches = matches)

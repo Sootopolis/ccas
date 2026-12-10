@@ -13,6 +13,7 @@ import ccas.api.misc.subtypes.{ClubId, PlayerId, Username}
 import ccas.api.player.ApiPlayer
 import ccas.utils.{ApiConcurrency, ProgressDisplay}
 import ccas.utils.client.ChessComClient
+import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
 private[membership] object MembershipClassify {
@@ -355,10 +356,13 @@ private[membership] object MembershipClassify {
     updatedPlayers: Chunk[Player],
     archivedSnapshots: Chunk[PlayerSnapshot],
     closedMemberships: Chunk[ClubMember],
-    hiddenMemberships: Chunk[ClubMember]
+    hiddenMemberships: Chunk[ClubMember],
+    uncheckedMemberships: Chunk[ClubMember]
   )
 
-  /** The member's row as this roster leaves it, if it changed: ended, or hidden by a closed account. */
+  /** The member's row as this roster leaves it, if it changed: ended, hidden by a closed account, or holding when it
+    * was last listed.
+    */
   private case class PhaseCMemberResult(
     changes: Chunk[MemberChangeSummary],
     updatedPlayers: Chunk[Player],
@@ -386,60 +390,88 @@ private[membership] object MembershipClassify {
         updatedPlayers = results.flatMap(_.updatedPlayers),
         archivedSnapshots = results.flatMap(_.archivedSnapshots),
         closedMemberships = rows.filter(_.until.nonEmpty),
-        hiddenMemberships = rows.filter(_.until.isEmpty)
+        hiddenMemberships = rows.filter(_.hiddenAt.nonEmpty),
+        uncheckedMemberships = rows.filter(_.lastListed.nonEmpty)
       )
     }
   }
 
+  /** Only a reported 404, or the name answering for another player, asks for a rename. Any other failure says nothing
+    * about the member, so they stay one until a run can tell (ADR 0036). An outage is a defect, so it stops the run.
+    */
   private def classifyOneDisappeared(
     client: ChessComClient,
     storedRoster: StoredRoster,
     state: MemberState,
     apiMap: Map[Username, Long],
     now: Instant
+  ): RIO[PostgresClient, PhaseCMemberResult] =
+    client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(state.player.username)).foldZIO(
+      error => ZIO.succeed(uncheckedMember(storedRoster, state, now, error)),
+      {
+        case Some(apiPlayer) if apiPlayer.playerId == state.player.playerId =>
+          profileUnderHeldName(client, storedRoster, state, apiPlayer, now)
+        case _ => matchRefFallback(client, storedRoster, state, apiMap, now)
+      }
+    )
+
+  /** A member the roster dropped whose profile still answers to the name we hold: gone if active, else closed. */
+  private def profileUnderHeldName(
+    client: ChessComClient,
+    storedRoster: StoredRoster,
+    state: MemberState,
+    apiPlayer: ApiPlayer,
+    now: Instant
   ): RIO[PostgresClient, PhaseCMemberResult] = {
-    val playerId    = state.player.playerId
-    val oldUsername = state.player.username
+    val statusCategory = apiPlayer.status.category
+    val change = playerChanges(
+      player = state.player,
+      heldNameOption = storedRoster.heldName(state),
+      username = apiPlayer.username,
+      statusCategory = statusCategory,
+      title = apiPlayer.title,
+      now = now
+    )
 
-    client.getUncached[ApiPlayer](ApiPlayer.getUrl(oldUsername)).foldZIO(
-      _ => matchRefFallback(client, storedRoster, state, apiMap, now),
-      apiPlayer =>
-        if (apiPlayer.playerId != playerId) {
-          matchRefFallback(client, storedRoster, state, apiMap, now)
-        } else {
-          val statusCategory = apiPlayer.status.category
-          val change = playerChanges(
-            player = state.player,
-            heldNameOption = storedRoster.heldName(state),
-            username = apiPlayer.username,
-            statusCategory = statusCategory,
-            title = apiPlayer.title,
-            now = now
-          )
+    if (statusCategory == PlayerStatusCategory.Active) {
+      val allChanges = change.changes :+ LeftClub(now)
+      ZIO.succeed(
+        PhaseCMemberResult(
+          changes = Chunk(MemberChangeSummary(state.player.playerId, apiPlayer.username, allChanges)),
+          updatedPlayers = Chunk.fromIterable(change.updated),
+          archivedSnapshots = Chunk.fromIterable(change.archived),
+          rowOption = Some(storedRoster.close(member = state.member, at = now))
+        )
+      )
+    } else {
+      closedAccount(
+        client,
+        storedRoster = storedRoster,
+        state = state,
+        profile = apiPlayer,
+        otherChanges = change.changes.filterNot(_.isInstanceOf[StatusChange]),
+        updatedPlayers = Chunk.fromIterable(change.updated),
+        archivedSnapshots = Chunk.fromIterable(change.archived),
+        now = now
+      )
+    }
+  }
 
-          if (statusCategory == PlayerStatusCategory.Active) {
-            val allChanges = change.changes :+ LeftClub(now)
-            ZIO.succeed(
-              PhaseCMemberResult(
-                changes = Chunk(MemberChangeSummary(playerId, apiPlayer.username, allChanges)),
-                updatedPlayers = Chunk.fromIterable(change.updated),
-                archivedSnapshots = Chunk.fromIterable(change.archived),
-                rowOption = Some(storedRoster.close(member = state.member, at = now))
-              )
-            )
-          } else {
-            closedAccount(
-              client,
-              storedRoster = storedRoster,
-              state = state,
-              profile = apiPlayer,
-              otherChanges = change.changes.filterNot(_.isInstanceOf[StatusChange]),
-              updatedPlayers = Chunk.fromIterable(change.updated),
-              archivedSnapshots = Chunk.fromIterable(change.archived),
-              now = now
-            )
-          }
-        }
+  /** A member the roster dropped for a reason `error` kept this run from telling: still a member, with the row holding
+    * when they were last listed, so the run that can tell dates their leave from then (ADR 0036).
+    */
+  private def uncheckedMember(
+    storedRoster: StoredRoster,
+    state: MemberState,
+    now: Instant,
+    error: Throwable
+  ): PhaseCMemberResult = {
+    val unchecked = Unchecked(now, lastSeen = storedRoster.lastKnownIn(state.member), reason = error.safeMessage)
+    PhaseCMemberResult(
+      changes = Chunk(MemberChangeSummary(state.player.playerId, state.player.username, Chunk(unchecked))),
+      updatedPlayers = Chunk.empty,
+      archivedSnapshots = Chunk.empty,
+      rowOption = storedRoster.unchecked(state.member)
     )
   }
 
@@ -529,11 +561,8 @@ private[membership] object MembershipClassify {
       rowOption = Some(storedRoster.close(member = state.member, at = now))
     )
 
-    // The resolver subsumes the prior bespoke `resolveUsernameFromMatchRef` + `resolveUsernameFromTournamentRef`
-    // helpers — Tier B's tournamentFallback covers both. The verified `ApiPlayer` is returned by `resolveAndVerify`
-    // so we no longer need a follow-up profile fetch + `onProfileFetchFailed` guard. Note `resolveAndVerify` does
-    // NOT auto-reconcile: the caller propagates the rename through `updatedPlayers` so the membership reconcile
-    // transaction commits the rename alongside membership changes.
+    // `resolveAndVerify` does not reconcile: the rename goes out through `updatedPlayers`, so the membership save
+    // commits it with the rows. A resolution that cannot tell fails, and says nothing about the member (ADR 0036).
     UsernameRenameResolver
       .resolveAndVerify(
         client,
@@ -541,11 +570,14 @@ private[membership] object MembershipClassify {
         playerIdHint = Some(playerId),
         tournamentFallback = true
       )
-      .flatMap {
-        case None => ZIO.succeed(unresolvable)
-        case Some((resolvedUsername, resolvedProfile)) =>
-          onProfileResolved(client, storedRoster, state, apiMap, now, resolvedUsername, resolvedProfile)
-      }
+      .foldZIO(
+        error => ZIO.succeed(uncheckedMember(storedRoster, state, now, error)),
+        {
+          case None => ZIO.succeed(unresolvable)
+          case Some((resolvedUsername, resolvedProfile)) =>
+            onProfileResolved(client, storedRoster, state, apiMap, now, resolvedUsername, resolvedProfile)
+        }
+      )
   }
 
   private def onProfileResolved(

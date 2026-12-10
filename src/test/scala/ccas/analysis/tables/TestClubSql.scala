@@ -64,7 +64,8 @@ object TestClubSql extends ZIOSpecDefault {
     playerId = player2.playerId,
     since = Times.t1,
     lastSeen = Some(Times.t1),
-    until = Some(Times.t2)
+    until = Some(Times.t2),
+    lastListed = None
   )
   private val memB0 = ClubMember.joined(clubId = clubB.clubId, playerId = player0.playerId, since = Times.t1)
 

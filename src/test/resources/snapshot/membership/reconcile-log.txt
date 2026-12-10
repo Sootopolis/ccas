@@ -41,6 +41,9 @@
 [INFO hh:mm:ss] [UNRESOLVED MEMBER]
 [INFO hh:mm:ss]   liam — old username: liam-old
 
+[INFO hh:mm:ss] [NOT CHECKED]
+[INFO hh:mm:ss]   nina — last seen at 2025-06-02T00:00:00Z — could not tell why: ERROR: canceling statement due to statement timeout Where: SQL statement — still a member, checked again next run
+
 [INFO hh:mm:ss] [ACCOUNT STATUS CHANGE]
 [INFO hh:mm:ss]   mia — closure reason changed from none shown to fair-play violations
 

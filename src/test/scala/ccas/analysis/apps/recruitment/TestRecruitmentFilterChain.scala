@@ -652,7 +652,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
               playerId = pid0,
               since = Times.t0,
               lastSeen = Some(Times.t0),
-              until = Some(Times.t1)
+              until = Some(Times.t1),
+              lastListed = None
             )
           )
         )
@@ -679,7 +680,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
               playerId = pid0,
               since = Times.t0,
               lastSeen = Some(Times.t0),
-              until = Some(Times.t1)
+              until = Some(Times.t1),
+              lastListed = None
             )
           )
         )

@@ -31,7 +31,8 @@ object TestMemberRows extends ZIOSpecDefault {
       playerId = pid0,
       since = day(0),
       lastSeen = Some(day(2)),
-      until = Some(day(5))
+      until = Some(day(5)),
+      lastListed = None
     )
     MemberRows(List(older, latest))
   }
@@ -84,6 +85,16 @@ object TestMemberRows extends ZIOSpecDefault {
         open.standing == MembershipStanding.Open,
         hidden.standing == MembershipStanding.Hidden(day(20)),
         ended.standing == MembershipStanding.Ended(day(20), day(30))
+      )
+    },
+    test("only an open row may hold when it was last listed, and no earlier than its start") {
+      val held = Some(day(15))
+      assertTrue(
+        open.copy(lastListed = held).windowHolds,
+        open.copy(lastListed = held).standing == MembershipStanding.Open,
+        !open.copy(lastListed = Some(day(5))).windowHolds,
+        !hidden.copy(lastListed = held).windowHolds,
+        !ended.copy(lastListed = held).windowHolds
       )
     }
   )
