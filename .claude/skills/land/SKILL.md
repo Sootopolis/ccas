@@ -59,7 +59,7 @@ GitHub's squash default joins every commit's message, superseded ones included (
 ## 3. Open the PR
 - `gh pr create --base <base> --head <branch>` with:
   - title mirroring the main commit subject;
-  - body: **What / Fixes / Testing / linked issues**.
+  - body: **What / Fixes / Testing / linked issues**. Never a closing keyword (`Resolves #N`) for an issue labelled `trial` unless this PR ends the trial: one closed at merge collects no more data points (#544).
 - A PR already open takes `gh pr edit` instead, so its title and body cover the whole PR.
 - End the PR body with one line naming the tool that did the work, `Generated with [Claude Code](https://claude.com/claude-code)` from Claude Code and its own name and link from any other tool, and nothing else — **no robot emoji** and **no session URL**, in the footer or anywhere in the body. The PR is visible to anyone with repo access; the commit trailer rule in step 1 applies here for the same reason.
 
@@ -138,6 +138,7 @@ Because step 1 keeps `wip` free of commits of its own, it can only ever lag the 
 Backref comments should already be posted (step 3b); this step adds the merge SHA to each and closes what the PR resolved. One comment per issue: edit step 3b's with `gh issue comment <n> --edit-last`, once `gh issue view <n> --comments` shows it is still the user's last comment there; otherwise post a new one.
 - Issues the PR *resolves*: the PR link + merge SHA, then `gh issue close` if it is still open. A closing keyword in the PR body (`Resolves #N`) closes the issue at merge, and `gh issue close --comment` on a closed issue refuses without posting the comment — so never let it carry the comment.
 - Issues *deferred* or `pending-decision`: a backref (PR + SHA), keep open. Never auto-close a `pending-decision` item.
+- An issue labelled `trial`: post the review's data point for it, with the PR and SHA, and keep it open unless this PR ends the trial.
 - An issue filed from an item on another issue: backref that one too, naming the item, so it stops reading as open. #437 fixed an item of #405 without one, and a later survey picked the item again.
 - If no issue is resolved by the PR, say so explicitly rather than silently skipping the step.
 - If step 6 found the body lost, paste the commit body into the merge-SHA comment on the PR's main issue. Without it, the reason for the change survives only in the PR.
