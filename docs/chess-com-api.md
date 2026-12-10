@@ -152,6 +152,10 @@ A body of the form `"X \"id\" not found."` reports that the thing does not exist
 
 *2026-09-09 ([#234](https://github.com/Sootopolis/ccas/issues/234)).*
 
+On player profiles, the malfunction has not been seen: all 21 profile 404s in the 30 days of `api_fetch_failure` to 2026-12-09 were reported ones, so rename recovery fails on an unreported one rather than reading it as absence ([0010](adr/0010-rename-recovery-for-usernames-and-club-slugs.md), superseded in part).
+
+*2026-12-09 ([#593](https://github.com/Sootopolis/ccas/issues/593)).*
+
 ### A 404 is not permanent
 
 "Not found" bodies are timeline-unstable, and a username or slug can go from 404 to 200 when someone registers it later ([0010](adr/0010-rename-recovery-for-usernames-and-club-slugs.md), superseded in part).

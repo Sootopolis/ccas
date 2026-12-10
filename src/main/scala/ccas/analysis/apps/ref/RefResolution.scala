@@ -12,7 +12,7 @@ import ccas.analysis.apps.ref.RefHelpers.parseMatchUrl
 import ccas.analysis.tables.*
 import ccas.api.club.ApiClubMatches
 import ccas.api.clubmatch.TeamMatchTeams
-import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, TournamentSlug, Username}
+import ccas.api.misc.subtypes.{ClubMatchId, ClubSlug, PlayerId, TournamentSlug, Username}
 import ccas.api.player.{ApiPlayer, ApiPlayerMatches, ApiPlayerTournaments}
 import ccas.api.player.ApiPlayerMatches.ApiPlayerMatch
 import ccas.api.tournament.ApiTournamentRound
@@ -65,33 +65,49 @@ private[ref] object RefResolution {
       }
     } yield resolved).catchAll {
       case e: ReportedNotFound =>
-        // Canonical `"X not found."` 404 body — genuine rename-or-deletion. Try the rename resolver before recording
-        // a permanent NotFound skip. The resolver returns Some only on rename (with the canonical fresh handle
-        // reconciled into the Player table); on deletion or unresolvable cases it returns None and we fall back to
-        // the NotFound skip. Recursion terminates because `resolveAndReconcile` updates Player.username before the
-        // recursive call: a second 404 on the same playerId hits Tier A's deletion case (hint matches current
-        // holder → None) and falls through to skipPlayer. Transient 404s (Chess.com backend hiccup, `error_type`
-        // stays `HttpStatusException` not `ReportedNotFound`) fall through to the generic arm below and skip via
-        // `ApiError`, picked up next run by the short `ApiError` retry window — see issue #3.
+        // A canonical `"X not found."` 404: a rename or a deletion (`afterRecovery`). A transient 404's `error_type`
+        // stays `HttpStatusException`, so it takes the generic arm (#3).
+        UsernameRenameResolver.resolveAndReconcile(ctx.client, player.username, Some(player.playerId)).foldZIO(
+          error => skipOnError(ctx, player, poolReadAt, error),
+          recovered => afterRecovery(ctx, player, poolReadAt, e, recovered.map(_._1))
+        )
+      case error => skipOnError(ctx, player, poolReadAt, error)
+    }
+
+  /** A rename found, reconciled into the player table, retries under the new name; recursion ends because a second 404
+    * for the player hits Tier A's deletion case. None found is a NotFound skip.
+    */
+  private def afterRecovery(
+    ctx: RefContext,
+    player: UnresolvedPlayer,
+    poolReadAt: Instant,
+    notFound: ReportedNotFound,
+    freshOption: Option[Username]
+  ): RIO[ProgressDisplay & PostgresClient, Boolean] =
+    freshOption match {
+      case Some(fresh) =>
+        ZIO.logInfo(s"  ${player.username}: rename recovered → $fresh; retrying resolution") *>
+          resolvePlayer(ctx, player.copy(username = fresh), poolReadAt)
+      case None =>
         for {
-          recovered <- UsernameRenameResolver.resolveAndReconcile(ctx.client, player.username, Some(player.playerId))
-          result <- recovered match {
-            case Some((fresh, _)) =>
-              ZIO.logInfo(s"  ${player.username}: rename recovered → $fresh; retrying resolution") *>
-                resolvePlayer(ctx, player.copy(username = fresh), poolReadAt)
-            case None =>
-              for {
-                _ <- ZIO.logInfo(s"  ${player.username}: 404 — ${e.safeMessage}")
-                _ <- skipPlayer(ctx, player, RefSkipReason.NotFound, poolReadAt, Some(e.safeMessage))
-              } yield false
-          }
-        } yield result
-      case error =>
-        for {
-          _ <- ZIO.logWarning(s"  ${player.username}: error — ${error.safeMessage}")
-          _ <- skipPlayer(ctx, player, RefSkipReason.ApiError, poolReadAt, Some(error.safeMessage))
+          _ <- ZIO.logInfo(s"  ${player.username}: 404 — ${notFound.safeMessage}")
+          _ <- skipPlayer(ctx, player, RefSkipReason.NotFound, poolReadAt, Some(notFound.safeMessage))
         } yield false
     }
+
+  /** A failure, a rename recovery that cannot tell included (#593), skips as `ApiError` for a short retry rather than
+    * failing the run on it.
+    */
+  private def skipOnError(
+    ctx: RefContext,
+    player: UnresolvedPlayer,
+    poolReadAt: Instant,
+    error: Throwable
+  ): RIO[PostgresClient, Boolean] =
+    for {
+      _ <- ZIO.logWarning(s"  ${player.username}: error — ${error.safeMessage}")
+      _ <- skipPlayer(ctx, player, RefSkipReason.ApiError, poolReadAt, Some(error.safeMessage))
+    } yield false
 
   private def resolvePlayerViaMatch(
     ctx: RefContext,
@@ -274,29 +290,48 @@ private[ref] object RefResolution {
       }
     } yield resolved).catchAll {
       case e: ReportedNotFound =>
-        // Symmetric to `resolvePlayer` above. Recursion terminates because `resolveAndPersist` updates Club.slug
-        // before the recursive call: a second 404 on the same clubId hits Tier A's `current.slug == staleSlug`
-        // case (returns None) and falls through to skipClub. Transient 404s fall through to the generic arm below
-        // and skip via `ApiError`.
+        // Symmetric to `resolvePlayer` above (see `afterClubRecovery`).
+        ClubSlugRenameResolver.resolveAndPersist(ctx.client, club.slug, Some(club.clubId)).foldZIO(
+          error => skipClubOnError(ctx, club, poolReadAt, error),
+          recovered => afterClubRecovery(ctx, club, poolReadAt, e, recovered.map(_.slug))
+        )
+      case error => skipClubOnError(ctx, club, poolReadAt, error)
+    }
+
+  /** A rename found retries under the new slug; recursion ends because `resolveAndPersist` stored it, so a second 404
+    * for the club hits Tier A's `current.slug == staleSlug` case. None found is a NotFound skip.
+    */
+  private def afterClubRecovery(
+    ctx: RefContext,
+    club: UnresolvedClub,
+    poolReadAt: Instant,
+    notFound: ReportedNotFound,
+    freshOption: Option[ClubSlug]
+  ): RIO[ProgressDisplay & PostgresClient, Boolean] =
+    freshOption match {
+      case Some(fresh) =>
+        ZIO.logInfo(s"  ${club.slug}: slug rename recovered → $fresh; retrying resolution") *>
+          resolveClub(ctx, club.copy(slug = fresh), poolReadAt)
+      case None =>
         for {
-          recovered <- ClubSlugRenameResolver.resolveAndPersist(ctx.client, club.slug, Some(club.clubId))
-          result <- recovered match {
-            case Some(resolved) =>
-              ZIO.logInfo(s"  ${club.slug}: slug rename recovered → ${resolved.slug}; retrying resolution") *>
-                resolveClub(ctx, club.copy(slug = resolved.slug), poolReadAt)
-            case None =>
-              for {
-                _ <- ZIO.logInfo(s"  ${club.slug}: 404 — ${e.safeMessage}")
-                _ <- skipClub(ctx, club, RefSkipReason.NotFound, poolReadAt, Some(e.safeMessage))
-              } yield false
-          }
-        } yield result
-      case error =>
-        for {
-          _ <- ZIO.logWarning(s"  ${club.slug}: error — ${error.safeMessage}")
-          _ <- skipClub(ctx, club, RefSkipReason.ApiError, poolReadAt, Some(error.safeMessage))
+          _ <- ZIO.logInfo(s"  ${club.slug}: 404 — ${notFound.safeMessage}")
+          _ <- skipClub(ctx, club, RefSkipReason.NotFound, poolReadAt, Some(notFound.safeMessage))
         } yield false
     }
+
+  /** A failure, a rename recovery that cannot tell included, skips as `ApiError` for a short retry rather than failing
+    * the run on it.
+    */
+  private def skipClubOnError(
+    ctx: RefContext,
+    club: UnresolvedClub,
+    poolReadAt: Instant,
+    error: Throwable
+  ): RIO[PostgresClient, Boolean] =
+    for {
+      _ <- ZIO.logWarning(s"  ${club.slug}: error — ${error.safeMessage}")
+      _ <- skipClub(ctx, club, RefSkipReason.ApiError, poolReadAt, Some(error.safeMessage))
+    } yield false
 
   private def tryClubMatches(
     ctx: RefContext,

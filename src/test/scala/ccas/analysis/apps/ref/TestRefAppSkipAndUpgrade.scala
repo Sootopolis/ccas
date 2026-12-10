@@ -4,9 +4,10 @@ import java.time.{Duration, Instant}
 import java.time.temporal.ChronoUnit
 
 import zio.{Clock, Scope, ZLayer}
+import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
-import RefUtils.{RefContext, RetryWindows, UnresolvedPlayer}
+import RefUtils.{RefContext, RetryWindows, UnresolvedClub, UnresolvedPlayer}
 import TestRefAppSupport.*
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
@@ -16,7 +17,7 @@ import ccas.api.misc.enums.PlayerStatusCategory.Active
 import ccas.api.misc.subtypes.{ClubMatchId, ClubSlug, TournamentSlug, Username}
 import ccas.api.player.ApiPlayerMatches
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.BodyStore
+import ccas.utils.client.{BodyStore, TestChessComClientSupport}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
@@ -57,6 +58,8 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     testApiErrorPlayerReadsAnUnchangedListing,
     testReadListingSkipStillPassesOverAnUnchangedListing,
     testSkipIsDatedFromThePoolRead,
+    testFailedRenameRecoverySkipsAsApiError,
+    testFailedClubRenameRecoverySkipsAsApiError,
     testNoDataSkipStaysNoDataOnAnUnchangedListing
   )
 
@@ -87,6 +90,50 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
         skip.map(_.lastAttempted).contains(poolReadAt),
         nextRun.find(_.playerId == pid0).map(_.username).contains(Username("alice-2"))
       )
+    }
+
+  // alice's new name is recorded after the pool was read, and its verification fetch fails: recovery cannot tell
+  // whether alice-2 is hers, which is neither a rename nor a NotFound, and must not end the run (#593).
+  private def testFailedRenameRecoverySkipsAsApiError =
+    test("a rename recovery that fails records an ApiError skip, and the run goes on") {
+      for {
+        _          <- seedDb
+        poolReadAt <- Clock.instant.map(_.truncatedTo(ChronoUnit.MICROS))
+        renamedAt  <- Clock.instant
+        _          <- Player.updateCurrentState(Player(pid0, t0, Username("alice-2"), Active, None, renamedAt))
+        client <- fakeChessComClient(
+          Map.empty,
+          failures = Set("alice-2"),
+          notFound = Map("player/alice/matches" -> reportedNotFoundBody("Player", "alice"))
+        )
+        ctx <- RefContext.make(client, forceSkipped = false)
+        resolved <- RefResolution
+          .resolvePlayer(ctx, UnresolvedPlayer(pid0, Username("alice")), poolReadAt)
+          .provideSomeLayer[PostgresClient](ZLayer.succeed(ProgressDisplay.make(enabled = false)))
+        skip <- PlayerRefSkip.selectId(pid0)
+      } yield assertTrue(!resolved, skip.map(_.reason).contains(RefSkipReason.ApiError))
+    }
+
+  // The club twin: our-club's new slug is recorded after the pool was read, and its verification answers 500.
+  private def testFailedClubRenameRecoverySkipsAsApiError =
+    test("a club rename recovery that fails records an ApiError skip, and the run goes on") {
+      val routes: Routes[Any, Response] = Routes(
+        Method.GET / "pub" / "club" / "our-club" / "matches" -> handler {
+          Response.json(reportedNotFoundBody("Club", "our-club")).copy(status = Status.NotFound)
+        },
+        Method.GET / "pub" / "club" / "our-club-2" -> handler(Response.status(Status.InternalServerError))
+      )
+      for {
+        _          <- seedDb
+        poolReadAt <- Clock.instant.map(_.truncatedTo(ChronoUnit.MICROS))
+        _          <- Club.upsert(Club(clubId0, t0, ClubSlug("our-club-2"), "Club 0", None, None, None))
+        client     <- TestChessComClientSupport.fakeClient(routes)
+        ctx        <- RefContext.make(client, forceSkipped = false)
+        resolved <- RefResolution
+          .resolveClub(ctx, UnresolvedClub(clubId0, clubSlug0), poolReadAt)
+          .provideSomeLayer[PostgresClient](ZLayer.succeed(ProgressDisplay.make(enabled = false)))
+        skip <- ClubRefSkip.selectId(clubId0)
+      } yield assertTrue(!resolved, skip.map(_.reason).contains(RefSkipReason.ApiError))
     }
 
   private def testNoDataSkipStaysNoDataOnAnUnchangedListing =

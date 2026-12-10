@@ -2,8 +2,9 @@ package ccas.analysis.apps.clubdata
 
 import java.time.Instant
 
-import zio.{LogLevel, NonEmptyChunk, RIO, UIO, ZEnvironment, ZIO, ZLayer}
+import zio.{LogLevel, NonEmptyChunk, Ref, RIO, UIO, ZEnvironment, ZIO, ZLayer}
 import zio.http.*
+import zio.json.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.ClubQuery
@@ -16,6 +17,7 @@ import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
+import ccas.api.player.ApiPlayer
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
 import ccas.utils.client.TestChessComClientSupport.{clientWithOutage, isOutage, networkDownClient, serverErrorClient}
@@ -745,7 +747,13 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- clearTables
         _      <- seedAdminClub
         client <- fakeClient(responses)
-        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(adminUsername), Set.empty)
+        result <- ClubAdminResolver.resolveAndPersistAdmins(
+          client,
+          adminClubId,
+          Set(adminUsername),
+          Set.empty,
+          None
+        )
         row    <- Player.selectId(adminPlayerId)
         snaps  <- snapshotCount(adminPlayerId)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
@@ -768,7 +776,13 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- seedAdminClub
         _      <- seedPlayer(adminPlayerId, adminUsername)
         client <- fakeClient(Map.empty)
-        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(adminUsername), Set.empty)
+        result <- ClubAdminResolver.resolveAndPersistAdmins(
+          client,
+          adminClubId,
+          Set(adminUsername),
+          Set.empty,
+          None
+        )
         row    <- Player.selectId(adminPlayerId)
         snaps  <- snapshotCount(adminPlayerId)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
@@ -791,7 +805,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- seedAdminClub
         _      <- seedPlayer(adminPlayerId, oldUsername)
         client <- fakeClient(responses)
-        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(newUsername), Set.empty)
+        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(newUsername), Set.empty, None)
         row    <- Player.selectId(adminPlayerId)
         snaps  <- PlayerSnapshot.selectId(adminPlayerId)
         names  <- PlayerName.selectPlayers(List(adminPlayerId))
@@ -816,10 +830,16 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- seedAdminClub
         _      <- seedPlayer(adminPlayerId, oldUsername)
         client <- fakeClient(responses)
-        _      <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(newUsername), Set.empty)
-        _      <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(newUsername), Set(adminPlayerId))
-        row    <- Player.selectId(adminPlayerId)
-        snaps  <- snapshotCount(adminPlayerId)
+        _      <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(newUsername), Set.empty, None)
+        _ <- ClubAdminResolver.resolveAndPersistAdmins(
+          client,
+          adminClubId,
+          Set(newUsername),
+          Set(adminPlayerId),
+          None
+        )
+        row   <- Player.selectId(adminPlayerId)
+        snaps <- snapshotCount(adminPlayerId)
       } yield assertTrue(
         row.exists(_.username == newUsername),
         snaps == 1
@@ -839,7 +859,8 @@ object TestClubDataApp extends ZIOSpecDefault {
           client,
           adminClubId,
           Set(alice, robert, carol),
-          Set(aliceId, bobId)
+          Set(aliceId, bobId),
+          None
         )
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
@@ -860,7 +881,7 @@ object TestClubDataApp extends ZIOSpecDefault {
           _      <- seedPlayer(bobId, bob)
           _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
           client <- fakeClient(Map.empty, playerFailures = Map(robert.value -> failure))
-          result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(robert), Set(bobId))
+          result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(robert), Set(bobId), None)
           admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
         } yield assertTrue(
           result == ClubAdminResolver.AdminResolution(Set(bobId), Set(robert)),
@@ -875,11 +896,137 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- seedPlayer(bobId, bob)
         _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
         client <- fakeClient(Map.empty)
-        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(robert), Set(bobId))
+        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(robert), Set(bobId), None)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
         result == ClubAdminResolver.AdminResolution(Set.empty, Set.empty),
         admins.isEmpty
+      )
+    },
+    // alice and bob are stored, and bob, missing from a list robert's failure leaves incomplete, still answers as
+    // himself under his name, so robert cannot be him (#593).
+    test("on an incomplete list, a stored admin who still answers under their name is removed") {
+      val responses = Map(s"player/${bob.value}" -> apiPlayerJson(PlayerId.unwrap(bobId), bob.value))
+      for {
+        _      <- clearTables
+        _      <- seedAdminClub
+        _      <- seedPlayer(aliceId, alice)
+        _      <- seedPlayer(bobId, bob)
+        _      <- ClubAdmin.replaceForClub(adminClubId, Set(aliceId, bobId))
+        client <- fakeClient(responses, playerFailures = Map(robert.value -> serverError))
+        result <- ClubAdminResolver
+          .resolveAndPersistAdmins(client, adminClubId, Set(alice, robert), Set(aliceId, bobId), None)
+        admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
+      } yield assertTrue(
+        result == ClubAdminResolver.AdminResolution(Set(aliceId), Set(robert)),
+        admins == Set(aliceId)
+      )
+    },
+    test(
+      "on an incomplete list, a stored admin whose name is reported missing, answers as another player, holds no " +
+        "name, or fails to fetch stays on record"
+    ) {
+      final case class Case(
+        label: String,
+        responses: Map[String, String],
+        bobFailure: Map[String, (Status, String)],
+        nameTaken: Boolean
+      )
+      val bobAsThemself = Map(s"player/${bob.value}" -> apiPlayerJson(PlayerId.unwrap(bobId), bob.value))
+      val cases = List(
+        Case("reported missing", responses = Map.empty, bobFailure = Map.empty, nameTaken = false),
+        Case(
+          "another player",
+          responses = Map(s"player/${bob.value}" -> apiPlayerJson(9499, bob.value)),
+          bobFailure = Map.empty,
+          nameTaken = false
+        ),
+        // Another player has taken bob's name, so his row's stale name must not be fetched.
+        Case("no name held", responses = bobAsThemself, bobFailure = Map.empty, nameTaken = true),
+        Case("a failed fetch", responses = Map.empty, bobFailure = Map(bob.value -> serverError), nameTaken = false)
+      )
+      ZIO.foreach(cases) { c =>
+        for {
+          _      <- clearTables
+          _      <- seedAdminClub
+          _      <- seedPlayer(bobId, bob)
+          _      <- ZIO.whenDiscard(c.nameTaken)(seedPlayer(PlayerId(9499), bob))
+          _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
+          client <- fakeClient(c.responses, playerFailures = c.bobFailure + (robert.value -> serverError))
+          result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(robert), Set(bobId), None)
+          admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
+        } yield assertTrue(
+          result == ClubAdminResolver.AdminResolution(Set(bobId), Set(robert)),
+          admins == Set(bobId)
+        ).label(c.label)
+      }.map(_.reduce(_ && _))
+    },
+    // The list still names bob, whom we hold as robert; robert's verification fails once, then answers as bob. That he
+    // answers under robert must not remove him: the unresolved bob is him (#593).
+    test(
+      "on an incomplete list, a stored admin who held an unresolved name stays on record however their name answers"
+    ) {
+      for {
+        _ <- clearTables
+        _ <- seedAdminClub
+        _ <- seedPlayer(bobId, bob)
+        _ <- Player.updateCurrentState(
+          Player(bobId, seedCreated, robert, PlayerStatusCategory.Active, None, seedMatchStart)
+        )
+        _        <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
+        answered <- Ref.make(false)
+        routes = Routes(
+          Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
+            if (username == robert.value) {
+              answered.getAndSet(true).map { before =>
+                if (before) { Response.json(apiPlayerJson(PlayerId.unwrap(bobId), robert.value)) }
+                else { Response.json(serverError._2).copy(status = serverError._1) }
+              }
+            } else { ZIO.succeed(Response.json(reportedNotFoundBody).copy(status = Status.NotFound)) }
+          }
+        )
+        client <- TestChessComClientSupport.fakeClient(routes)
+        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set(bobId), None)
+        admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
+      } yield assertTrue(
+        result == ClubAdminResolver.AdminResolution(Set(bobId), Set(bob)),
+        admins == Set(bobId)
+      )
+    },
+    // bob now holds robert in our records; the list still names bob, which no one holds and Chess.com reports missing,
+    // so recovery's candidate is robert, whose verification meets an internal-error 404 (#593).
+    test("a renamed admin whose verification meets a 404 Chess.com did not report stays on record") {
+      for {
+        _ <- clearTables
+        _ <- seedAdminClub
+        _ <- seedPlayer(bobId, bob)
+        _ <- Player.updateCurrentState(
+          Player(bobId, seedCreated, robert, PlayerStatusCategory.Active, None, seedMatchStart)
+        )
+        _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
+        client <- fakeClient(Map.empty, playerFailures = Map(robert.value -> (Status.NotFound, transientNotFoundBody)))
+        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set(bobId), None)
+        admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
+      } yield assertTrue(
+        result == ClubAdminResolver.AdminResolution(Set(bobId), Set(bob)),
+        admins == Set(bobId)
+      )
+    },
+    test("a profile the caller hands in resolves its name without a fetch") {
+      for {
+        _ <- clearTables
+        _ <- seedAdminClub
+        carolProfile <- ZIO.fromEither(apiPlayerJson(PlayerId.unwrap(carolId), carol.value).fromJson[ApiPlayer])
+          .mapError(new IllegalStateException(_))
+        client <- fakeClient(Map.empty, playerFailures = Map(carol.value -> serverError))
+        result <- ClubAdminResolver
+          .resolveAndPersistAdmins(client, adminClubId, Set(carol), Set.empty, Some(carolProfile))
+        admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
+        row    <- Player.selectId(carolId)
+      } yield assertTrue(
+        result == ClubAdminResolver.AdminResolution(Set(carolId), Set.empty),
+        admins == Set(carolId),
+        row.nonEmpty
       )
     }
   )

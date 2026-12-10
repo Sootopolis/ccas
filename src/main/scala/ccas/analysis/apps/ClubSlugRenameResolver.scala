@@ -133,8 +133,8 @@ object ClubSlugRenameResolver {
       teams.team1.`@id`
     } else { teams.team2.`@id` }))
 
-  /** Resolves a candidate fresh slug. Errors are swallowed (debug-logged when non-HTTP) so the caller's original 404
-    * is never replaced with a recovery-internal failure.
+  /** Resolves a candidate fresh slug. A tier whose resource cannot answer yields `None`, so the caller's original 404
+    * stands; a database error fails ([[swallowRecoveryErrors]]).
     */
   private def resolveCandidate(
     client: ChessComClient,
@@ -153,8 +153,8 @@ object ClubSlugRenameResolver {
 
   /** Tier C: fans out across stored `ClubAdmin` rows for the hint, querying each admin's `/pub/player/{u}/clubs`
     * and looking for a slug whose verified `ApiClub.clubId` matches the hint. Slugs a known club holds now are
-    * skipped (they're guaranteed-not-the-rename, else Tier A would have caught it). Errors are swallowed and
-    * debug-logged to preserve the caller's original 404.
+    * skipped (they're guaranteed-not-the-rename, else Tier A would have caught it). A failed fetch yields `None`, to
+    * preserve the caller's original 404; a database error fails ([[swallowRecoveryErrors]]).
     */
   private def tierCAdminClubs(
     client: ChessComClient,

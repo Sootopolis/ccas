@@ -7,6 +7,7 @@ import com.augustnagro.magnum.*
 import zio.ZIO
 
 import ccas.api.misc.subtypes.{ClubId, PlayerId}
+import ccas.utils.sql.DbCodecs.given
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.{connectZIO, withTransaction}
 
@@ -78,6 +79,16 @@ object ClubAdmin {
           sql"""INSERT INTO club_admin (club_id, player_id) VALUES (${item.clubId}, ${item.playerId})
                 ON CONFLICT (club_id, player_id) DO NOTHING""".update
         }
+      }
+    }
+
+  /** Removes these admins from a club, answering with the rows deleted. */
+  def deleteForClub(clubId: ClubId, playerIds: Set[PlayerId]): ZIO[PostgresClient, SQLException, Int] =
+    if (playerIds.isEmpty) { ZIO.succeed(0) }
+    else {
+      connectZIO {
+        val ids = playerIds.toList
+        sql"DELETE FROM club_admin WHERE club_id = $clubId AND player_id = ANY($ids)".update.run()
       }
     }
 
