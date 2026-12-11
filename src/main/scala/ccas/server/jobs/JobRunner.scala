@@ -90,10 +90,6 @@ object JobRunner {
   // How often the file-tail transport re-polls a job's log file for newly-appended lines while the job is running.
   private val LogTailPollInterval: Duration = 250.millis
 
-  // Floor for the `/progress` sample interval (see `AppSetting.Key.ProgressRefreshIntervalMillis`) — guards a mis-set
-  // 0/negative value from busy-looping the sampler. ~60 fps, far tighter than any sensible configured cap.
-  private val MinRefreshInterval: Duration = 16.millis
-
   /** Where job logs go: `job-logs.directory` (`JOB_LOGS_DIR`), else `$XDG_STATE_HOME/ccas/job-logs`. */
   val LogDir: AppDir = AppDir(
     configKey = "job-logs.directory",
@@ -419,8 +415,7 @@ object JobRunner {
     override def sweepLogs: URIO[PostgresClient, Int] =
       ProgressDisplay.sourced("retention") {
         (for {
-          days   <- AppSetting.get(AppSetting.Key.JobLogRetentionDays)
-          window <- retentionWindow(days)
+          window <- AppSetting.get(AppSetting.Key.JobLogRetentionDays)
           now    <- Clock.instant
           // `completions` and not `runningJobs`: `release` closes the sink before de-registering (see `submit`),
           // so an id is present here for at least as long as its log file is open.
@@ -430,17 +425,6 @@ object JobRunner {
         } yield swept)
           .tapError(t => ZIO.logWarning(s"Job-log retention sweep failed: ${t.safeMessage}"))
           .orElseSucceed(0)
-      }
-
-    // A window of 0 or less puts the cutoff at or past `now`, so every log that isn't pinned matches. Treated like an
-    // unparseable value, which `AppSetting.get` already falls back to the compiled default for.
-    private def retentionWindow(days: Int): UIO[Int] =
-      if (days > 0) { ZIO.succeed(days) }
-      else {
-        val fallback = AppSetting.Key.JobLogRetentionDays.default
-        ZIO
-          .logWarning(s"app_setting 'job_log_retention_days' = $days is not positive; using default $fallback")
-          .as(fallback)
       }
 
     override def progressStream(id: JobRunId): RIO[PostgresClient, Option[ZStream[Any, Throwable, String]]] =
@@ -476,13 +460,11 @@ object JobRunner {
           global <- display.globalBarSnapshot
           job    <- jobChannel.fold(ZIO.succeed(Map.empty[Int, BarSnapshot]))(_.get)
         } yield global ++ job
-      // Floor the interval so a mis-set 0/negative can't busy-loop the sampler.
-      val interval = if (refreshInterval.toNanos > MinRefreshInterval.toNanos) { refreshInterval }
-      else { MinRefreshInterval }
+      // `AppSetting` holds the interval to its minimum, so a mis-set value can't busy-loop the sampler.
       val frames =
         ZStream
           .fromZIO(readState)
-          .repeat(Schedule.spaced(interval))
+          .repeat(Schedule.spaced(refreshInterval))
           .changes
           .map(m => ProgressSnapshot(m.values.toList.sortBy(_.id)).toJson)
       completion match {

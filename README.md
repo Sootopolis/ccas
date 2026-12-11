@@ -85,7 +85,7 @@ ccas --help              # full command tree
 ccas <command> --help    # per-command flags
 ```
 
-Commands: `server {up|down|status|list}`, `use-club`, `membership`, `history`, `recruit`, `recruitment-criteria {show|set|list}`, `stats`, `jobs`, `logs`, `cancel`, `blacklist {add|list|remove}`, `schedule {list|add|remove}`, `club {add|remove|list|show}`, `admin {club-data|match-ref}`, `config {get|set|unset|list|show|path|init}`, `completion`.
+Commands: `server {up|down|status|list}`, `use-club`, `membership`, `history`, `recruit`, `recruitment-criteria {show|set|list}`, `stats`, `jobs`, `logs`, `cancel`, `blacklist {add|list|remove}`, `schedule {list|add|remove}`, `club {add|remove|list|show}`, `admin {club-data|match-ref}`, `settings {list|set|unset}`, `config {get|set|unset|list|show|path|init}`, `completion`.
 
 **Membership reports.** `ccas membership` updates the club's members and reports what changed since the last such report. With `--since`, and `--until` if it should end before now, it reports on those dates instead, updating first unless an earlier run already covers them. A plain date means 00:00 UTC, here and in `ccas stats`. A report on dates does not count as the last report: the next plain one still names who joined, left or was renamed since the plain one before it.
 
@@ -151,7 +151,7 @@ loginctl enable-linger "$USER"   # optional: start at boot, before you log in
 
 ### Shell completion
 
-`ccas completion <bash|zsh|fish>` prints a self-contained, **pure-shell** completion script. It boots the JVM once when you install it; afterwards every `<TAB>` runs entirely in the shell (no JVM, no network), so completion is instant. The scripts complete subcommands and flags, plus **club slugs** (after `--club`, and for the `ccas use-club` argument) and **recent job ids** (for `ccas logs` and `ccas cancel`) read from cache files, and the **settings `ccas config` knows**, with the values of those that take a fixed set (`ccas config set CCAS_BODY_STORE_BACKEND <TAB>` offers `fs s3`), and **file paths** after `ccas recruitment-criteria set --file`.
+`ccas completion <bash|zsh|fish>` prints a self-contained, **pure-shell** completion script. It boots the JVM once when you install it; afterwards every `<TAB>` runs entirely in the shell (no JVM, no network), so completion is instant. The scripts complete subcommands and flags, plus **club slugs** (after `--club`, and for the `ccas use-club` argument) and **recent job ids** (for `ccas logs` and `ccas cancel`) read from cache files, the **settings `ccas config` knows**, with the values of those that take a fixed set (`ccas config set CCAS_BODY_STORE_BACKEND <TAB>` offers `fs s3`), the **settings `ccas settings set` and `unset` take**, and **file paths** after `ccas recruitment-criteria set --file`.
 
 [`scripts/install-cli.sh`](#install-the-ccas-cli) installs it for you; the manual equivalents are:
 
@@ -219,7 +219,7 @@ At boot the server applies this file as a JVM overlay, so the **resolution order
 
 ### DB-owned settings
 
-Some app-wide policy lives in the `app_setting` table (`key TEXT PK, value TEXT`) rather than HOCON/env, so it stays consistent across every process on one DB and is tunable without a redeploy. Each setting has a compiled-in default used when its row is absent; the DB row, once set, overrides it. The registry, defaults included, is `AppSetting.Key`:
+Some app-wide policy lives in the `app_setting` table (`key TEXT PK, value TEXT`) rather than HOCON/env, so it stays consistent across every process on one DB and is tunable without a redeploy. Each setting has a compiled-in default used when its row is absent; the DB row, once set, overrides it. The registry, defaults and rules included, is `AppSetting.Key`:
 
 | Key | Effect |
 |-----|--------|
@@ -228,14 +228,22 @@ Some app-wide policy lives in the `app_setting` table (`key TEXT PK, value TEXT`
 | `job_log_retention_days` | How long per-job log files are kept |
 | `progress_refresh_interval_ms` | How often a followed job's progress bar redraws |
 
-Change one with SQL:
+Change them through the server with `ccas settings`:
+
+```bash
+ccas settings list                             # each setting's value and default, and any row no setting reads
+ccas settings set cache_retention_days 14      # refused, saying what the key takes, for an unknown key or a bad value
+ccas settings unset cache_retention_days       # back to the default; also removes a row under an unknown key
+```
+
+With no server running, SQL does the same, unchecked:
 
 ```sql
 INSERT INTO app_setting (key, value) VALUES ('cache_retention_days', '14')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 ```
 
-`cache_retention_days`, `fetch_failure_retention_days` and `job_log_retention_days` are re-read by every pass of the server's daily retention sweep, so a change lands within a day; `job_log_retention_days` must be positive, and a non-positive value is rejected in favour of the compiled default rather than sweeping the whole log directory on every pass. `progress_refresh_interval_ms` is read per progress subscription, so it applies to the next followed job. A row under any other key, such as a typo, has no effect; the server logs a warning naming it, and the known settings, at boot and once a day.
+`cache_retention_days`, `fetch_failure_retention_days` and `job_log_retention_days` are re-read by every pass of the server's daily retention sweep, so a change lands within a day. `progress_refresh_interval_ms` is read per progress subscription, so it applies to the next followed job. A stored value a setting doesn't take is read as its default, with a warning: a retention window of 0 would sweep everything on every pass, and one of millions of days would fail every pass, since Postgres stores no timestamp that early. A row under any other key, such as a typo, has no effect; the server logs a warning naming it, and the known settings, at boot and once a day.
 
 ### Response-body store
 

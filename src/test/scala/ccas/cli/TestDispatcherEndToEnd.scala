@@ -5,7 +5,7 @@ import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
 
 import zio.{ExitCode, NonEmptyChunk, Ref, Task, UIO, ZIO}
-import zio.http.{handler, Method, Request, Response, Route, Routes, Status}
+import zio.http.{handler, string, Method, Request, Response, Route, Routes, Status}
 import zio.json.{DecoderOps, JsonDecoder}
 import zio.test.{assertTrue, Spec, TestAspect, TestConsole, ZIOSpecDefault}
 
@@ -20,7 +20,9 @@ import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{ClubDataRequest, ClubJobResult, JobResult, MatchRefRequest, MembershipRequest}
 import ccas.server.routes.ManagedClubRoutes.{ManagedClubResponse, MarkManagedRequest}
+import ccas.server.routes.SettingRoutes.{SetSettingRequest, SettingState, SettingView}
 import ccas.server.scheduler.MisfirePolicy
+import ccas.utils.errors.ErrorResponse
 
 /** Runs whole commands through [[Dispatcher.dispatch]] against a [[FakeCcasServer]] and a [[TempWiring]], and pins what
   * each leaves behind: the `current_club` stored, the club list cached for completion, and the job ids recorded.
@@ -122,6 +124,16 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
   private def allClubs(clubs: List[NamedClub]): Route[Any, Nothing] =
     Method.GET / "api" / "clubs" -> handler {
       FakeCcasServer.json(ClubsResponse(clubs.map(club => ClubInfo(club.slug, "Some Club"))))
+    }
+
+  // Stores a value for `key` it is sent whole, and refuses any other with `refusal`, as the server would.
+  private def settingPut(key: String, value: String, refusal: String): Route[Any, Nothing] =
+    Method.PUT / "api" / "settings" / string("key") -> handler { (asked: String, req: Request) =>
+      req.body.asString.orDie.map(_.fromJson[SetSettingRequest]).map {
+        case Right(body) if asked == key && body.value == value =>
+          FakeCcasServer.json(SettingView(key, Some(value), Some("60"), SettingState.Stored))
+        case _ => FakeCcasServer.json(ErrorResponse(refusal)).status(Status.BadRequest)
+      }
     }
 
   // --- Running a command ---
@@ -484,6 +496,57 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
             .period(players(3), Some(2), Some(1))
             .lines("team-alpha, 2026-11-01 to 2026-12-01T06:00:00Z")
         } yield assertTrue(ran.code == ExitCode.success, ran.out == expected.map(line => s"$line\n").toVector)
+      }
+    ),
+    suite("settings")(
+      test("settings list prints each setting's value, its default and an unknown row") {
+        val views = List(
+          SettingView("cache_retention_days", None, Some("60"), SettingState.Default),
+          SettingView("job_log_retention_days", Some("30"), Some("14"), SettingState.Stored),
+          SettingView("progress_refresh_interval_ms", Some("5"), Some("100"), SettingState.Unreadable),
+          SettingView("cache_retention_day", Some("14"), None, SettingState.Unknown)
+        )
+        val listing = Method.GET / "api" / "settings" -> handler(FakeCcasServer.json(views))
+        for {
+          wiring <- TempWiring(Routes(listing, managedClubs(Nil)))
+          ran    <- run(wiring, None, CliCommand.SettingsList(FakeCcasServer.Url))
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          ran.out.map(_.stripLineEnd) == Vector(
+            "cache_retention_days          60  default",
+            "job_log_retention_days        30  set (default 14)",
+            "progress_refresh_interval_ms  5   unreadable: using the default, 100",
+            "cache_retention_day           14  unknown: has no effect (ccas settings unset cache_retention_day)"
+          )
+        )
+      },
+      test("settings list against a server other than the default names it in the command it suggests") {
+        val typo    = List(SettingView("cache_retention_day", Some("14"), None, SettingState.Unknown))
+        val listing = Method.GET / "api" / "settings" -> handler(FakeCcasServer.json(typo))
+        for {
+          wiring <- TempWiring(Routes(listing, managedClubs(Nil)))
+          code <- Dispatcher.dispatch(wiring)(CliCommand.SettingsList(FakeCcasServer.Url), None, "http://default.test")
+          out  <- TestConsole.output
+        } yield assertTrue(
+          code == ExitCode.success,
+          out.exists(_.contains(s"(ccas settings unset --server ${FakeCcasServer.Url} cache_retention_day)"))
+        )
+      },
+      test("settings set prints the stored value beside its default") {
+        for {
+          wiring <- TempWiring(Routes(settingPut("cache_retention_days", "30", "refused"), managedClubs(Nil)))
+          ran    <- run(wiring, None, CliCommand.SettingsSet(FakeCcasServer.Url, "cache_retention_days", "30"))
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          ran.out.map(_.stripLineEnd) == Vector("cache_retention_days = 30 (default 60)")
+        )
+      },
+      test("settings set prints the server's refusal and exits 1") {
+        val refusal = "cache_retention_days takes a whole number of days, from 1 to 1000000, not '0'"
+        for {
+          wiring <- TempWiring(Routes(settingPut("cache_retention_days", "30", refusal), managedClubs(Nil)))
+          ran    <- run(wiring, None, CliCommand.SettingsSet(FakeCcasServer.Url, "cache_retention_days", "0"))
+        } yield assertTrue(ran.code == ExitCode(1), ran.out.isEmpty, ran.err.exists(_.contains(refusal)))
       }
     )
   ) @@ TestAspect.withLiveClock

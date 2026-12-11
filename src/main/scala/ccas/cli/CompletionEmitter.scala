@@ -1,5 +1,6 @@
 package ccas.cli
 
+import ccas.analysis.tables.AppSetting
 import ccas.cli.CompletionSpec.{Group, Leaf, PositionalKind}
 import ccas.server.config.ServerEnvKeys
 
@@ -34,12 +35,16 @@ object CompletionEmitter {
     case PositionalKind.Shell      => "shell"
     case PositionalKind.EnvKey     => "envkey"
     case PositionalKind.EnvSetting => "envset"
+    case PositionalKind.SettingKey => "setkey"
     case _                         => ""
   }
 
   // Static, compile-time candidate list for the `config get/set/unset` env-var-name positional. The completion scripts
   // are pure-shell (no JVM callback), so the names are embedded directly. Registry order → byte-stable output.
   private val envKeys: String = ServerEnvKeys.all.map(_.name).mkString(" ")
+
+  // Likewise the keys `settings set/unset` take, as this build declares them.
+  private val settingKeys: String = AppSetting.Key.names.mkString(" ")
 
   /** The keys `config set <key> <TAB>` offers values for, grouped by those values, in registry order. */
   private val envValueGroups: List[(String, List[String])] = {
@@ -185,6 +190,7 @@ object CompletionEmitter {
       "  local top=\"" + top + "\"",
       "  local global=\"" + global + "\"",
       "  local envkeys=\"" + envKeys + "\"",
+      "  local setkeys=\"" + settingKeys + "\"",
       "",
       "  # First non-flag word after \"ccas\" is the command; the next is the subcommand (" + groupNames + ").",
       "  local cmd=\"\" sub=\"\" i",
@@ -234,6 +240,7 @@ object CompletionEmitter {
       // `config set` takes no flags, so the word before its value is always the key.
       "    envset) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$envkeys\" -- \"$cur\") )",
       "            (( posIndex == 1 )) && COMPREPLY=( $(compgen -W \"$(_ccas_env_values \"$prev\")\" -- \"$cur\") ) ;;",
+      "    setkey) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$setkeys\" -- \"$cur\") ) ;;",
       "    *) COMPREPLY=( $(compgen -W \"$opts --help\" -- \"$cur\") ) ;;",
       "  esac",
       "}"
@@ -274,6 +281,7 @@ object CompletionEmitter {
       "  local top=\"" + top + "\"",
       "  local global=\"" + global + "\"",
       "  local envkeys=\"" + envKeys + "\"",
+      "  local setkeys=\"" + settingKeys + "\"",
       "  local cur=\"${words[CURRENT]}\" prev=\"${words[CURRENT-1]}\"",
       "",
       "  local cmd=\"\" sub=\"\" i",
@@ -318,6 +326,7 @@ object CompletionEmitter {
       "    envkey) (( posIndex == 0 )) && compadd -- ${=envkeys} ;;",
       "    envset) (( posIndex == 0 )) && compadd -- ${=envkeys}",
       "            (( posIndex == 1 )) && compadd -- ${=$(_ccas_env_values \"$prev\")} ;;",
+      "    setkey) (( posIndex == 0 )) && compadd -- ${=setkeys} ;;",
       "    *) compadd -- ${=opts} --help ;;",
       "  esac",
       "}",
@@ -366,6 +375,9 @@ object CompletionEmitter {
         fishArgLine(cond + "; and not __fish_seen_subcommand_from " + envKeys, envKeys) :: envValueGroups.map {
           case (values, keys) => fishArgLine(cond + "; and __fish_seen_subcommand_from " + keys.mkString(" "), values)
         }
+      // Until a key is typed, so `settings set <key>` offers nothing for the value.
+      case PositionalKind.SettingKey =>
+        List(fishArgLine(cond + "; and not __fish_seen_subcommand_from " + settingKeys, settingKeys))
       case _ => Nil
     }
   }

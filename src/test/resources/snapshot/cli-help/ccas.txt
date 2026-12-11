@@ -50,6 +50,12 @@ Commands:
                              of every known club, or of those named
   admin match-ref            Submit a job that finds each club and player a
                              match or tournament to trace a rename by
+  settings list              List every setting with its value and default, and
+                             any stored row no setting reads
+  settings set               Change a setting; an unknown setting, or a value it
+                             doesn't take, is refused and nothing is stored
+  settings unset             Remove a setting's stored value, so it reads its
+                             default again
   config get                 Print one value from the server config file
                              (ccas.env)
   config set                 Set a value in the server config file (written

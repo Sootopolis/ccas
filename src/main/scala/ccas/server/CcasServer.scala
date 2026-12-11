@@ -18,6 +18,7 @@ import ccas.server.routes.{
   ManagedClubRoutes,
   RecruitmentCriteriaRoutes,
   ScheduleRoutes,
+  SettingRoutes,
   StatsRoutes
 }
 import ccas.server.scheduler.JobScheduler
@@ -166,6 +167,7 @@ object CcasServer extends ZIOAppDefault {
         HealthRoutes.routes,
         JobRoutes.routes,
         ScheduleRoutes.routes,
+        SettingRoutes.routes,
         BlacklistRoutes.routes,
         RecruitmentCriteriaRoutes.routes,
         ManagedClubRoutes.routes,
@@ -217,7 +219,8 @@ object CcasServer extends ZIOAppDefault {
         ZIO.foreachDiscard(rows) { row =>
           ZIO.logWarning(
             s"app_setting '${row.key}' = '${row.value}' is not a known setting and has no effect; " +
-              s"known settings: ${AppSetting.Key.names.mkString(", ")}"
+              s"known settings: ${AppSetting.Key.names.mkString(", ")}; " +
+              s"remove it with: ${SettingRoutes.unsetCommand(None, row.key)}"
           )
         }
       }

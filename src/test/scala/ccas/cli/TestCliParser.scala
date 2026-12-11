@@ -405,6 +405,33 @@ object TestCliParser extends ZIOSpecDefault {
         )
       }
     },
+    test("settings list takes no argument") {
+      for {
+        listed <- parsed("settings", "list")
+        extra  <- parse("settings", "list", "cache_retention_days").either
+      } yield assertTrue(listed.contains(CliCommand.SettingsList(DefaultServer)), extra.isLeft)
+    },
+    test("settings set takes a key and a value") {
+      for {
+        set     <- parsed("settings", "set", "cache_retention_days", "30")
+        missing <- parse("settings", "set", "cache_retention_days").either
+      } yield assertTrue(
+        set.contains(CliCommand.SettingsSet(DefaultServer, "cache_retention_days", "30")),
+        missing.isLeft
+      )
+    },
+    // The server's refusal says what the key takes; here the line is refused first, and says how to send it.
+    test("settings set reads a negative value as an option, and its refusal points at --") {
+      parse("settings", "set", "job_log_retention_days", "-1").flip.map { error =>
+        assertTrue(error.getMessage.contains("-1"), error.getMessage.contains("after --"))
+      }
+    },
+    test("settings unset takes one key") {
+      for {
+        unset <- parsed("settings", "unset", "cache_retention_day")
+        two   <- parse("settings", "unset", "a", "b").either
+      } yield assertTrue(unset.contains(CliCommand.SettingsUnset(DefaultServer, "cache_retention_day")), two.isLeft)
+    },
     test("schedule remove parses the id") {
       parsed("schedule", "remove", "7").map(c => assertTrue(c.contains(CliCommand.ScheduleRemove(DefaultServer, 7L))))
     },

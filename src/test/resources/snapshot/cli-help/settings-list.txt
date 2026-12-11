@@ -1,0 +1,8 @@
+Usage: ccas settings list [options]
+
+List every setting with its value and default, and any stored row no setting
+reads
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  -h, --help      Show this help

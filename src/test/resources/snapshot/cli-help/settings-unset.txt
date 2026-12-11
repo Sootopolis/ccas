@@ -1,0 +1,10 @@
+Usage: ccas settings unset [options] <key>
+
+Remove a setting's stored value, so it reads its default again
+
+Arguments:
+  <key>  Setting, or a stored row's key, to remove
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  -h, --help      Show this help

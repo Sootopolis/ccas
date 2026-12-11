@@ -1,6 +1,6 @@
 # CLI commands are either wholly local or wholly server-backed
 
-**Status:** Accepted, 2026-06-25 (#86, #123). Club-pointer half amended by #176, #177, #254, #255, #271, #274, #385, #386 and #568; the server-backed groups, by #485 and #506; how commands reach the CLI's files, by #296, #348 and #391.
+**Status:** Accepted, 2026-06-25 (#86, #123). Club-pointer half amended by #176, #177, #254, #255, #271, #274, #385, #386 and #568; the server-backed groups, by #485, #506 and #616; how commands reach the CLI's files, by #296, #348 and #391.
 
 ## Context
 
@@ -10,7 +10,7 @@
 
 Every command is either a `CliCommand.ServerCommand` — carrying `--server`, dispatched by `Dispatcher` through `CcasApiClient` — or a local command handled in-process by `Main.execute`, with no `--server` and no dispatch.
 
-**Every group is locality-homogeneous.** `server` and `config` are wholly local; `blacklist`, `recruitment-criteria`, `schedule`, `club` and `admin` are wholly server-backed. Preserve this when adding commands.
+**Every group is locality-homogeneous.** `server` and `config` are wholly local; `blacklist`, `recruitment-criteria`, `schedule`, `club`, `admin` and `settings` are wholly server-backed. Preserve this when adding commands.
 
 That is why `use-club` is a top-level leaf and not `ccas club use`: grouping it would make `club` the first mixed group. The shape follows `git switch` and `kubectl config use-context`. The `club` group's help text points at `use-club` so discoverability does not depend on tree position.
 

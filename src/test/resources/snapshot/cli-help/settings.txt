@@ -1,0 +1,16 @@
+Usage: ccas settings <command>
+
+Show and change the settings the server keeps in its database, shared by every
+client
+
+Commands:
+  list   List every setting with its value and default, and any stored row no
+         setting reads
+  set    Change a setting; an unknown setting, or a value it doesn't take, is
+         refused and nothing is stored
+  unset  Remove a setting's stored value, so it reads its default again
+
+Options:
+  -h, --help  Show this help
+
+Run 'ccas settings <command> --help' for a command's arguments and options.

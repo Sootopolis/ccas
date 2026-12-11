@@ -12,6 +12,7 @@ import ccas.server.routes.JobRoutes.*
 import ccas.server.routes.ManagedClubRoutes.ManagedClubResponse
 import ccas.server.routes.RecruitmentCriteriaRoutes.CriteriaView
 import ccas.server.routes.ScheduleRoutes.{CreateScheduleRequest, CreateScheduleResponse, ScheduleResponse}
+import ccas.server.routes.SettingRoutes.{SettingState, SettingView}
 
 /** Pins the shape of the submit wire: how a request names its club, and the JSON key of every field whose Scala name
   * carries the `Option` suffix. These are the contract with clients this repo does not compile — a curl caller, and
@@ -145,6 +146,15 @@ object TestWireFieldNames extends ZIOSpecDefault {
         named.toJson.contains("\"slug\":\"team-alpha\""),
         nameless.toJson == """{"clubId":43,"name":"A","markedAt":"t"}""",
         nameless.toJson.fromJson[ManagedClubResponse] == Right(nameless)
+      )
+    },
+    test("a setting entry names its stored value `value` and its default `default`, and its state in snake case") {
+      val stored  = SettingView("cache_retention_days", Some("30"), Some("60"), SettingState.Stored)
+      val unknown = SettingView("cache_retention_day", Some("14"), None, SettingState.Unknown)
+      assertTrue(
+        stored.toJson == """{"key":"cache_retention_days","value":"30","default":"60","state":"stored"}""",
+        unknown.toJson == """{"key":"cache_retention_day","value":"14","state":"unknown"}""",
+        unknown.toJson.fromJson[SettingView] == Right(unknown)
       )
     }
   )

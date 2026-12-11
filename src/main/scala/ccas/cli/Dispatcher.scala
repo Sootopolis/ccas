@@ -328,6 +328,10 @@ object Dispatcher {
     case CliCommand.ScheduleRemove(_, id) =>
       api.delete(s"/api/schedules/$id") *> Console.printLine(s"deleted schedule $id").orDie.as(0)
 
+    case CliCommand.SettingsList(_)            => SettingsCommand.list(api, nonDefaultServerOption)
+    case CliCommand.SettingsSet(_, key, value) => SettingsCommand.set(api, key, value)
+    case CliCommand.SettingsUnset(_, key)      => SettingsCommand.unset(api, key)
+
     // Both change the managed set, the cache's source, so they rewrite the cache here — the post-command refresh then
     // no-ops on the fresh file — and report a failed write (#181): setting up club context is when a broken cache dir
     // should be named, and the write, not a delete, is what fails on an unwritable dir.
