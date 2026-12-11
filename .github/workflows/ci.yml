@@ -16,6 +16,8 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A hung test runs to GitHub's six-hour default otherwise: #617's first run hung 63 minutes before it was cancelled.
+    timeout-minutes: 20
 
     services:
       postgres:
