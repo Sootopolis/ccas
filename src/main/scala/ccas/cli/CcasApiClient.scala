@@ -1,5 +1,8 @@
 package ccas.cli
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
 import zio.*
 import zio.http.*
 import zio.json.*
@@ -17,6 +20,7 @@ trait CcasApiClient {
   def getJson[Resp: JsonDecoder](path: String): Task[Resp]
   def postJson[Req: JsonEncoder, Resp: JsonDecoder](path: String, body: Req): Task[Resp]
   def postEmpty[Resp: JsonDecoder](path: String): Task[Resp]
+  def putJson[Req: JsonEncoder, Resp: JsonDecoder](path: String, body: Req): Task[Resp]
   def delete(path: String): Task[Unit]
   def deleteJson[Resp: JsonDecoder](path: String): Task[Resp]
 
@@ -33,6 +37,13 @@ trait CcasApiClient {
 }
 
 object CcasApiClient {
+
+  /** `value` percent-encoded as one segment of a request's path. `URLEncoder` writes a space as `+`, which a path keeps
+    * literally.
+    */
+  def pathSegment(value: String): String =
+    URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
+
   def live(baseUrl: String): URIO[Client, CcasApiClient] =
     ZIO.serviceWith[Client](client => new CcasApiClientLive(client, baseUrl))
 
@@ -88,6 +99,9 @@ object CcasApiClient {
 
     override def postEmpty[Resp: JsonDecoder](path: String): Task[Resp] =
       url(path).flatMap(u => send(jsonRequest(Method.POST, u, None))).flatMap(decode[Resp])
+
+    override def putJson[Req: JsonEncoder, Resp: JsonDecoder](path: String, body: Req): Task[Resp] =
+      url(path).flatMap(u => send(jsonRequest(Method.PUT, u, Some(body.toJson)))).flatMap(decode[Resp])
 
     override def delete(path: String): Task[Unit] =
       url(path).flatMap(u => send(jsonRequest(Method.DELETE, u, None))).flatMap(ensureSuccess)

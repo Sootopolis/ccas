@@ -6,6 +6,7 @@ import java.nio.file.{Files, Path, Paths}
 import zio.ZIO
 import zio.test.{assertCompletes, assertTrue, Spec, TestAspect, TestResult, ZIOSpecDefault}
 
+import ccas.analysis.tables.AppSetting
 import ccas.cli.CompletionSpec.PositionalKind
 import ccas.server.config.ServerEnvKeys
 
@@ -233,6 +234,21 @@ object TestCcasCompletion extends ZIOSpecDefault {
           toggle  <- bashOffers("ccas", "config", "set", "SCHEDULER_HISTORY_ENABLED", "")
           typed   <- bashOffers("ccas", "config", "set", "SCHEDULER_HISTORY_ENABLED", "t")
         } yield assertTrue(backend == List("fs", "s3"), toggle == List("true", "false"), typed == List("true"))
+      }
+    },
+    test("bash offers the setting keys after 'settings set' and 'settings unset', and nothing for the value") {
+      unlessNoShell {
+        for {
+          set     <- bashOffers("ccas", "settings", "set", "")
+          typed   <- bashOffers("ccas", "settings", "set", "--server", "http://x", "job")
+          unset   <- bashOffers("ccas", "settings", "unset", "")
+          valueOf <- bashOffers("ccas", "settings", "set", "cache_retention_days", "")
+        } yield assertTrue(
+          set == AppSetting.Key.names,
+          typed == List("job_log_retention_days"),
+          unset == AppSetting.Key.names,
+          valueOf.isEmpty
+        )
       }
     },
     test("bash offers file paths after 'recruitment-criteria set --file'") {

@@ -180,6 +180,9 @@ object CliCommand {
     noProgress: Boolean,
     detach: Boolean
   ) extends FollowingCommand
+  final case class SettingsList(server: String)                            extends ServerCommand
+  final case class SettingsSet(server: String, key: String, value: String) extends ServerCommand
+  final case class SettingsUnset(server: String, key: String)              extends ServerCommand
 
   // --- Shared options ---
 
@@ -766,6 +769,26 @@ object CliCommand {
       .withHelp("Run the jobs that keep the server's club and player data current, which it also runs on a schedule")
       .subcommands(adminClubData(default), adminMatchRef(default))
 
+  private def settingsList(default: String): Command[CliCommand] =
+    Command("list", serverOpt(default))
+      .withHelp("List every setting with its value and default, and any stored row no setting reads")
+      .map(SettingsList.apply)
+
+  private def settingsSet(default: String): Command[CliCommand] =
+    Command("set", serverOpt(default), (Args.text("key") ?? "Setting to change") ++ (Args.text("value") ?? "Its value"))
+      .withHelp("Change a setting; an unknown setting, or a value it doesn't take, is refused and nothing is stored")
+      .map { case (server, (key, value)) => SettingsSet(server, key, value) }
+
+  private def settingsUnset(default: String): Command[CliCommand] =
+    Command("unset", serverOpt(default), Args.text("key") ?? "Setting, or a stored row's key, to remove")
+      .withHelp("Remove a setting's stored value, so it reads its default again")
+      .map { case (server, key) => SettingsUnset(server, key) }
+
+  private def settings(default: String): Command[CliCommand] =
+    Command("settings")
+      .withHelp("Show and change the settings the server keeps in its database, shared by every client")
+      .subcommands(settingsList(default), settingsSet(default), settingsUnset(default))
+
   private val completion: Command[CliCommand] =
     Command("completion", Args.text("shell") ?? s"Shell to emit completions for: ${CompletionShell.names}")
       .withHelp(s"Emit a shell completion script (${CompletionShell.names})")
@@ -848,6 +871,7 @@ object CliCommand {
       schedule(defaultServer),
       clubs(defaultServer),
       admin(defaultServer),
+      settings(defaultServer),
       configCmd,
       completion
     )

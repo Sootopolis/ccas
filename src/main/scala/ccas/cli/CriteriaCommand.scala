@@ -1,7 +1,5 @@
 package ccas.cli
 
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.time.Instant
 
 import scala.util.Try
@@ -21,7 +19,7 @@ import ccas.server.routes.RecruitmentCriteriaRoutes.{
   SetCriteriaRequest,
   SetCriteriaResponse
 }
-import ccas.utils.YesNo
+import ccas.utils.{ShellWord, YesNo}
 import ccas.utils.errors.safeMessage
 
 /** `ccas recruitment-criteria show | set | list`: a club's named criteria, through the server's criteria routes. Each
@@ -314,24 +312,14 @@ private[cli] object CriteriaCommand {
     * server other than the default, so the paste reaches the same one.
     */
   private[cli] def setCommand(nonDefaultServerOption: Option[String], club: ClubSlug, name: String): String = {
-    val server = nonDefaultServerOption.fold("")(url => s" --server ${shellWord(url)}")
+    val server = nonDefaultServerOption.fold("")(url => s" --server ${ShellWord.quote(url)}")
     // After `--`, a name that starts with a dash isn't read as an option.
     val marker = if (name.startsWith("-")) { "-- " }
     else { "" }
-    s"ccas recruitment-criteria set$server --club ${ClubSlug.unwrap(club)} $marker${shellWord(name)}"
+    s"ccas recruitment-criteria set$server --club ${ClubSlug.unwrap(club)} $marker${ShellWord.quote(name)}"
   }
-
-  // A name is free text, so one a shell would split or expand is single-quoted, as POSIX shells read it.
-  private def shellWord(value: String): String =
-    if (value.matches("[A-Za-z0-9._:/-]+")) { value }
-    else { "'" + value.replace("'", "'\\''") + "'" }
 
   /** The route that reads `name`'s criteria for `query`'s club. */
   private[cli] def viewPath(name: String, query: ClubQuery): String =
-    s"/api/recruitment-criteria/${pathSegment(name)}?${ClubRequest.queryString(query)}"
-
-  // A criteria name is free text, so it is percent-encoded as a path segment: `URLEncoder` writes a space as `+`,
-  // which a path keeps literally.
-  private def pathSegment(value: String): String =
-    URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
+    s"/api/recruitment-criteria/${CcasApiClient.pathSegment(name)}?${ClubRequest.queryString(query)}"
 }

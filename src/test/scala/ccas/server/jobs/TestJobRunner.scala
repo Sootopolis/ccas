@@ -734,7 +734,7 @@ object TestJobRunner extends ZIOSpecDefault {
       (for {
         _ <- deleteAllJobRuns
         // A window shorter than the compiled default, so a two-day-old log is swept only if this pass re-read the row.
-        _       <- AppSetting.set(AppSetting.Key.JobLogRetentionDays, 1)
+        _       <- AppSetting.setParsed(AppSetting.Key.JobLogRetentionDays, "1")
         runner  <- ZIO.service[JobRunner]
         started <- Promise.make[Nothing, Unit]
         release <- Promise.make[Nothing, Unit]
@@ -767,7 +767,11 @@ object TestJobRunner extends ZIOSpecDefault {
     test("sweepLogs falls back to the default window rather than sweeping everything on a non-positive setting") {
       val recent = logDir.resolve("recent-by-test.log")
       (for {
-        _      <- AppSetting.set(AppSetting.Key.JobLogRetentionDays, -1)
+        // Written past `setParsed`, which refuses it, as SQL by hand could.
+        _ <- connectZIO {
+          sql"""INSERT INTO app_setting (key, value) VALUES (${AppSetting.Key.JobLogRetentionDays.key}, '-1')
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""".update.run()
+        }
         runner <- ZIO.service[JobRunner]
         _ <- ZIO.attempt {
           Files.write(recent, "recent".getBytes(StandardCharsets.UTF_8))
@@ -780,7 +784,7 @@ object TestJobRunner extends ZIOSpecDefault {
 
   // Both sweep tests overwrite the shared row, so neither may leave its value behind for whatever runs next.
   private def restoreRetentionDefault =
-    AppSetting.set(AppSetting.Key.JobLogRetentionDays, AppSetting.Key.JobLogRetentionDays.default).orDie
+    AppSetting.unset(AppSetting.Key.JobLogRetentionDays.key).orDie
 
   // Older than the 1-day window these tests store, younger than the compiled default — which applied decides survival.
   private def twoDaysAgo = FileTime.from(Instant.now().minus(2, ChronoUnit.DAYS))

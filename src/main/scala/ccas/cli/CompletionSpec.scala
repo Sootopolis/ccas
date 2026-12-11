@@ -20,6 +20,7 @@ object CompletionSpec {
     case Shell      // bash | zsh | fish: completion
     case EnvKey     // a server-env var name: config get/unset (candidates from ServerEnvKeys.all)
     case EnvSetting // a server-env var name, then the values that key takes: config set
+    case SettingKey // a database-owned setting's key: settings set/unset (candidates from AppSetting.Key.names)
     case Other      // an opaque value we don't complete: schedule add/remove, blacklist usernames
     case NoArgs     // no positional (club, if any, comes via --club): serve, membership, jobs, …
   }
@@ -181,6 +182,9 @@ object CompletionSpec {
       valueFlags = List(server),
       positional = NoArgs
     ),
+    Leaf(List("settings", "list"), List(server), List(server), NoArgs),
+    Leaf(List("settings", "set"), List(server), List(server), SettingKey),
+    Leaf(List("settings", "unset"), List(server), List(server), SettingKey),
     // `config` is local (no --server): it edits the local ccas.env file. get/set/unset take an env-var-name positional
     // we complete from ServerEnvKeys.all, and set a value after it; --show-secrets is a boolean (not a value flag), so
     // list/show keep empty valueFlags.
@@ -201,6 +205,7 @@ object CompletionSpec {
     Group("schedule", List("list", "add", "remove")),
     Group("club", List("add", "remove", "list", "show")),
     Group("admin", List("club-data", "match-ref")),
+    Group("settings", List("list", "set", "unset")),
     Group("config", List("get", "set", "unset", "list", "show", "path", "init"))
   )
 
@@ -221,6 +226,7 @@ object CompletionSpec {
       "schedule",
       "club",
       "admin",
+      "settings",
       "config",
       "completion"
     )

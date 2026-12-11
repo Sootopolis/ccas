@@ -1,0 +1,12 @@
+Usage: ccas settings set [options] <key> <value>
+
+Change a setting; an unknown setting, or a value it doesn't take, is refused and
+nothing is stored
+
+Arguments:
+  <key>    Setting to change
+  <value>  Its value
+
+Options:
+  --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)
+  -h, --help      Show this help
