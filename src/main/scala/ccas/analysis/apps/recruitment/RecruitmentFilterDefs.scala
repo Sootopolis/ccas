@@ -3,7 +3,7 @@ package ccas.analysis.apps.recruitment
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
-import zio.{IO, RIO, ZIO}
+import zio.{IO, Promise, RIO, UIO, URIO, ZIO}
 
 import RecruitmentStatsHelpers.*
 
@@ -14,7 +14,7 @@ import ccas.analysis.tables.PlayerRecruitmentCache.StatsWindowDays
 import ccas.analysis.tables.RejectionReason.*
 import ccas.api.club.ApiClub
 import ccas.api.misc.enums.PlayerStatusCategory
-import ccas.api.misc.subtypes.{ClubSlug, PlayerId, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.api.player.*
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
@@ -196,10 +196,13 @@ private[recruitment] object RecruitmentFilterDefs {
     * [[ClubAdminResolver.resolveAndPersistAdmins]], and rejects the candidate if they're an admin of a sizable, active,
     * non-over-administered club.
     *
+    * A club fetched once is remembered in `runCtx.fetchedAdminClubs`, and every later candidate in it is checked
+    * against the list fetched, since the admins stored from it may be partial or missing, or not stored yet (#607);
+    * candidates checked at once may each fetch it.
     * Slugs whose `ApiClub.get` fails (e.g. a Chess.com internal-error 404) are recorded in `runCtx.failedAdminSlugs`
-    * and skipped for the rest of the run; a network outage fails the candidate's evaluation instead, and so the run. An
-    * admin whose look-up fails is not a failed club: the admins that resolved are stored, and later candidates are
-    * checked against them.
+    * and skipped for the rest of the run, unless another candidate's fetch of one succeeds; a network outage fails the
+    * candidate's evaluation instead, and so the run. A later run reads a partial stored set as the club's admins until
+    * ClubData's sweep, which retries the club, stores the rest.
     */
   object CheckAdminOfDiscoveredClub extends RecruitmentFilter {
     def apply(env: FilterEnv): RIO[PostgresClient, FilterResult] =
@@ -228,28 +231,46 @@ private[recruitment] object RecruitmentFilterDefs {
       min: Int,
       cutoff: Instant
     ): RIO[PostgresClient, Boolean] =
-      run.failedAdminSlugs.get.flatMap { failed =>
-        if (failed.contains(slug)) ZIO.succeed(false)
-        else
-          for {
-            existingClubOption <- ClubName.selectCurrentHolder(slug)
-            existingAdmins <- existingClubOption.fold(ZIO.succeed(Set.empty[PlayerId])) { c =>
-              ClubAdmin.selectPlayerIdsByClub(c.clubId)
+      for {
+        failed <- run.failedAdminSlugs.get.map(_.contains(slug))
+        // A slug whose fetch failed is not read: it held no admins when fetched, or they would have been checked.
+        existingClubOption <-
+          if (failed) { ZIO.none }
+          else { ClubName.selectCurrentHolder(slug) }
+        storedAdmins <- existingClubOption.fold(ZIO.succeed(Set.empty[PlayerId])) { c =>
+          ClubAdmin.selectPlayerIdsByClub(c.clubId)
+        }
+        // Read after the stored admins: a check remembers a club's list, by its id too, before storing any of its
+        // admins, so admins this run stored are never read without the list they came from (#607).
+        fetchedOption <- run.fetchedAdminClubs.get.map(_.find(slug, existingClubOption.map(_.clubId)))
+        rejected <- fetchedOption match {
+          // Admins stored under the slug count too: once the club fetched is stored, any held under it are its own.
+          case Some(fetched) => fetched.rejects(candidate, storedAdmins)
+          case None =>
+            if (failed) ZIO.succeed(false)
+            else {
+              (existingClubOption, storedAdmins.nonEmpty) match {
+                case (Some(club), true) => ZIO.succeed(isStoredAdmin(club, storedAdmins, candidate, min, cutoff))
+                case _                  => fetchEvaluatePersist(run, slug, existingClubOption, candidate, min, cutoff)
+              }
             }
-            rejected <- (existingClubOption, existingAdmins.nonEmpty) match {
-              case (Some(club), true) =>
-                // Have everything locally — the early prune at run start either evaluated this club already, OR an
-                // earlier candidate's late-confirm pass in this run persisted these rows. In the second case the
-                // early prune missed them, so re-apply the gate predicate against current local data and check the
-                // candidate's membership directly. Skips the API call.
-                val membersCount = club.membersCount.getOrElse(0)
-                val gateOk       = passesGate(membersCount, existingAdmins.size, club.latestMatchAt, min, cutoff)
-                ZIO.succeed(gateOk && existingAdmins.contains(candidate.profile.playerId))
-              case _ =>
-                fetchEvaluatePersist(run, slug, existingClubOption, candidate, min, cutoff)
-            }
-          } yield rejected
-      }
+        }
+      } yield rejected
+
+    /** Whether the candidate is an admin of a club that passes the gate, by the admins stored for it by an earlier run
+      * or another job: the early prune at run start read those stored before the run, but the gate is applied again to
+      * the stored data, without an API call.
+      */
+    private def isStoredAdmin(
+      club: Club,
+      storedAdmins: Set[PlayerId],
+      candidate: Candidate,
+      min: Int,
+      cutoff: Instant
+    ): Boolean = {
+      val gateOk = passesGate(club.membersCount.getOrElse(0), storedAdmins.size, club.latestMatchAt, min, cutoff)
+      gateOk && storedAdmins.contains(candidate.profile.playerId)
+    }
 
     private def fetchEvaluatePersist(
       run: RunContext,
@@ -258,45 +279,94 @@ private[recruitment] object RecruitmentFilterDefs {
       candidate: Candidate,
       min: Int,
       cutoff: Instant
-    ): RIO[PostgresClient, Boolean] = {
-      // Activity check uses local latest_match_at, NOT apiClub.lastActivity (the API field is unreliable —
-      // active clubs sometimes report 12-year-old timestamps). For freshly-fetched clubs the DB value is None,
-      // which passesGate treats as active by convention (matching the SQL early-prune). ClubDataApp will fill
-      // it in later.
-      val latestMatchAt = existingClubOption.flatMap(_.latestMatchAt)
+    ): RIO[PostgresClient, Boolean] =
       // With no club holding the slug now, the resolver can derive a hint only from a club that held it before
       // (`deriveHint`). Every tier needs one, so for a slug never seen the wrap is a no-op until a later run has
       // persisted it.
-      (for {
-        apiClub <- ApiClub.get(run.client, slug)
-          .withClubSlugRenameRecovery(client = run.client, stale = slug, clubIdHint = existingClubOption.map(_.clubId)) {
-            fresh =>
-              ApiClub.get(run.client, fresh)
-          }
-        // Persist the Club row regardless — value for future runs and for ClubDataApp's slug index.
-        // `Club.upsert` deliberately preserves an existing latest_match_at, so this doesn't clobber DB state.
-        _ <- Club.upsert(Club.fromApi(apiClub))
-        rejected <-
-          if (!passesGate(apiClub.membersCount, apiClub.admin.size, latestMatchAt, min, cutoff)) ZIO.succeed(false)
-          else {
-            // Resolve + persist admin rows, then check the candidate against the admins now on record, which future
-            // early-prune runs read too. No admin rows are passed in: none are held under this slug, though a rename
-            // can land on a club id that holds some. Handing in the candidate's profile saves fetching it again.
-            ClubAdminResolver
-              .resolveAndPersistAdmins(
-                client = run.client,
-                clubId = apiClub.clubId,
-                adminUsernames = apiClub.adminUsernames,
-                existingAdminIds = Set.empty,
-                profileOption = candidate.currentProfileOption
-              )
-              .map(isListedAdmin(apiClub, candidate, _))
-          }
-      } yield rejected).catchAll { error =>
-        run.failedAdminSlugs.update(_ + slug) *>
-          ZIO.logInfo(s"[Recruitment] Admin late-check failed for $slug: ${error.safeMessage}").as(false)
-      }
+      ApiClub.get(run.client, slug)
+        .withClubSlugRenameRecovery(client = run.client, stale = slug, clubIdHint = existingClubOption.map(_.clubId)) {
+          fresh =>
+            ApiClub.get(run.client, fresh)
+        }
+        .foldZIO(
+          error =>
+            run.failedAdminSlugs.update(_ + slug) *>
+              ZIO.logInfo(s"[Recruitment] Admin late-check failed for $slug: ${error.safeMessage}").as(false),
+          apiClub => storeAndCheck(run, slug, existingClubOption, apiClub, candidate, min, cutoff)
+        )
+
+    /** Gates the club fetched, as we hold it, remembers its list for the run, stores the club, and its admins if it
+      * passes the gate, then checks the candidate against them. A failure to store leaves the check to the candidate's
+      * name on the list.
+      */
+    private def storeAndCheck(
+      run: RunContext,
+      slug: ClubSlug,
+      existingClubOption: Option[Club],
+      apiClub: ApiClub,
+      candidate: Candidate,
+      min: Int,
+      cutoff: Instant
+    ): RIO[PostgresClient, Boolean] = {
+      // The slug's holder holds no admins, or they would have been checked, but a rename, or the slug passing to
+      // another club, can fetch a club we hold under another name.
+      val heldAsFetched = existingClubOption.exists(_.clubId == apiClub.clubId)
+      for {
+        heldClubOption <-
+          if (heldAsFetched) { ZIO.succeed(existingClubOption) }
+          else { Club.selectId(apiClub.clubId) }
+        heldAdmins <-
+          if (heldAsFetched) { ZIO.succeed(Set.empty[PlayerId]) }
+          else { ClubAdmin.selectPlayerIdsByClub(apiClub.clubId) }
+        // Activity goes by our latest_match_at, not apiClub.lastActivity, which active clubs can report years old. A
+        // club ClubData has not refreshed has none, which passesGate counts as active, as the SQL early prune does.
+        qualifies = passesGate(
+          apiClub.membersCount,
+          apiClub.admin.size,
+          heldClubOption.flatMap(_.latestMatchAt),
+          min,
+          cutoff
+        )
+        stored <- Promise.make[Nothing, Set[PlayerId]]
+        fetched = FetchedAdminClub(qualifies, apiClub.adminUsernames, stored)
+        // Remembered, under the slug asked for and by its id, before any of its admins are stored, as `evaluateClub`
+        // relies on. A check made meanwhile waits for the store's outcome, an outage's too.
+        _ <- (run.fetchedAdminClubs.update(_.updated(slug, apiClub.clubId, fetched)) *>
+          storeAdmins(run, slug, apiClub, candidate, heldAdmins, qualifies)).onExit(stored.done)
+        rejected <- fetched.rejects(candidate, Set.empty)
+      } yield rejected
     }
+
+    /** Stores the club, and its admins if it passes the gate: the admins put on record, none if the store failed. */
+    private def storeAdmins(
+      run: RunContext,
+      slug: ClubSlug,
+      apiClub: ApiClub,
+      candidate: Candidate,
+      heldAdmins: Set[PlayerId],
+      qualifies: Boolean
+    ): URIO[PostgresClient, Set[PlayerId]] =
+      // The Club row is stored either way: value for future runs and for ClubDataApp's slug index.
+      if (!qualifies) { storeLogged(slug, Club.upsert(Club.fromApi(apiClub))).as(Set.empty) }
+      else {
+        // Handing in the candidate's profile saves fetching it again.
+        val store = Club.upsert(Club.fromApi(apiClub)) *> ClubAdminResolver.resolveAndPersistAdmins(
+          client = run.client,
+          clubId = apiClub.clubId,
+          adminUsernames = apiClub.adminUsernames,
+          existingAdminIds = heldAdmins,
+          profileOption = candidate.currentProfileOption
+        )
+        storeLogged(slug, store).map(_.fold(Set.empty)(_.onRecord))
+      }
+
+    /** `store`'s result, or `None` once a failure to store is logged, a database's that stays down included. A
+      * Chess.com outage is a defect, and still stops the run.
+      */
+    private def storeLogged[A](slug: ClubSlug, store: RIO[PostgresClient, A]): URIO[PostgresClient, Option[A]] =
+      store.asSome.catchAll { error =>
+        ZIO.logInfo(s"[Recruitment] Admin late-check could not store $slug: ${error.safeMessage}").as(None)
+      }
 
     /** A candidate's profile, and the name they answer to now: a filter after the profile's may have recovered a
       * rename.
@@ -307,11 +377,46 @@ private[recruitment] object RecruitmentFilterDefs {
       def currentProfileOption: Option[ApiPlayer] = Option.when(profile.username == currentName)(profile)
     }
 
-    /** Whether the candidate is among the club's admins: by their current name on its list, or by id among those now on
-      * record. The name alone settles it, so a failed look-up of the candidate cannot let an admin through (#593).
+    /** A club as this run's late check fetched it: whether it passes the gate, the admins it lists, and the admins the
+      * check that fetched it put on record, once it has stored them.
       */
-    def isListedAdmin(apiClub: ApiClub, candidate: Candidate, resolution: ClubAdminResolver.AdminResolution): Boolean =
-      apiClub.adminUsernames.contains(candidate.currentName) || resolution.onRecord.contains(candidate.profile.playerId)
+    final case class FetchedAdminClub(
+      qualifies: Boolean,
+      adminUsernames: Set[Username],
+      stored: Promise[Nothing, Set[PlayerId]]
+    ) {
+
+      /** Whether the candidate is an admin of this club and it passes the gate: by their current name on its list, or by
+        * id among `storedAdmins` and the admins on record from the list, waited for while they are stored. The name
+        * alone settles it, so a failed look-up of the candidate cannot let an admin through (#593).
+        */
+      def rejects(candidate: Candidate, storedAdmins: Set[PlayerId]): UIO[Boolean] =
+        if (!qualifies) { ZIO.succeed(false) }
+        else if (adminUsernames.contains(candidate.currentName) || storedAdmins.contains(candidate.profile.playerId)) {
+          ZIO.succeed(true)
+        } else { stored.await.map(_.contains(candidate.profile.playerId)) }
+    }
+
+    /** The clubs this run's late check has fetched, under the slug it asked for, and by id, which finds one whatever
+      * name we hold it under (ADR 0016).
+      */
+    final case class FetchedAdminClubs(
+      bySlug: Map[ClubSlug, FetchedAdminClub],
+      byId: Map[ClubId, FetchedAdminClub]
+    ) {
+      def updated(slug: ClubSlug, clubId: ClubId, fetched: FetchedAdminClub): FetchedAdminClubs =
+        FetchedAdminClubs(bySlug.updated(slug, fetched), byId.updated(clubId, fetched))
+
+      /** The club fetched under `slug`, or else the one we hold under it, `holderIdOption`: the name's owner on
+        * Chess.com, as far as this run has seen, before ours.
+        */
+      def find(slug: ClubSlug, holderIdOption: Option[ClubId]): Option[FetchedAdminClub] =
+        bySlug.get(slug).orElse(holderIdOption.flatMap(byId.get))
+    }
+
+    object FetchedAdminClubs {
+      val empty: FetchedAdminClubs = FetchedAdminClubs(Map.empty, Map.empty)
+    }
 
     /** Mirrors the SQL gate from `ClubAdmin.selectPlayerIdsForSizableClubs` so the in-filter check stays consistent
       * with the run-start early prune: a club qualifies when it has at least `min` members, was active within

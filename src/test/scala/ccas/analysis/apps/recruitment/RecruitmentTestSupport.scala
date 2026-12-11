@@ -7,6 +7,7 @@ import zio.{durationInt, Clock, Fiber, Promise, Ref, RIO, Scope, Semaphore, Trac
 import zio.http.*
 
 import ccas.analysis.apps.TestTimes
+import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.FetchedAdminClubs
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.club.ApiClubMatches
@@ -334,7 +335,8 @@ object RecruitmentTestSupport {
     notFound: Set[String] = Set.empty,
     serverErrors: Set[String] = Set.empty,
     unreportedNotFound: Set[String] = Set.empty,
-    playerProfileOverride: Option[Route[Any, Response]] = None
+    playerProfileOverride: Option[Route[Any, Response]] = None,
+    clubProfileOverride: Option[Route[Any, Response]] = None
   ): Routes[Any, Response] = {
     // Centralised failures gate. Every `/pub/player/$user/*` sub-route 404s when `user ∈ failures`, which keeps the
     // resolver's rename recovery path live across the whole player namespace. `notFound` 404s single paths, and
@@ -375,9 +377,11 @@ object RecruitmentTestSupport {
       Method.GET / "pub" / "club" / string("club") / "members" -> handler { (clubName: String, _: Request) =>
         responses.get(s"club/$clubName/members").fold(notFoundResponse)(Response.json(_))
       },
-      Method.GET / "pub" / "club" / string("club") -> handler { (clubName: String, _: Request) =>
-        responses.get(s"club/$clubName").fold(notFoundResponse)(Response.json(_))
-      },
+      clubProfileOverride.getOrElse(
+        Method.GET / "pub" / "club" / string("club") -> handler { (clubName: String, _: Request) =>
+          responses.get(s"club/$clubName").fold(notFoundResponse)(Response.json(_))
+        }
+      ),
       Method.GET / "pub" / "match" / long("matchId") -> handler { (matchId: Long, _: Request) =>
         responses.get(s"match/$matchId").fold(notFoundResponse)(Response.json(_))
       }
@@ -414,17 +418,38 @@ object RecruitmentTestSupport {
   /** [[fakeChessComClient]], answering each player's profile once; any later request for it fails with a 500. */
   def fakeChessComClientProfileOnce(responses: Map[String, String]): RIO[PostgresClient & BodyStore, ChessComClient] =
     Ref.make(Set.empty[String]).flatMap { answered =>
-      val profileRoute = Method.GET / "pub" / "player" / string("username") -> handler {
-        (username: String, _: Request) =>
-          answered.getAndUpdate(_ + username).map { before =>
-            if (before.contains(username)) { Response.status(Status.InternalServerError) }
-            else { responses.get(s"player/$username").fold(notFoundResponse)(Response.json(_)) }
-          }
-      }
-      TestChessComClientSupport.fakeClient(
-        buildRoutes(responses = responses, playerProfileOverride = Some(profileRoute))
+      fakeChessComClientFailing(
+        responses,
+        key => if (key.startsWith("player/")) answered.getAndUpdate(_ + key).map(_(key)) else ZIO.succeed(false)
       )
     }
+
+  /** [[fakeChessComClient]], with a player's or a club's profile failing with a 500 whenever `fails` says so at the
+    * request. `fails` takes the key `responses` would answer it under, such as `player/alice` or `club/some-club`.
+    */
+  def fakeChessComClientFailing(
+    responses: Map[String, String],
+    fails: String => UIO[Boolean]
+  ): RIO[PostgresClient & BodyStore, ChessComClient] = {
+    def answer(key: String): UIO[Response] =
+      fails(key).map { failing =>
+        if (failing) { Response.status(Status.InternalServerError) }
+        else { responses.get(key).fold(notFoundResponse)(Response.json(_)) }
+      }
+    val playerRoute = Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
+      answer(s"player/$username")
+    }
+    val clubRoute = Method.GET / "pub" / "club" / string("club") -> handler { (club: String, _: Request) =>
+      answer(s"club/$club")
+    }
+    TestChessComClientSupport.fakeClient(
+      buildRoutes(
+        responses = responses,
+        playerProfileOverride = Some(playerRoute),
+        clubProfileOverride = Some(clubRoute)
+      )
+    )
+  }
 
   /** A variant of fakeChessComClient where the Nth player profile request blocks. After `blockAfterN` successful player
     * profile fetches, the next fetch completes `reached` and then awaits `gate` before responding. This ensures exactly
@@ -548,6 +573,13 @@ object RecruitmentTestSupport {
       _ <- PostgresClient.connectZIO(sql"DELETE FROM club_member WHERE club_id = $clubId".update.run())
       _ <- PostgresClient.connectZIO(sql"DELETE FROM club_member WHERE club_id = $sourceClubId".update.run())
       _ <- PostgresClient.connectZIO(sql"DELETE FROM club_member WHERE club_id = $intSourceClubId".update.run())
+      _ <- PostgresClient.connectZIO(
+        sql"DELETE FROM club_match_ref WHERE club_id IN ($clubId, $sizableClubId)".update.run()
+      )
+      _ <- PostgresClient.connectZIO(
+        sql"DELETE FROM club_match_board WHERE match_id IN (8001, 8002, 9001)".update.run()
+      )
+      _ <- PostgresClient.connectZIO(sql"DELETE FROM club_match WHERE match_id IN (8001, 8002, 9001)".update.run())
       _ <- ZIO.foreachDiscard(
         List(
           blacklistClubId,
@@ -560,11 +592,6 @@ object RecruitmentTestSupport {
           intSourceClubId
         )
       )(TestDbCleanup.deleteClub)
-      _ <- PostgresClient.connectZIO(sql"DELETE FROM club_match_ref WHERE club_id = $clubId".update.run())
-      _ <- PostgresClient.connectZIO(
-        sql"DELETE FROM club_match_board WHERE match_id IN (8001, 8002, 9001)".update.run()
-      )
-      _ <- PostgresClient.connectZIO(sql"DELETE FROM club_match WHERE match_id IN (8001, 8002, 9001)".update.run())
       _ <- ZIO.foreachDiscard(
         List(
           PlayerId(199),
@@ -616,6 +643,20 @@ object RecruitmentTestSupport {
     target: Int = 30
   ): RIO[ProgressDisplay & PostgresClient, List[Username]] =
     for {
+      runCtx <- runContextFor(client, criteria)
+      filters = RecruitmentFilters.buildFilterChain(criteria)
+      revInvited <- ZIO.foldLeft(candidates)(List.empty[Username]) { case (invited, username) =>
+        if (invited.size >= target) ZIO.succeed(invited)
+        else
+          RecruitmentFilters.evaluateCandidate(runId, username, runCtx, filters).map { foundOption =>
+            foundOption.fold(invited)(_.username :: invited)
+          }
+      }
+    } yield revInvited.reverse
+
+  /** The RunContext [[evalCandidates]] builds, for a test that evaluates candidates one at a time with one run's state. */
+  def runContextFor(client: ChessComClient, criteria: RecruitmentCriteria): RIO[PostgresClient, RunContext] =
+    for {
       now         <- Clock.instant
       clubMatches <- client.get[ApiClubMatches](ApiClubMatches.getUrl(clubSlug))
       targetMatchIds = (clubMatches.registered.map(_.`@id`) ++ clubMatches.inProgress.map(_.`@id`)).toSet
@@ -628,30 +669,23 @@ object RecruitmentTestSupport {
         )
       discoveredOpponents <- Ref.make(Set.empty[Username])
       failedAdminSlugs    <- Ref.make(Set.empty[ClubSlug])
+      fetchedAdminClubs   <- Ref.make(FetchedAdminClubs.empty)
       excludedSlugs <- ZIO.foreach(criteria.excludeClubs)(Club.selectId)
         .map(_.flatten.map(_.slug).toSet)
-      runCtx = RunContext(
-        client = client,
-        criteria = criteria,
-        clubId = clubId,
-        alias = "default",
-        clubMatchIds = targetMatchIds,
-        formerMemberIds = formerMemberIds,
-        adminExcludedPlayerIds = adminExcludedPlayerIds,
-        excludedSlugs = excludedSlugs,
-        now = now,
-        discoveredOpponents = discoveredOpponents,
-        failedAdminSlugs = failedAdminSlugs
-      )
-      filters = RecruitmentFilters.buildFilterChain(criteria)
-      revInvited <- ZIO.foldLeft(candidates)(List.empty[Username]) { case (invited, username) =>
-        if (invited.size >= target) ZIO.succeed(invited)
-        else
-          RecruitmentFilters.evaluateCandidate(runId, username, runCtx, filters).map { foundOption =>
-            foundOption.fold(invited)(_.username :: invited)
-          }
-      }
-    } yield revInvited.reverse
+    } yield RunContext(
+      client = client,
+      criteria = criteria,
+      clubId = clubId,
+      alias = "default",
+      clubMatchIds = targetMatchIds,
+      formerMemberIds = formerMemberIds,
+      adminExcludedPlayerIds = adminExcludedPlayerIds,
+      excludedSlugs = excludedSlugs,
+      now = now,
+      discoveredOpponents = discoveredOpponents,
+      failedAdminSlugs = failedAdminSlugs,
+      fetchedAdminClubs = fetchedAdminClubs
+    )
 
   /** A stored row's outcome and rejection reason, which the filter tests compare. */
   type Recorded = (CandidateOutcome, Option[RejectionReason])

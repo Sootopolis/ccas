@@ -7,6 +7,7 @@ import zio.{durationLong, Clock, Ref, RIO, UIO, ZEnvironment, ZIO}
 
 import ccas.analysis.apps.{withClubSlugRenameRecovery, ClubSlugRenameResolver, NamedClub}
 import ccas.analysis.apps.membership.MembershipApp
+import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.FetchedAdminClubs
 import ccas.analysis.apps.ref.RefHelpers
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.JobRunId
@@ -107,6 +108,7 @@ object RecruitmentApp {
       excludedSlugs       <- ZIO.foreach(criteria.excludeClubs)(Club.selectId).map(_.flatten.map(_.slug).toSet)
       discoveredOpponents <- Ref.make(Set.empty[Username])
       failedAdminSlugs    <- Ref.make(Set.empty[ClubSlug])
+      fetchedAdminClubs   <- Ref.make(FetchedAdminClubs.empty)
       foundRef            <- Ref.make(List.empty[FoundCandidate])
       evaluatedRef        <- Ref.make(Set.empty[Username])
       abandonedOpponents  <- Ref.make(Set.empty[Username])
@@ -123,7 +125,8 @@ object RecruitmentApp {
         excludedSlugs = excludedSlugs,
         now = now,
         discoveredOpponents = discoveredOpponents,
-        failedAdminSlugs = failedAdminSlugs
+        failedAdminSlugs = failedAdminSlugs,
+        fetchedAdminClubs = fetchedAdminClubs
       )
       filters              = RecruitmentFilters.buildFilterChain(criteria)
       effectiveConcurrency = DefaultExploreConcurrency

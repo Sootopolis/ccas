@@ -6,6 +6,8 @@ import zio.{Ref, RIO}
 import zio.http.URL
 import zio.json.{DeriveJsonCodec, JsonCodec}
 
+import RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.FetchedAdminClubs
+
 import ccas.analysis.tables.{CandidateOutcome, PlayerRecruitmentCache, RecruitmentCriteria, RejectionReason}
 import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.misc.enums.GameResultDetail
@@ -53,10 +55,14 @@ private[recruitment] case class RunContext(
   now: Instant,
   discoveredOpponents: Ref[Set[Username]],
   /** Slugs whose `ApiClub.get` failed during this run (e.g. a Chess.com internal-error 404). The
-    * [[ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub]] filter consults this set to
-    * avoid re-fetching slugs we've already given up on for this run.
+    * [[ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub]] filter skips them for the
+    * rest of the run, unless another candidate's fetch of one succeeds.
     */
-  failedAdminSlugs: Ref[Set[ClubSlug]]
+  failedAdminSlugs: Ref[Set[ClubSlug]],
+  /** Clubs the late admin check has fetched this run. Later candidates in one are checked against the list fetched as
+    * well as the admins stored, which may be partial or not stored yet (#607).
+    */
+  fetchedAdminClubs: Ref[FetchedAdminClubs]
 )
 
 /** Accumulated per-candidate state — populated as filters run.
