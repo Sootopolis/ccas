@@ -7,7 +7,7 @@ import zio.*
 import zio.http.{Routes, Server}
 import zio.http.netty.NettyConfig
 
-import ccas.analysis.tables.Tables
+import ccas.analysis.tables.{AppSetting, Tables}
 import ccas.server.config.{ServerConfig, ServerEnvOverlay, ServerEnvPaths}
 import ccas.server.jobs.JobRunner
 import ccas.server.routes.{
@@ -195,20 +195,36 @@ object CcasServer extends ZIOAppDefault {
       ZIO.logInfo(s"Database: ${client.addressOption.fold("address not readable from the configuration")(_.render)}")
     } *> ServerTables.ensureTables
 
-  /** One pass of every retention sweep this server runs: the job-log files, then the two API-diagnostics tables.
-    * Each half is caught on its own — one bad pass must not end the loop, and neither half's failure may skip the
-    * other — and neither is fatal: a stale cache row costs one conditional GET, so nothing here is worth refusing to
-    * serve over. The file sweep goes first because it is bounded by one directory walk, where the table half frees an
-    * unbounded number of body objects at a round trip each.
+  /** One pass of every retention sweep this server runs — the job-log files, then the two API-diagnostics tables —
+    * with a check for `app_setting` rows nothing reads (#604) between them. Each step is caught on its own — one bad
+    * pass must not end the loop, and no step's failure may skip another — and none is fatal: a stale cache row costs
+    * one conditional GET, so nothing here is worth refusing to serve over. The table half goes last because it frees an
+    * unbounded number of body objects at a round trip each, where the file sweep is one directory walk and the check
+    * one small `SELECT`, so the check's warning reaches the boot log before the slow step.
     */
   private[server] val retentionPass: URIO[PostgresClient & BodyStore & JobRunner, Unit] =
-    ZIO
-      .serviceWithZIO[JobRunner](_.sweepLogs)
-      .catchAllCause(cause => ZIO.logErrorCause("Job-log sweep failed", cause)) *>
-      Tables.retentionSweep.catchAllCause(cause => ZIO.logErrorCause("Retention sweep failed", cause))
+    // A step that reads the database ahead of the job-log sweep reaches TestServerBoot's stub pool, which refuses it.
+    logFailure("Job-log sweep")(ZIO.serviceWithZIO[JobRunner](_.sweepLogs)) *>
+      logFailure("Settings check")(warnUnknownSettings) *>
+      logFailure("Retention sweep")(Tables.retentionSweep)
+
+  private def logFailure[R](step: String)(effect: RIO[R, Any]): URIO[R, Unit] =
+    effect.unit.catchAllCause(cause => ZIO.logErrorCause(s"$step failed", cause))
+
+  private def warnUnknownSettings: RIO[PostgresClient, Unit] =
+    ProgressDisplay.sourced("settings") {
+      AppSetting.unknownRows.flatMap { rows =>
+        ZIO.foreachDiscard(rows) { row =>
+          ZIO.logWarning(
+            s"app_setting '${row.key}' = '${row.value}' is not a known setting and has no effect; " +
+              s"known settings: ${AppSetting.Key.names.mkString(", ")}"
+          )
+        }
+      }
+    }
 
   // Daily, because every retention window is day-granular. Each pass re-reads `app_setting`, so a retention change
-  // takes effect within a day rather than at the next restart.
+  // takes effect, and a row under an unknown key is reported, within a day rather than at the next restart.
   private val RetentionSweepInterval = 24.hours
 
   /** Forked so the boot finishes without waiting for a pass, and daily so no pass has more than a day of backlog to

@@ -219,7 +219,7 @@ At boot the server applies this file as a JVM overlay, so the **resolution order
 
 ### DB-owned settings
 
-Some app-wide policy lives in the `app_setting` table (`key TEXT PK, value TEXT`) rather than HOCON/env, so it stays consistent across every process on one DB and is tunable without a redeploy. Each setting has a compiled-in default used when its row is absent; the DB row, once set, overrides it. The registry, defaults included, is `AppSetting.all`:
+Some app-wide policy lives in the `app_setting` table (`key TEXT PK, value TEXT`) rather than HOCON/env, so it stays consistent across every process on one DB and is tunable without a redeploy. Each setting has a compiled-in default used when its row is absent; the DB row, once set, overrides it. The registry, defaults included, is `AppSetting.Key`:
 
 | Key | Effect |
 |-----|--------|
@@ -235,7 +235,7 @@ INSERT INTO app_setting (key, value) VALUES ('cache_retention_days', '14')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 ```
 
-`cache_retention_days`, `fetch_failure_retention_days` and `job_log_retention_days` are re-read by every pass of the server's daily retention sweep, so a change lands within a day; `job_log_retention_days` must be positive, and a non-positive value is rejected in favour of the compiled default rather than sweeping the whole log directory on every pass. `progress_refresh_interval_ms` is read per progress subscription, so it applies to the next followed job.
+`cache_retention_days`, `fetch_failure_retention_days` and `job_log_retention_days` are re-read by every pass of the server's daily retention sweep, so a change lands within a day; `job_log_retention_days` must be positive, and a non-positive value is rejected in favour of the compiled default rather than sweeping the whole log directory on every pass. `progress_refresh_interval_ms` is read per progress subscription, so it applies to the next followed job. A row under any other key, such as a typo, has no effect; the server logs a warning naming it, and the known settings, at boot and once a day.
 
 ### Response-body store
 

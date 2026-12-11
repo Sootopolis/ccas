@@ -90,7 +90,7 @@ object JobRunner {
   // How often the file-tail transport re-polls a job's log file for newly-appended lines while the job is running.
   private val LogTailPollInterval: Duration = 250.millis
 
-  // Floor for the `/progress` sample interval (see `AppSetting.ProgressRefreshIntervalMillis`) — guards a mis-set
+  // Floor for the `/progress` sample interval (see `AppSetting.Key.ProgressRefreshIntervalMillis`) — guards a mis-set
   // 0/negative value from busy-looping the sampler. ~60 fps, far tighter than any sensible configured cap.
   private val MinRefreshInterval: Duration = 16.millis
 
@@ -419,7 +419,7 @@ object JobRunner {
     override def sweepLogs: URIO[PostgresClient, Int] =
       ProgressDisplay.sourced("retention") {
         (for {
-          days   <- AppSetting.get(AppSetting.JobLogRetentionDays)
+          days   <- AppSetting.get(AppSetting.Key.JobLogRetentionDays)
           window <- retentionWindow(days)
           now    <- Clock.instant
           // `completions` and not `runningJobs`: `release` closes the sink before de-registering (see `submit`),
@@ -437,7 +437,7 @@ object JobRunner {
     private def retentionWindow(days: Int): UIO[Int] =
       if (days > 0) { ZIO.succeed(days) }
       else {
-        val fallback = AppSetting.JobLogRetentionDays.default
+        val fallback = AppSetting.Key.JobLogRetentionDays.default
         ZIO
           .logWarning(s"app_setting 'job_log_retention_days' = $days is not positive; using default $fallback")
           .as(fallback)
@@ -453,8 +453,8 @@ object JobRunner {
             // The refresh cap is a non-essential tuning knob for best-effort bars — a failed settings read (transient DB
             // error) falls back to the compiled-in default rather than failing the `/progress` subscribe.
             ms <- AppSetting
-              .get(AppSetting.ProgressRefreshIntervalMillis)
-              .orElseSucceed(AppSetting.ProgressRefreshIntervalMillis.default)
+              .get(AppSetting.Key.ProgressRefreshIntervalMillis)
+              .orElseSucceed(AppSetting.Key.ProgressRefreshIntervalMillis.default)
           } yield Some(progressFrames(chans.get(id), comps.get(id), ms.millis))
       }
 

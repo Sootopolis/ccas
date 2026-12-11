@@ -82,8 +82,8 @@ object Tables extends ZIOAppDefault {
   private[ccas] def retentionSweep: RIO[PostgresClient & BodyStore, Unit] =
     ProgressDisplay.sourced("retention") {
       for {
-        days        <- AppSetting.get(AppSetting.CacheRetentionDays)
-        failureDays <- AppSetting.get(AppSetting.FetchFailureRetentionDays)
+        days        <- AppSetting.get(AppSetting.Key.CacheRetentionDays)
+        failureDays <- AppSetting.get(AppSetting.Key.FetchFailureRetentionDays)
         now         <- Clock.instant
         cacheCutoff   = now.minus(days.toLong, ChronoUnit.DAYS)
         failureCutoff = now.minus(failureDays.toLong, ChronoUnit.DAYS)
