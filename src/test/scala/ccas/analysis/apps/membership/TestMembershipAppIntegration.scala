@@ -291,8 +291,9 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testExistingPlayerJoinsClub,
     testExistingPlayerHoldingNoNameJoinsClub,
     testUsernameChangeAndStatusChange,
-    testTrustModeKnownPlayerJoins,
-    testTrustUsernamesFalseBypassesLookup,
+    testANameAFormerMemberHoldsGoesToTheMemberWhoTookIt,
+    testANameAFormerMemberHoldsRecordsTheNewcomerWhoTookIt,
+    testAFormerMembersUnknownNameIsLeftUnread,
     testANewNameAnswering500IsLeftUnread,
     testANewNameWithAnUnreportedNotFoundIsLeftUnread,
     testANewNameNotFoundIsLeftUnread,
@@ -342,7 +343,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         "can place it, else untouched and reported"
     ) {
       def key(row: ClubMember) = (row.clubId, row.playerId, row.since)
-      fakeChessComClient(Map.empty).flatMap { client =>
+      (seedDb(players = List(listedAlice)) *> fakeChessComClient(Map(profileOf(pid0, "alice")))).flatMap { client =>
         check(listedAgain) { (rows, join, documented, lastObservedAt) =>
           val storedRoster = storedRosterOfAlice(rows, lastObservedAt)
           val apiMap       = Map(listedAlice.username -> join.getEpochSecond)
@@ -351,8 +352,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
             clubId,
             apiMap,
             storedRoster,
-            Times.t2,
-            trustUsernames = true
+            Times.t2
           ).map { result =>
             val changed  = result.closedMemberships ++ result.reopenedMemberships
             val after    = rows.map(row => changed.find(key(_) == key(row)).getOrElse(row)) ++ result.newMemberships
@@ -393,8 +393,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
             clubId,
             apiMap,
             storedRoster,
-            Times.t2,
-            trustUsernames = true
+            Times.t2
           ).map { result =>
             assertTrue(MembershipVerdictCheck(storedRoster, result, nothingDisappeared, noSettlement).refused.isEmpty)
           }
@@ -422,8 +421,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         clubId,
         apiMap,
         storedRoster,
-        Times.t2,
-        trustUsernames = true
+        Times.t2
       )
     } yield assertTrue(
       result.resolvedIds.contains(pid0),
@@ -453,8 +451,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         clubId,
         apiMap,
         storedRoster,
-        Times.t2,
-        trustUsernames = true
+        Times.t2
       )
     } yield {
       val change = result.changes.head.changes.head
@@ -493,8 +490,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         clubId,
         apiMap,
         storedRoster,
-        Times.t2,
-        trustUsernames = true
+        Times.t2
       )
     } yield assertTrue(
       result.resolvedIds.contains(pid2),
@@ -529,8 +525,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           clubId,
           apiMap,
           storedRoster,
-          Times.t2,
-          trustUsernames = true
+          Times.t2
         )
       } yield assertTrue(
         result.resolvedIds.contains(pid2),
@@ -551,8 +546,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         clubId,
         apiMap,
         emptyStoredRoster,
-        Times.t2,
-        trustUsernames = true
+        Times.t2
       )
     } yield {
       val change = result.changes.head.changes.head
@@ -580,8 +574,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         clubId,
         apiMap,
         emptyStoredRoster,
-        Times.t2,
-        trustUsernames = true
+        Times.t2
       )
     } yield {
       val change = result.changes.head.changes.head
@@ -613,8 +606,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           clubId,
           apiMap,
           emptyStoredRoster,
-          Times.t2,
-          trustUsernames = true
+          Times.t2
         )
       } yield assertTrue(
         result.updatedPlayers.map(p => (p.playerId, p.username)) == Chunk((pid4, Username("gail"))),
@@ -644,8 +636,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         clubId,
         apiMap,
         storedRoster,
-        Times.t2,
-        trustUsernames = true
+        Times.t2
       )
     } yield assertTrue(
       result.resolvedIds.contains(pid5),
@@ -655,69 +646,59 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     )
   }
 
-  private def testTrustModeKnownPlayerJoins = test("trust-mode: known player joins club without API call") {
-    val player = Player(pid3, Times.t0, Username("diana"), Active, None, Times.t0)
-    val storedRoster = StoredRoster(
-      membersByPlayerId = Map.empty,
-      membersByUsername = Map.empty,
-      unlistedByPlayerId = Map.empty,
-      lastObservedAt = None,
-      slugs = Set.empty,
-      knownPlayersByUsername = Map(Username("diana") -> player)
-    )
-    val apiMap = Map(Username("diana") -> Times.t1.getEpochSecond)
+  // --- A name a former member holds is read (#614) ---
 
-    for {
-      client <- fakeChessComClient(Map.empty)
-      result <- MembershipClassify.classifyApiMembers(
-        client,
-        clubId,
-        apiMap,
-        storedRoster,
-        Times.t2,
-        trustUsernames = true
-      )
-    } yield {
-      val change = result.changes.head.changes.head
-      assertTrue(
-        result.resolvedIds.contains(pid3),
-        result.changes.size == 1,
-        change.isInstanceOf[JoinedClub],
-        change.timestamp == Times.t1, // API join time, not reconciliation time
-        result.newMemberships.nonEmpty,
-        result.updatedPlayers.isEmpty
+  private val formerNick = activePlayer(pid3, "nick")
+  private val nickEnded  = endedRow(playerId = pid3, since = Times.t0, until = Times.t1)
+
+  // bob dropped "bob" for "nick", the name the former member still holds for us, and is listed under it.
+  private def testANameAFormerMemberHoldsGoesToTheMemberWhoTookIt =
+    test("a name a former member holds, listed for the member who took it, goes to that member") {
+      for {
+        client <- fakeChessComClient(Map(profileOf(pid1, "nick")))
+        result <- MembershipClassify.classifyApiMembers(
+          client,
+          clubId,
+          Map(Username("nick") -> Times.t0.getEpochSecond),
+          storedRosterOfBob(List(formerNick)).copy(unlistedByPlayerId = Map(pid3 -> List(nickEnded))),
+          Times.t2
+        )
+      } yield assertTrue(
+        result.resolvedIds == Set(pid1),
+        result.newMemberships.isEmpty,
+        result.updatedPlayers.map(player => (player.playerId, player.username)) == Chunk((pid1, Username("nick")))
       )
     }
-  }
 
-  private def testTrustUsernamesFalseBypassesLookup = test("trustUsernames=false bypasses known player lookup") {
-    val player = Player(pid3, Times.t0, Username("diana"), Active, None, Times.t0)
-    val storedRoster = StoredRoster(
-      membersByPlayerId = Map.empty,
-      membersByUsername = Map.empty,
-      unlistedByPlayerId = Map.empty,
-      lastObservedAt = None,
-      slugs = Set.empty,
-      knownPlayersByUsername = Map(Username("diana") -> player)
-    )
-    val apiMap = Map(Username("diana") -> Times.t0.getEpochSecond)
-
-    for {
-      client <- fakeChessComClient(Map.empty)
-      result <- MembershipClassify.classifyApiMembers(
-        client = client,
-        clubId = clubId,
-        apiMap = apiMap,
-        storedRoster = storedRoster,
-        now = Times.t2,
-        trustUsernames = false
+  private def testANameAFormerMemberHoldsRecordsTheNewcomerWhoTookIt =
+    test("a name a former member holds, listed for a newcomer who took it, records the newcomer") {
+      val storedRoster = emptyStoredRoster.copy(
+        unlistedByPlayerId = Map(pid3 -> List(nickEnded)),
+        knownPlayersByUsername = Map(formerNick.username -> formerNick)
       )
-    } yield assertTrue(
-      // Chess.com was asked, and knew no diana, rather than the name we hold being taken on trust.
-      result.unread.map(entry => (entry.username, entry.heldByOption)) == Chunk((Username("diana"), Some(pid3))),
-      result.resolvedIds.isEmpty
-    )
-  }
+      for {
+        _      <- seedDb(players = List(formerNick), members = List(nickEnded))
+        client <- fakeChessComClient(Map(profileOf(pid5, "nick")))
+        result <- MembershipClassify.classifyApiMembers(
+          client,
+          clubId,
+          Map(Username("nick") -> Times.t2.getEpochSecond),
+          storedRoster,
+          Times.t3
+        )
+      } yield assertTrue(
+        result.resolvedIds == Set(pid5),
+        result.newPlayers.map(_.playerId) == Chunk(pid5),
+        result.newMemberships == Chunk(ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t2))
+      )
+    }
+
+  private def testAFormerMembersUnknownNameIsLeftUnread =
+    test("a former member's name Chess.com does not know is left unread") {
+      (seedDb() *> classifyNewName("nick", List(formerNick), Map.empty)).map { result =>
+        assertTrue(leftUnread(result, "nick", Some(pid3)))
+      }
+    }
 
   // --- A new name the run could not read (ADR 0036) ---
 
@@ -744,8 +725,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         clubId,
         Map(listedBob.username -> Times.t0.getEpochSecond, Username(name) -> Times.t1.getEpochSecond),
         storedRosterOfBob(known),
-        Times.t2,
-        trustUsernames = true
+        Times.t2
       )
     } yield result
 
@@ -770,8 +750,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
             clubId,
             roster,
             storedRosterOfBob(Nil),
-            Times.t2,
-            trustUsernames = true
+            Times.t2
           )
         } yield result
       val bobLater = listedBob.username -> Times.t1.getEpochSecond
@@ -795,7 +774,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       val carol = activePlayer(pid3, "carol")
       val ended = endedRow(playerId = pid3, since = Times.t0, until = Times.t2)
       for {
-        client <- fakeChessComClient(responses = Map.empty, profileFailures = Map("newbie" -> serverError))
+        _      <- seedDb(players = List(carol))
+        client <- fakeChessComClient(Map(profileOf(pid3, "carol")), profileFailures = Map("newbie" -> serverError))
         result <- MembershipClassify.classifyApiMembers(
           client,
           clubId,
@@ -805,8 +785,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
             Username("newbie") -> Times.t1.getEpochSecond
           ),
           storedRosterOfBob(List(carol)).copy(unlistedByPlayerId = Map(pid3 -> List(ended))),
-          Times.t2,
-          trustUsernames = true
+          Times.t2
         )
       } yield assertTrue(
         result.held.isEmpty,
@@ -1398,6 +1377,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testAbortsWhenSlugAnswersAsAnotherClub,
     testALeaveEndsBetweenTwoRosters,
     testRejoinPersistsBothRows,
+    testAFormerMemberListedAgainIsReadBeforeTheyRejoin,
+    testAFormerMembersNameThatPassedReopensNoMembershipOfTheirs,
     testJoinsADependencySawAreReportedNext,
     testARostersBeforeIsThePreviousReportsAfter,
     testEveryRosterGainAndLossIsNamed,
@@ -1524,12 +1505,11 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       val slug = ClubSlug("test-club")
       val reconciled =
         if (trigger == RunTrigger.Dependency) {
-          MembershipApp.reconcile(slug, None, trustUsernames = true, jobRunIdOption = None)
+          MembershipApp.reconcile(slug, None, jobRunIdOption = None)
         } else {
           MembershipApp.reconcileUnreported(
             clubSlug = slug,
             expectedClubIdOption = None,
-            trustUsernames = true,
             trigger = trigger,
             jobRunIdOption = None
           )
@@ -1914,6 +1894,50 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           oldRow.copy(lastSeen = Some(lastObserved), until = Some(Times.t1)),
           ClubMember.joined(clubId = clubId, playerId = pid1, since = Times.t1)
         )
+      )
+    }
+
+  private def testAFormerMemberListedAgainIsReadBeforeTheyRejoin =
+    test("a former member listed again under the name we hold is read before they rejoin") {
+      val diana = activePlayer(pid3, "diana")
+      val ended = endedRow(playerId = pid3, since = Times.t0, until = Times.t1)
+      for {
+        _     <- seedDb(players = List(diana), members = List(ended))
+        reads <- Ref.make(0)
+        routes = clubRoutesRunning(
+          roster = List("diana" -> Times.t2),
+          profiles = Map(profileOf(pid3, "diana")),
+          clubLists = Map.empty,
+          profileFailures = Map.empty,
+          onRosterFetch = ZIO.unit,
+          onProfileFetch = reads.update(_ + 1)
+        )
+        _         <- reconcileWith(routes, RunTrigger.Cli)
+        rows      <- ClubMember.selectClub(clubId)
+        readCount <- reads.get
+      } yield assertTrue(
+        readCount == 1,
+        rows.toSet == Set(ended, ClubMember.joined(clubId = clubId, playerId = pid3, since = Times.t2))
+      )
+    }
+
+  // The issue's example: q left holding "nick", x took it after leaving the roster as "xold" (#614).
+  private def testAFormerMembersNameThatPassedReopensNoMembershipOfTheirs =
+    test("a former member's name that passed to a member reopens no membership of theirs") {
+      val q      = activePlayer(pid3, "nick")
+      val x      = activePlayer(pid1, "xold")
+      val qEnded = endedRow(playerId = pid3, since = Times.t0, until = Times.t1)
+      val xOpen  = ClubMember.joined(clubId = clubId, playerId = pid1, since = Times.t2)
+      val routes = clubRoutes(roster = List("nick" -> Times.t2), profiles = Map(profileOf(pid1, "nick")))
+      for {
+        _      <- seedDb(players = List(q, x), members = List(qEnded, xOpen))
+        result <- reconcileWith(routes, RunTrigger.Cli)
+        rows   <- ClubMember.selectClub(clubId)
+        xName  <- PlayerName.selectCurrentName(pid1)
+      } yield assertTrue(
+        rows.toSet == Set(qEnded, xOpen),
+        xName.contains(Username("nick")),
+        !result.changes.exists(_.playerId == pid3)
       )
     }
 
@@ -2443,7 +2467,6 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         exit <- MembershipApp.reconcile(
           clubSlug = ClubSlug("test-club"),
           expectedClubIdOption = Some(expected),
-          trustUsernames = true,
           jobRunIdOption = None
         )
           .provideSomeLayer[ProgressDisplay & PostgresClient](ZLayer.succeed(client))
@@ -2792,6 +2815,10 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
 
   private val rita = Player(pid5, Times.t0, Username("rita"), Active, None, Times.t0)
 
+  // Chess.com for the test club, whose roster lists only rita, joined at `join`.
+  private def ritaListedAt(join: Instant) =
+    clubRoutes(roster = List("rita" -> join), profiles = Map(profileOf(pid5, "rita")))
+
   private def unsettledJoins(result: ReconciliationResult) =
     result.unsettledJoins.map(join => (join.joinedAt, join.latest))
 
@@ -2823,7 +2850,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       val hidden = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t2).hidden(Times.t3)
       for {
         _      <- seedDb(players = List(rita), members = List(ended, hidden))
-        result <- reconcileWith(clubRoutes(roster = List("rita" -> Times.t0), profiles = Map.empty), RunTrigger.Cli)
+        result <- reconcileWith(ritaListedAt(Times.t0), RunTrigger.Cli)
         rows   <- ClubMember.selectClub(clubId)
       } yield assertTrue(
         rows.toSet == Set(ended, hidden),
@@ -2838,7 +2865,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       val open  = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t3)
       for {
         _      <- seedDb(players = List(rita), members = List(ended, open))
-        result <- reconcileWith(clubRoutes(roster = List("rita" -> Times.t2), profiles = Map.empty), RunTrigger.Cli)
+        result <- reconcileWith(ritaListedAt(Times.t2), RunTrigger.Cli)
         rows   <- ClubMember.selectClub(clubId)
       } yield assertTrue(
         rows.toSet == Set(ended, open),
@@ -2852,7 +2879,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       val ended = endedRow(playerId = pid5, since = Times.t0, until = Times.t1.plusMillis(700))
       for {
         _      <- seedDb(players = List(rita), members = List(ended))
-        result <- reconcileWith(clubRoutes(roster = List("rita" -> Times.t1), profiles = Map.empty), RunTrigger.Cli)
+        result <- reconcileWith(ritaListedAt(Times.t1), RunTrigger.Cli)
         rows   <- ClubMember.selectClub(clubId)
       } yield assertTrue(
         rows.toSet == Set(
@@ -2870,7 +2897,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       def listedAt(join: Instant) =
         for {
           _      <- seedDb(players = List(rita), members = List(ended))
-          result <- reconcileWith(clubRoutes(roster = List("rita" -> join), profiles = Map.empty), RunTrigger.Cli)
+          result <- reconcileWith(ritaListedAt(join), RunTrigger.Cli)
           rows   <- ClubMember.selectClub(clubId)
         } yield (rows, unsettledJoins(result))
       for {
@@ -2886,7 +2913,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
   private def testAnUnsettledJoinIsInNeitherEndOfTheRoster =
     test("a player the roster lists whose join the rows cannot place is in neither end of the roster, run after run") {
       val ended  = endedRow(playerId = pid5, since = Times.t0, until = Times.t3).copy(lastSeen = Some(Times.t2))
-      val routes = clubRoutes(roster = List("rita" -> Times.t1), profiles = Map.empty)
+      val routes = ritaListedAt(Times.t1)
       val none   = RosterMovement(before = Set.empty, after = Set.empty)
       for {
         _      <- deleteRuns
@@ -2905,8 +2932,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     test("a join the rows cannot place is reported again by the next reconcile, and a later join settles it") {
       val ended  = endedRow(playerId = pid5, since = Times.t0, until = Times.t1)
       val open   = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t2)
-      val older  = clubRoutes(roster = List("rita" -> Times.t0), profiles = Map.empty)
-      val latest = clubRoutes(roster = List("rita" -> Times.t3), profiles = Map.empty)
+      val older  = ritaListedAt(Times.t0)
+      val latest = ritaListedAt(Times.t3)
       for {
         _      <- seedDb(players = List(rita), members = List(ended, open))
         first  <- reconcileWith(older, RunTrigger.Cli)
@@ -2972,8 +2999,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     test("a reconcile another job runs warns of a join the rows cannot place, naming the player and both dates") {
       val open = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t2)
       for {
-        _ <- seedDb(players = List(rita), members = List(open))
-        _ <- reconcileWith(clubRoutes(roster = List("rita" -> Times.t1), profiles = Map.empty), RunTrigger.Dependency)
+        _      <- seedDb(players = List(rita), members = List(open))
+        _      <- reconcileWith(ritaListedAt(Times.t1), RunTrigger.Dependency)
         logged <- ZTestLogger.logOutput
       } yield assertTrue(
         logged.filter(_.logLevel == LogLevel.Warning).map(_.message()) == List(
@@ -2987,14 +3014,13 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
   private def testAMembershipReconcileLogsAnUnsettledJoinOnce =
     test("a Membership reconcile counts a join the rows cannot place and logs it once, under its section") {
       val open   = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t2)
-      val routes = clubRoutes(roster = List("rita" -> Times.t1), profiles = Map.empty)
+      val routes = ritaListedAt(Times.t1)
       for {
         _      <- seedDb(players = List(rita), members = List(open))
         client <- TestChessComClientSupport.fakeClient(routes)
         _ <- MembershipApp
           .reconcileAndReport(
             club = namedClub,
-            trustUsernames = true,
             trigger = RunTrigger.Cli,
             jobRunIdOption = None
           )
@@ -3059,7 +3085,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         _      <- deleteRuns
         _      <- seedDb(players = List(rita), members = List(open))
         _      <- completedRun(startedAt = Times.t3, completedAt = Times.t3.plusSeconds(60))
-        result <- reconcileWith(clubRoutes(roster = List("rita" -> Times.t1), profiles = Map.empty), RunTrigger.Cli)
+        result <- reconcileWith(ritaListedAt(Times.t1), RunTrigger.Cli)
       } yield assertTrue(result.changes.isEmpty, unsettledJoins(result) == Chunk((Times.t1, open)))
     }
 
@@ -3191,8 +3217,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
   private def testAnotherJobsReconcileWarnsOfARefusedPlayer =
     test("a reconcile another job runs warns of a refused player, naming them and why") {
       for {
-        _ <- seedRitasOverlap(rita)
-        _ <- reconcileWith(clubRoutes(roster = List("rita" -> Times.t2), profiles = Map.empty), RunTrigger.Dependency)
+        _      <- seedRitasOverlap(rita)
+        _      <- reconcileWith(ritaListedAt(Times.t2), RunTrigger.Dependency)
         logged <- ZTestLogger.logOutput
       } yield assertTrue(
         logged.filter(_.logLevel == LogLevel.Warning).map(_.message()) == List(
@@ -3206,14 +3232,13 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
 
   private def testAMembershipReconcileListsARefusedPlayerOnce =
     test("a Membership reconcile counts a refused player and lists them once, under their section") {
-      val routes = clubRoutes(roster = List("rita" -> Times.t2), profiles = Map.empty)
+      val routes = ritaListedAt(Times.t2)
       for {
         _      <- seedRitasOverlap(rita)
         client <- TestChessComClientSupport.fakeClient(routes)
         _ <- MembershipApp
           .reconcileAndReport(
             club = namedClub,
-            trustUsernames = true,
             trigger = RunTrigger.Cli,
             jobRunIdOption = None
           )
@@ -3236,7 +3261,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
   private def testARejoinReadsTheSameInBothReports =
     test("a former member who rejoins is [REJOINED] in a reconcile's report as in the date-range report") {
       val ended  = endedRow(playerId = pid5, since = Times.t0, until = Times.t1)
-      val routes = clubRoutes(roster = List("rita" -> Times.t2), profiles = Map.empty)
+      val routes = ritaListedAt(Times.t2)
       for {
         _      <- seedDb(players = List(rita), members = List(ended))
         result <- reconcileWith(routes, RunTrigger.Cli)
@@ -3250,7 +3275,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
   private def testARejoinADependencySawIsReportedAsARejoin =
     test("a former member's rejoin another job's reconcile saw is reported as a rejoin by the next membership run") {
       val ended  = endedRow(playerId = pid5, since = Times.t0, until = Times.t1)
-      val routes = clubRoutes(roster = List("rita" -> Times.t2), profiles = Map.empty)
+      val routes = ritaListedAt(Times.t2)
       for {
         _      <- deleteRuns
         _      <- seedDb(players = List(rita), members = List(ended))
@@ -3268,7 +3293,6 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testSinceAloneReconcilesAndReportsUpToNow,
     testARangeARunCoversIsReportedWithoutReconciling,
     testARangeNoRunCoversReconcilesFirst,
-    testACoveredRangeStillReconcilesToCheckNames,
     testStaleCheckIgnoresAFailedRun,
     testADateRangeReportLeavesTheBaselineAlone,
     testADateRangeReportNamesTheRenameItsReconcileRecorded,
@@ -3280,8 +3304,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
   private def reportRangeWith(
     routes: Routes[Any, Response],
     since: Instant,
-    until: Option[Instant],
-    trustUsernames: Boolean
+    until: Option[Instant]
   ) =
     for {
       client <- TestChessComClientSupport.fakeClient(routes)
@@ -3289,7 +3312,6 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         .reportRange(
           club = namedClub,
           range = ReportRange(since, until),
-          trustUsernames = trustUsernames,
           jobRunIdOption = None
         )
         .provideSomeLayer[ProgressDisplay & PostgresClient](ZLayer.succeed(client))
@@ -3318,7 +3340,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       for {
         _        <- seedAlice
         before   <- Clock.instant
-        logged   <- reportRangeWith(bobJoined, since = Times.t1, until = None, trustUsernames = true)
+        logged   <- reportRangeWith(bobJoined, since = Times.t1, until = None)
         triggers <- completedTriggers
         end = headerOf(logged).map(_.stripPrefix(s"=== Report for test-club from ${Times.t1} to ").stripSuffix(" ==="))
       } yield assertTrue(
@@ -3334,7 +3356,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       for {
         _        <- seedAlice
         _        <- completedRun(startedAt = Times.t3, completedAt = Times.t3.plusSeconds(60))
-        logged   <- reportRangeWith(bobJoined, since = Times.t1, until = Some(Times.t3), trustUsernames = true)
+        logged   <- reportRangeWith(bobJoined, since = Times.t1, until = Some(Times.t3))
         triggers <- completedTriggers
       } yield assertTrue(
         triggers == List(RunTrigger.Cli),
@@ -3343,22 +3365,12 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       )
     }
 
-  private def testACoveredRangeStillReconcilesToCheckNames =
-    test("a range a completed run covers is still reconciled first when usernames are not to be trusted") {
-      for {
-        _        <- seedAlice
-        _        <- completedRun(startedAt = Times.t3, completedAt = Times.t3.plusSeconds(60))
-        _        <- reportRangeWith(bobJoined, since = Times.t1, until = Some(Times.t3), trustUsernames = false)
-        triggers <- completedTriggers
-      } yield assertTrue(triggers == List(RunTrigger.Cli, RunTrigger.Dependency))
-    }
-
   private def testARangeNoRunCoversReconcilesFirst =
     test("a range that ends after the last completed run started is reconciled first") {
       for {
         _        <- seedAlice
         _        <- completedRun(startedAt = Times.t2, completedAt = Times.t3.plusSeconds(60))
-        logged   <- reportRangeWith(bobJoined, since = Times.t1, until = Some(Times.t3), trustUsernames = true)
+        logged   <- reportRangeWith(bobJoined, since = Times.t1, until = Some(Times.t3))
         triggers <- completedTriggers
       } yield assertTrue(
         triggers == List(RunTrigger.Cli, RunTrigger.Dependency),
@@ -3372,7 +3384,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         _        <- seedAlice
         _        <- completedRun(startedAt = Times.t0, completedAt = Times.t0.plusSeconds(60))
         _        <- MembershipRun.insert(clubId, RunTrigger.Cli, Times.t3, None)
-        _        <- reportRangeWith(bobJoined, since = Times.t1, until = Some(Times.t2), trustUsernames = true)
+        _        <- reportRangeWith(bobJoined, since = Times.t1, until = Some(Times.t2))
         triggers <- completedTriggers
       } yield assertTrue(triggers == List(RunTrigger.Cli, RunTrigger.Dependency))
     }
@@ -3384,7 +3396,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       for {
         _      <- seedAlice
         _      <- completedRun(startedAt = Times.t1, completedAt = Times.t1.plusSeconds(60))
-        logged <- reportRangeWith(bobJoined, since = Times.t3, until = None, trustUsernames = true)
+        logged <- reportRangeWith(bobJoined, since = Times.t3, until = None)
         plain  <- reconcileWith(bobJoined, RunTrigger.Api)
       } yield assertTrue(
         logged.contains("No changes"),
@@ -3397,7 +3409,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     test("a date-range report names a sitting member's rename that its own reconcile recorded") {
       for {
         _         <- seedAlice
-        logged    <- reportRangeWith(aliceRenamed, since = Times.t3, until = None, trustUsernames = true)
+        logged    <- reportRangeWith(aliceRenamed, since = Times.t3, until = None)
         renamedAt <- lastRenameOf(pid0)
       } yield assertTrue(
         logged.contains("[USERNAME CHANGED]"),
@@ -3411,7 +3423,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         _         <- seedAlice
         _         <- completedRun(startedAt = Times.t1, completedAt = Times.t1.plusSeconds(60))
         seeded    <- PlayerName.selectPlayers(List(pid0))
-        logged    <- reportRangeWith(aliceRenamed, since = Times.t2, until = Some(Times.t3), trustUsernames = true)
+        logged    <- reportRangeWith(aliceRenamed, since = Times.t2, until = Some(Times.t3))
         renamedAt <- lastRenameOf(pid0)
         plain     <- reconcileWith(aliceRenamed, RunTrigger.Api)
       } yield assertTrue(
@@ -3434,7 +3446,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       for {
         _      <- deleteRuns
         _      <- seedDb()
-        logged <- reportRangeWith(renamed, since = Times.t1, until = None, trustUsernames = true)
+        logged <- reportRangeWith(renamed, since = Times.t1, until = None)
       } yield assertTrue(headerOf(logged).exists(_.startsWith("=== Report for renamed-club from ")))
     }
 

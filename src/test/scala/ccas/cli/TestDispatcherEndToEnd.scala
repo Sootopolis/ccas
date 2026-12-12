@@ -145,7 +145,6 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     all = false,
     since = None,
     until = None,
-    trustUsernames = None,
     noProgress = false,
     detach = true
   )
@@ -382,7 +381,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     ),
     test("membership sends its dates") {
       val dated   = membership.copy(since = Some("2026-11-01"), until = Some("2026-12-01"))
-      val options = MembershipOptions(trustUsernames = None, since = dated.since, until = dated.until)
+      val options = MembershipOptions(since = dated.since, until = dated.until)
       val submit  = membershipSubmit(byAlphaName, ClubResolution.Known(alpha), options, "job-8")
       for {
         wiring <- TempWiring(Routes(submit, managedClubs(Nil)))

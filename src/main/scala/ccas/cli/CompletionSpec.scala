@@ -70,8 +70,6 @@ object CompletionSpec {
         server,
         "--since",
         "--until",
-        "--trust-usernames",
-        "--no-trust-usernames",
         clubFlag,
         clubIdFlag,
         "--all",

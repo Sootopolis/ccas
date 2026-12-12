@@ -75,24 +75,20 @@ object JobOptions {
 
   @jsonNoExtraFields
   final case class MembershipOptions(
-    trustUsernames: Option[Boolean],
     since: Option[String],
     until: Option[String]
   ) {
-
-    private def trusts: Boolean = trustUsernames.getOrElse(MembershipOptions.DefaultTrustUsernames)
 
     /** A reconcile and its report, or with `since` a report on those dates. Dates that make no range are refused here,
       * before a job is submitted.
       */
     def effect(trigger: RunTrigger): IO[BadRequestException, ClubJobEffect] =
       ReportRange.parse(since, until).map {
-        case Some(range) => (club, jobRunIdOption) => MembershipApp.reportRange(club, range, trusts, jobRunIdOption)
+        case Some(range) => (club, jobRunIdOption) => MembershipApp.reportRange(club, range, jobRunIdOption)
         case None =>
           (club, jobRunIdOption) =>
             MembershipApp.reconcileAndReport(
               club = club,
-              trustUsernames = trusts,
               trigger = trigger,
               jobRunIdOption = jobRunIdOption
             )
@@ -100,10 +96,7 @@ object JobOptions {
   }
   object MembershipOptions {
     given JsonCodec[MembershipOptions] = DeriveJsonCodec.gen
-    val Default: MembershipOptions     = MembershipOptions(None, None, None)
-
-    /** Whether a run trusts stored usernames when not told; `ccas membership --help` names it. */
-    val DefaultTrustUsernames = true
+    val Default: MembershipOptions     = MembershipOptions(None, None)
   }
 
   @jsonNoExtraFields

@@ -19,26 +19,23 @@ import ccas.utils.sql.PostgresClient.withTransaction
 object MembershipApp {
 
   /** Logs who joined, left or changed over `range`, reconciling first unless a completed reconcile, whichever job ran
-    * it, already covers it. Without `trustUsernames` it always reconciles, which is what checks the names. This report
-    * can leave out what that reconcile found, so Membership's next plain one still names its roster moves and renames
-    * (ADR 0021).
+    * it, already covers it; to report what a fresh one would find, reconcile first. This report can leave out what that
+    * reconcile found, so Membership's next plain one still names its roster moves and renames (ADR 0021).
     */
   def reportRange(
     club: NamedClub,
     range: ReportRange,
-    trustUsernames: Boolean,
     jobRunIdOption: Option[JobRunId]
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, Unit] =
     for {
       latestOption <- MembershipRun.selectLatestCompleted(club.clubId)
-      covered = trustUsernames && range.until.exists(until => latestOption.exists(run => !until.isAfter(run.startedAt)))
+      covered = range.until.exists(until => latestOption.exists(run => !until.isAfter(run.startedAt)))
       reported <-
         if (covered) { ZIO.succeed(club) }
         else {
           reconcile(
             clubSlug = club.slug,
             expectedClubIdOption = Some(club.clubId),
-            trustUsernames = trustUsernames,
             jobRunIdOption = jobRunIdOption
           ).flatMap(reconciledClub)
         }
@@ -61,13 +58,11 @@ object MembershipApp {
   def reconcile(
     clubSlug: ClubSlug,
     expectedClubIdOption: Option[ClubId],
-    trustUsernames: Boolean,
     jobRunIdOption: Option[JobRunId]
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, ReconciliationResult] =
     reconcileUnreported(
       clubSlug = clubSlug,
       expectedClubIdOption = expectedClubIdOption,
-      trustUsernames = trustUsernames,
       trigger = RunTrigger.Dependency,
       jobRunIdOption = jobRunIdOption
     ).tap(MembershipReport.warnOfWhatWasNotRecorded)
@@ -78,7 +73,6 @@ object MembershipApp {
   private[membership] def reconcileUnreported(
     clubSlug: ClubSlug,
     expectedClubIdOption: Option[ClubId],
-    trustUsernames: Boolean,
     trigger: RunTrigger,
     jobRunIdOption: Option[JobRunId]
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, ReconciliationResult] =
@@ -96,7 +90,6 @@ object MembershipApp {
         slug = resolved.slug,
         clubId = clubId,
         runId = runId,
-        trustUsernames = trustUsernames,
         attempt = 1
       )
     } yield mergeResults(
@@ -144,10 +137,9 @@ object MembershipApp {
     slug: ClubSlug,
     clubId: ClubId,
     runId: MembershipRunId,
-    trustUsernames: Boolean,
     attempt: Int
   ): RIO[ProgressDisplay & PostgresClient, SavedRoster] =
-    attemptSave(client, slug, clubId, runId, trustUsernames).flatMap {
+    attemptSave(client, slug, clubId, runId).flatMap {
       case Some(saved) => ZIO.succeed(saved)
       case None if attempt < MaxSaveAttempts =>
         ZIO.logInfo("Another reconcile saved this club's roster while this one ran; fetching the roster again") *>
@@ -156,7 +148,6 @@ object MembershipApp {
             slug = slug,
             clubId = clubId,
             runId = runId,
-            trustUsernames = trustUsernames,
             attempt = attempt + 1
           )
       case None =>
@@ -171,8 +162,7 @@ object MembershipApp {
     client: ChessComClient,
     slug: ClubSlug,
     clubId: ClubId,
-    runId: MembershipRunId,
-    trustUsernames: Boolean
+    runId: MembershipRunId
   ): RIO[ProgressDisplay & PostgresClient, Option[SavedRoster]] =
     for {
       // Read before the fetch and the load: a save before this read is in the rows loaded and came from an older
@@ -188,8 +178,7 @@ object MembershipApp {
         clubId,
         apiMap,
         storedRoster,
-        observedAt,
-        trustUsernames
+        observedAt
       )
       phaseC <- MembershipClassify.classifyDisappeared(
         client,
@@ -301,7 +290,6 @@ object MembershipApp {
     */
   def reconcileAndReport(
     club: NamedClub,
-    trustUsernames: Boolean,
     trigger: RunTrigger,
     jobRunIdOption: Option[JobRunId]
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, Unit] =
@@ -309,7 +297,6 @@ object MembershipApp {
       result <- reconcileUnreported(
         clubSlug = club.slug,
         expectedClubIdOption = Some(club.clubId),
-        trustUsernames = trustUsernames,
         trigger = trigger,
         jobRunIdOption = jobRunIdOption
       )

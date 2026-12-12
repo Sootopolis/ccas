@@ -51,7 +51,6 @@ object RecruitmentApp {
       _ <- MembershipApp.reconcile(
         clubSlug = clubSlug,
         expectedClubIdOption = expectedClubIdOption,
-        trustUsernames = true,
         jobRunIdOption = jobRunIdOption
       )
       client <- ZIO.service[ChessComClient]

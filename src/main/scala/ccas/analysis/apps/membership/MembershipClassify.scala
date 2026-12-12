@@ -69,15 +69,14 @@ private[membership] object MembershipClassify {
     clubId: ClubId,
     apiMap: Map[Username, Long],
     storedRoster: StoredRoster,
-    now: Instant,
-    trustUsernames: Boolean
+    now: Instant
   ): RIO[ProgressDisplay & PostgresClient, PhaseBResult] = {
     val label = (n: Int, total: Int) => s"  Classifying API members: $n/$total"
     ZIO.scoped {
       for {
         results <- ProgressDisplay.foreachParProgress(apiMap, ApiConcurrency.fiberCap(client))(label) {
           case (username, joinedEpoch) =>
-            classifyOneMember(client, clubId, username, joinedEpoch, storedRoster, now, trustUsernames)
+            classifyOneMember(client, clubId, username, joinedEpoch, storedRoster, now)
         }
         (unread, classified) = results.partitionMap(identity)
         (held, kept) = oneEntryPerPlayer(classified).partition { result =>
@@ -123,29 +122,17 @@ private[membership] object MembershipClassify {
     username: Username,
     joinedEpoch: Long,
     storedRoster: StoredRoster,
-    now: Instant,
-    trustUsernames: Boolean
+    now: Instant
   ): RIO[PostgresClient, Either[UnreadEntry, PhaseBMemberResult]] = {
-    val since     = Instant.ofEpochSecond(joinedEpoch)
-    val unchanged = PlayerChangeResult(updated = None, archived = None, changes = Chunk.empty)
+    val since = Instant.ofEpochSecond(joinedEpoch)
 
     storedRoster.membersByUsername.get(username) match {
       case Some(state) =>
-        ZIO.right(classifyListedJoin(storedRoster, clubId, state.player.playerId, username, since, unchanged))
-
-      case None =>
-        // Unknown by username — check the club's former members first, then fall back to API
-        if (!trustUsernames) { fetchAndClassifyNewMember(client, clubId, username, since, storedRoster, now) }
-        else {
-          storedRoster.knownPlayersByUsername.get(username) match {
-            // A former member joining again. An active account with an open row would have matched `membersByUsername`
-            // above: both maps are keyed by the name each player holds now, and only one holds it.
-            case Some(knownPlayer) if knownPlayer.status == PlayerStatusCategory.Active =>
-              ZIO.right(classifyListedJoin(storedRoster, clubId, knownPlayer.playerId, username, since, unchanged))
-            // A closed account listed again has reopened, which only its profile records.
-            case _ => fetchAndClassifyNewMember(client, clubId, username, since, storedRoster, now)
-          }
-        }
+        ZIO.right(
+          classifyListedJoin(storedRoster, clubId, state.player.playerId, username, since, PlayerChangeResult.Unchanged)
+        )
+      // Even a name a former member holds is read: it may have passed to whoever is listed under it now (#614).
+      case None => fetchAndClassifyNewMember(client, clubId, username, since, storedRoster, now)
     }
   }
 
@@ -579,6 +566,9 @@ private[membership] object MembershipClassify {
     archived: Option[PlayerSnapshot],
     changes: Chunk[MemberChange]
   )
+  private object PlayerChangeResult {
+    val Unchanged: PlayerChangeResult = PlayerChangeResult(updated = None, archived = None, changes = Chunk.empty)
+  }
 
   /** Compares new API data against the existing player state and the name it holds now. If anything changed, returns
     * the updated Player, an archive snapshot of the old state, and the changes.
@@ -600,7 +590,7 @@ private[membership] object MembershipClassify {
         changes += UsernameChange(now, oldUsername = player.username, newUsername = username)
       }
       PlayerChangeResult(Some(updated), Some(archive), changes.result())
-    } else { PlayerChangeResult(None, None, Chunk.empty) }
+    } else { PlayerChangeResult.Unchanged }
 
   private def statusChange(player: Player, statusCategory: PlayerStatusCategory, now: Instant): Option[MemberChange] =
     Option.when(player.status != statusCategory)(StatusChange(now, player.status, statusCategory))

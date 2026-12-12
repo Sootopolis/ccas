@@ -62,7 +62,7 @@ object TestWireFieldNames extends ZIOSpecDefault {
         // A body half moved over keeps a flat field beside `options`: refused, not run without it.
         s"""{$club,"options":{},"target":20}""".fromJson[RecruitmentRequest].isLeft,
         s"""{$clubs,"options":{},"full":true}""".fromJson[HistoryRequest].isLeft,
-        s"""{$clubs,"options":{},"trustUsernames":false}""".fromJson[MembershipRequest].isLeft
+        s"""{$clubs,"options":{},"since":"2026-12-01"}""".fromJson[MembershipRequest].isLeft
       )
     },
     test("a mistyped key inside a job request's options is refused rather than dropped") {
