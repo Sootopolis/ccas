@@ -26,7 +26,7 @@ For every symbol, setting, column, JSON field, CLI option and behaviour the chan
 - **CLI tree**: `completions/ccas.bash` must be regenerated (`.claude/rules/cli.md`, Shell completions).
 - **Data already stored**: say whether existing rows need correcting or will correct themselves on the next run, and why.
 - **Values read differently**: for each setting, field or input whose reading the change moves, compare old with new on when it is read (once at start, or at each use) and how strictly (blank, null, absent, malformed). A refactor that claims no behaviour change fails here first: #509's typed config made a blank `DB_PORT` block a URL-configured database, and an unresolvable report directory fail the boot instead of the write.
-- **Concurrency**: a server and a CLI can share a database. Check transactions and row locks, and that no Chess.com call happens inside a transaction.
+- **Concurrency**: a server and a CLI can share a database. Check transactions and row locks, and that no Chess.com call happens inside a transaction. So can fibers within one job: find whether the changed code runs under `foreachPar`, and test each interleaving that matters with `HoldDataSource` (#607 took four `/code-review` rounds to find its races).
 - **Copies outside the diff**: generated or gitignored files that hold a stale copy.
 
 ## 3. Check

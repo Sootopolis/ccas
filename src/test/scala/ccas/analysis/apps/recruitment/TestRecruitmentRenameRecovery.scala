@@ -8,6 +8,7 @@ import zio.http.URL
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.TestTimes
+import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.FetchedAdminClubs
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.RecruitmentRunId
@@ -115,6 +116,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     for {
       discoveredOpponents <- Ref.make(Set.empty[Username])
       failedAdminSlugs    <- Ref.make(Set.empty[ClubSlug])
+      fetchedAdminClubs   <- Ref.make(FetchedAdminClubs.empty)
     } yield RunContext(
       client = client,
       criteria = makeCriteria().copy(
@@ -130,7 +132,8 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
       excludedSlugs = Set.empty,
       now = Instant.now(),
       discoveredOpponents = discoveredOpponents,
-      failedAdminSlugs = failedAdminSlugs
+      failedAdminSlugs = failedAdminSlugs,
+      fetchedAdminClubs = fetchedAdminClubs
     )
 
   private def freshArchives(now: Instant, archive: String): Map[String, String] =

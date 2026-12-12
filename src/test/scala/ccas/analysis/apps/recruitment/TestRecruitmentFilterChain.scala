@@ -1,24 +1,24 @@
 package ccas.analysis.apps.recruitment
 
 import java.time.{Duration, Instant}
+import java.util.concurrent.TimeUnit
 
 import com.augustnagro.magnum.sql
-import zio.{Clock, RIO, ZIO, ZLayer}
+import zio.{durationInt, Clock, Promise, Ref, RIO, UIO, ZIO, ZLayer}
 import zio.json.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.apps.clubdata.ClubAdminResolver.AdminResolution
-import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub
-import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.Candidate
+import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.{Candidate, FetchedAdminClub}
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
 import ccas.api.club.ApiClub
-import ccas.api.misc.enums.PlayerStatusCategory
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo, Username}
+import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
 import ccas.api.player.ApiPlayer
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, BodyStore}
-import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDbCleanup}
+import ccas.utils.sql.{FailStatementDataSource, FreshSchemaLayer, HoldDataSource, PostgresClient, TestDbCleanup}
+import ccas.utils.sql.HoldDataSource.At
 import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestRecruitmentFilterChain extends ZIOSpecDefault {
@@ -93,7 +93,18 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testRenamedCandidateHandsInNoProfile,
     testAdminOfNewlyDiscoveredSmallClubAccepted,
     testTwoCandidatesAdminsOfSameNewlyDiscoveredClub,
-    testAdminsRejectedWhenAnotherAdminFails
+    testAdminsRejectedWhenAnotherAdminFails,
+    testCandidateWhoseLookUpFailedEarlierIsRejected,
+    testStoreFailureStillRejectsListedCandidate,
+    testLaterCandidateAfterStoreFailureIsChecked,
+    testClubFailingTheGateIsFetchedOnce,
+    testCandidateGivingARenamedClubsNewNameIsChecked,
+    testClubFetchedUnderAFormerNameIsGatedOnItsOwnActivity,
+    testFormerAdminLeavesWhenAFormerNameIsFetched,
+    testCandidateFindingAClubUnderANameItLeftIsChecked,
+    testCandidateCheckedDuringAStoreWaitsForIt,
+    testCandidateAlongsideAPartialStoreIsNotCheckedAgainstIt,
+    testCandidateReadingAdminsDuringAPartialStoreIsNotCheckedAgainstThem
   )
 
   private def testRejectsClosedAccount = test("rejects closed account") {
@@ -898,12 +909,17 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         apiClub  <- decode[ApiClub](apiClubJson(sizableClubId.value, "mystery-club", admins = List("alice")))
         alice    <- decode[ApiPlayer](apiPlayerJson(200, "alice"))
         stranger <- decode[ApiPlayer](apiPlayerJson(201, "stranger"))
-        unresolved = AdminResolution(Set.empty, Set(Username("alice")))
+        // Nothing resolved: the store put no admins on record.
+        stored <- Promise.make[Nothing, Set[PlayerId]].tap(_.succeed(Set.empty))
+        fetched = FetchedAdminClub(qualifies = true, apiClub.adminUsernames, stored)
+        listed            <- fetched.rejects(Candidate(alice, Username("alice")), Set.empty)
+        renamedIntoListed <- fetched.rejects(Candidate(stranger, Username("alice")), Set.empty)
+        unlisted          <- fetched.rejects(Candidate(stranger, Username("stranger")), Set.empty)
       } yield assertTrue(
-        CheckAdminOfDiscoveredClub.isListedAdmin(apiClub, Candidate(alice, Username("alice")), unresolved),
+        listed,
         // Renamed to alice since their profile was read: the list names who they are now.
-        CheckAdminOfDiscoveredClub.isListedAdmin(apiClub, Candidate(stranger, Username("alice")), unresolved),
-        !CheckAdminOfDiscoveredClub.isListedAdmin(apiClub, Candidate(stranger, Username("stranger")), unresolved)
+        renamedIntoListed,
+        !unlisted
       )
     }
 
@@ -978,6 +994,428 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       cands.size == 2,
       cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub)),
       admins == Set(pid0, pid1)
+    )
+  }
+
+  /** Responses for candidates who all belong to one discovered sizable club, which lists every one of them as admin. */
+  private def discoveredClubResponses(
+    slug: String,
+    admins: List[(Long, String)],
+    membersCount: Int
+  ): Map[String, String] = {
+    val club = apiClubJson(sizableClubId.value, slug, admins.map(_._2), membersCount)
+    admins.flatMap { (playerId, username) =>
+      List(
+        s"player/$username"       -> apiPlayerJson(playerId, username),
+        s"player/$username/clubs" -> apiPlayerClubsJson(List(slug))
+      )
+    }.toMap + (s"club/$slug" -> club)
+  }
+
+  /** `sizableClubId` as Chess.com answers under "new-club", listing `admins`, with a match whose endpoint gives that
+    * name: what rename recovery from a former name finds it by.
+    */
+  private def renamedClubResponses(admins: List[String]): Map[String, String] = Map(
+    "club/new-club" -> apiClubJson(sizableClubId.value, "new-club", admins, 500),
+    "match/8001" -> apiDailyMatchJson(
+      matchId = 8001L,
+      team1Club = "new-club",
+      team2Club = "other-club",
+      team1Players = List(("p1", 1)),
+      team2Players = List(("p2", 1))
+    )
+  )
+
+  /** Holds `sizableClubId` under each of `names` in turn, the last held now, and records its match from
+    * [[renamedClubResponses]], which gives rename recovery its hint.
+    */
+  private def seedRenamedClub(names: List[String], latestMatchAt: Option[Instant]): RIO[PostgresClient, Unit] = {
+    val clubMatch = ClubMatch(
+      matchId = ClubMatchId(8001),
+      name = "Renamed match",
+      status = ClubMatchStatus.Finished,
+      timeClass = TimeClass.Daily,
+      startTime = Some(Times.t0),
+      endTime = Some(Times.t0),
+      boards = 1,
+      team1ClubIdOption = Some(sizableClubId),
+      team1ScoreX2 = 2,
+      team2ClubIdOption = None,
+      team2ScoreX2 = 0,
+      fetchedAt = Times.t0,
+      processedBodyHash = None
+    )
+    for {
+      _ <- ZIO.foreachDiscard(names) { name =>
+        Club.upsert(Club(sizableClubId, Times.t0, ClubSlug(name), "Renamed", Some(400), None, None))
+      }
+      _ <- Club.updateLatestMatchAt(sizableClubId, latestMatchAt)
+      _ <- ClubMatch.upsert(clubMatch)
+      _ <- ClubMatchRef.upsert(ClubMatchRef(sizableClubId, ClubMatchId(8001), isLive = false, isTeam1 = true))
+    } yield ()
+  }
+
+  /** For [[fakeChessComClientFailing]]: fails nothing, and counts the requests for `key`. */
+  private def countingFetches(key: String, count: Ref[Int]): String => UIO[Boolean] =
+    requested => ZIO.whenDiscard(requested == key)(count.update(_ + 1)).as(false)
+
+  /** Carol's look-up fails while alice is checked, so only alice is stored. Checked against the stored ids alone, carol
+    * would pass on her own turn (#607).
+    */
+  private def testCandidateWhoseLookUpFailedEarlierIsRejected = test(
+    "a candidate whose admin look-up failed during an earlier candidate's check is rejected on their own turn"
+  ) {
+    val responses = discoveredClubResponses("partly-resolved-club", List(200L -> "alice", 201L -> "carol"), 500)
+    val criteria  = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      carolDown  <- Ref.make(true)
+      client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
+      runCtx     <- runContextFor(client, criteria)
+      filters = RecruitmentFilters.buildFilterChain(criteria)
+      _               <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+      adminsAfterTurn <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+      _               <- carolDown.set(false)
+      _               <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
+      cands           <- RecruitmentCandidate.selectByRun(runId)
+    } yield assertTrue(
+      adminsAfterTurn == Set(pid0),
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
+    )
+  }
+
+  private def testStoreFailureStillRejectsListedCandidate = test(
+    "a database failure while storing a discovered club's admins still rejects a candidate on its list"
+  ) {
+    val responses = discoveredClubResponses("unstorable-club", List(200L -> "alice"), 500)
+    val criteria  = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClient(responses)
+      base       <- ZIO.service[PostgresClient]
+      (failing, failDs) = FailStatementDataSource.rig(base, _.startsWith("INSERT INTO club_admin "))
+      _ <- evalCandidates(client, runId, List(Username("alice")), criteria).updateService[PostgresClient](_ => failing)
+      cands  <- RecruitmentCandidate.selectByRun(runId)
+      admins <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+    } yield assertTrue(
+      failDs.fired,
+      admins.isEmpty,
+      recordedOf(cands.head) == rejectedFor(RejectionReason.AdminOfDiscoveredClub)
+    )
+  }
+
+  /** Before #607, a failure to store marked the club failed for the run, and bob skipped the check entirely. */
+  private def testLaterCandidateAfterStoreFailureIsChecked = test(
+    "a later candidate in a club whose admins could not be stored is checked against its fetched list, not skipped"
+  ) {
+    val slug      = "unstorable-club"
+    val responses = discoveredClubResponses(slug, List(200L -> "alice", 201L -> "bob"), 500)
+    val criteria  = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _           <- seedDb
+      criteriaId  <- seedCriteria(criteria)
+      runId       <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      clubFetches <- Ref.make(0)
+      client      <- fakeChessComClientFailing(responses, countingFetches(s"club/$slug", clubFetches))
+      base        <- ZIO.service[PostgresClient]
+      (failing, failDs) = FailStatementDataSource.rig(base, _.startsWith("INSERT INTO club "))
+      _ <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
+        .updateService[PostgresClient](_ => failing)
+      cands   <- RecruitmentCandidate.selectByRun(runId)
+      fetches <- clubFetches.get
+    } yield assertTrue(
+      failDs.fired,
+      fetches == 1,
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
+    )
+  }
+
+  /** A club below the size threshold stores no admins, so before #607 each later candidate in it fetched it again. */
+  private def testClubFailingTheGateIsFetchedOnce = test(
+    "a discovered club that fails the admin gate is not fetched again for a later candidate in it"
+  ) {
+    val slug      = "small-discovered-club"
+    val responses = discoveredClubResponses(slug, List(200L -> "alice", 201L -> "bob"), 50)
+    val criteria  = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _           <- seedDb
+      criteriaId  <- seedCriteria(criteria)
+      runId       <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      clubFetches <- Ref.make(0)
+      client      <- fakeChessComClientFailing(responses, countingFetches(s"club/$slug", clubFetches))
+      _           <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
+      cands       <- RecruitmentCandidate.selectByRun(runId)
+      fetches     <- clubFetches.get
+    } yield assertTrue(fetches == 1, cands.size == 2, cands.forall(recordedOf(_) == passed))
+  }
+
+  /** Alice's club list gives the club's old name, which the late check follows to its new one, storing alice alone as
+    * carol's look-up fails. Carol's list gives the new name, the one the stored set is found under now (#607).
+    */
+  private def testCandidateGivingARenamedClubsNewNameIsChecked = test(
+    "a candidate whose club list gives a club's new name, after another's gave its old one, is checked against the " +
+      "list fetched"
+  ) {
+    val responses = renamedClubResponses(List("alice", "carol")) ++ Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/carol"       -> apiPlayerJson(201, "carol"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List("old-club")),
+      "player/carol/clubs" -> apiPlayerClubsJson(List("new-club"))
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      _          <- seedRenamedClub(List("old-club"), None)
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      carolDown  <- Ref.make(true)
+      client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
+      runCtx     <- runContextFor(client, criteria)
+      filters = RecruitmentFilters.buildFilterChain(criteria)
+      _               <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+      adminsAfterTurn <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+      holder          <- ClubName.selectCurrentHolder(ClubSlug("new-club"))
+      _               <- carolDown.set(false)
+      _               <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
+      cands           <- RecruitmentCandidate.selectByRun(runId)
+    } yield assertTrue(
+      adminsAfterTurn == Set(pid0),
+      holder.map(_.clubId).contains(sizableClubId),
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
+    )
+  }
+
+  /** We hold the club under its new name, inactive for years. Alice's club list gives its former name, which no club
+    * holds now, so its gate has only the club as we hold it to go by, and passes none of its admins (#607).
+    */
+  private def testClubFetchedUnderAFormerNameIsGatedOnItsOwnActivity = test(
+    "a club fetched under a name it no longer holds is gated on its own match activity"
+  ) {
+    val responses = renamedClubResponses(List("alice")) ++ Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List("old-club"))
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      _          <- seedRenamedClub(List("old-club", "new-club"), Some(Instant.parse("2020-01-01T00:00:00Z")))
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClient(responses)
+      _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
+      cands      <- RecruitmentCandidate.selectByRun(runId)
+      club       <- Club.selectId(sizableClubId)
+    } yield assertTrue(
+      // The members count the list gave: the club was fetched and stored, not skipped.
+      club.exists(_.membersCount.contains(500)),
+      cands.size == 1,
+      recordedOf(cands.head) == passed
+    )
+  }
+
+  /** We hold the club under its new name with player_203 as its admin, who has since stepped down. Alice's club list
+    * gives its former name, and carol's look-up fails, so only part of the list is stored: player_203, who answers
+    * under their name, comes off it rather than staying on record (#607).
+    */
+  private def testFormerAdminLeavesWhenAFormerNameIsFetched = test(
+    "a stored admin missing from a club's list is removed when the club is fetched under a former name"
+  ) {
+    val responses = renamedClubResponses(List("alice", "carol")) ++ Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/carol"       -> apiPlayerJson(201, "carol"),
+      "player/player_203"  -> apiPlayerJson(203, "player_203"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List("old-club"))
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      _          <- seedRenamedClub(List("old-club", "new-club"), None)
+      _          <- seedPlayer(pid3)
+      _          <- ClubAdmin.addForClub(sizableClubId, Set(pid3))
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClientFailing(responses, key => ZIO.succeed(key == "player/carol"))
+      _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
+      admins     <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+    } yield assertTrue(admins == Set(pid0))
+  }
+
+  /** We hold the club as "mid-club"; Chess.com answers "old-club" with it as "new-club", as it can for a name it has
+    * moved on from. Carol's check finds it under "mid-club" and is held there; alice's then fetches it under
+    * "old-club" and stores alice alone, carol's look-up failing. Carol, reading that set once released, must find the
+    * list by the club's id, which none of her names gives (#607).
+    */
+  private def testCandidateFindingAClubUnderANameItLeftIsChecked = test(
+    "a candidate who finds a club under a name it leaves while another's check stores its partial admins is checked " +
+      "against the list fetched"
+  ) {
+    val responses = Map(
+      "club/old-club"      -> apiClubJson(sizableClubId.value, "new-club", List("alice", "carol"), 500),
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/carol"       -> apiPlayerJson(201, "carol"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List("old-club")),
+      "player/carol/clubs" -> apiPlayerClubsJson(List("mid-club"))
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      _          <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("mid-club"), "Moved", Some(400), None, None))
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      carolDown  <- Ref.make(false)
+      client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
+      runCtx     <- runContextFor(client, criteria)
+      filters = RecruitmentFilters.buildFilterChain(criteria)
+      base <- ZIO.service[PostgresClient]
+      (holding, holdDs) =
+        HoldDataSource.rig(base, _.contains("FROM club_name WHERE slug = ? AND until IS NULL"), At.AfterExecute)
+      carol <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
+        .updateService[PostgresClient](_ => holding)
+        .fork
+      held <- ZIO.attemptBlocking(holdDs.reached.await(30, TimeUnit.SECONDS))
+      _    <- carolDown.set(true)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+        .ensuring(carolDown.set(false) *> ZIO.succeed(holdDs.release.countDown()))
+      admins <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+      _      <- carol.join
+      cands  <- RecruitmentCandidate.selectByRun(runId)
+    } yield assertTrue(
+      held,
+      admins == Set(pid0),
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
+    )
+  }
+
+  /** Alice's check stores a partial set, carol's look-up having failed, and is held once that store commits. Carol,
+    * checked in that window, must not take the partial set for the club's admins (#607).
+    */
+  private def testCandidateAlongsideAPartialStoreIsNotCheckedAgainstIt = test(
+    "a candidate checked while another candidate's check stores a club's partial admins is checked against the " +
+      "list fetched"
+  ) {
+    val responses = discoveredClubResponses("partly-resolved-club", List(200L -> "alice", 201L -> "carol"), 500)
+    val criteria  = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      carolDown  <- Ref.make(true)
+      client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
+      runCtx     <- runContextFor(client, criteria)
+      filters = RecruitmentFilters.buildFilterChain(criteria)
+      base <- ZIO.service[PostgresClient]
+      (holding, holdDs) = HoldDataSource.rig(
+        base,
+        _.startsWith("INSERT INTO club_admin "),
+        At.AfterCommit
+      )
+      alice <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+        .updateService[PostgresClient](_ => holding)
+        .fork
+      held <- ZIO.attemptBlocking(holdDs.reached.await(30, TimeUnit.SECONDS))
+      _    <- carolDown.set(false)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
+        .ensuring(ZIO.succeed(holdDs.release.countDown()))
+      _     <- alice.join
+      cands <- RecruitmentCandidate.selectByRun(runId)
+    } yield assertTrue(
+      held,
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
+    )
+  }
+
+  /** The slug's club is on record from before the run, with no admins stored. Carol's late check is held just before
+    * it reads them; alice's check then stores a partial set, carol's look-up having failed. Carol, reading that set
+    * once released, must not take it for the club's admins (#607).
+    */
+  private def testCandidateReadingAdminsDuringAPartialStoreIsNotCheckedAgainstThem = test(
+    "a candidate whose read of a club's stored admins lands after another candidate's partial store is checked " +
+      "against the list fetched"
+  ) {
+    val responses = discoveredClubResponses("partly-resolved-club", List(200L -> "alice", 201L -> "carol"), 500)
+    val criteria  = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("partly-resolved-club"), "Partly", Some(500), None, None))
+      carolDown <- Ref.make(false)
+      client    <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
+      runCtx    <- runContextFor(client, criteria)
+      filters = RecruitmentFilters.buildFilterChain(criteria)
+      base <- ZIO.service[PostgresClient]
+      (holding, holdDs) = HoldDataSource.rig(base, _.startsWith("SELECT player_id FROM club_admin "), At.BeforeExecute)
+      carol <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
+        .updateService[PostgresClient](_ => holding)
+        .fork
+      held <- ZIO.attemptBlocking(holdDs.reached.await(30, TimeUnit.SECONDS))
+      _    <- carolDown.set(true)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+        .ensuring(carolDown.set(false) *> ZIO.succeed(holdDs.release.countDown()))
+      _     <- carol.join
+      cands <- RecruitmentCandidate.selectByRun(runId)
+    } yield assertTrue(
+      held,
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
+    )
+  }
+
+  /** Dave renamed to dave-new after his profile was read, so only his id can match the list, once alice's check has
+    * stored it. Dave reads the club's stored admins, none yet, and decides while that store is held: before the
+    * remembered list carried its store's outcome, he was checked against the empty set he read (#607).
+    */
+  private def testCandidateCheckedDuringAStoreWaitsForIt = test(
+    "a candidate checked while another candidate's check is storing a club's admins waits for them and is checked " +
+      "against them"
+  ) {
+    val slug = "renamed-admins-club"
+    val responses = Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/dave"        -> apiPlayerJson(203, "dave"),
+      "player/dave-new"    -> apiPlayerJson(203, "dave-new"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List(slug)),
+      "player/dave/clubs"  -> apiPlayerClubsJson(List(slug)),
+      s"club/$slug"        -> apiClubJson(sizableClubId.value, slug, List("alice", "dave-new"), 500)
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClient(responses)
+      runCtx     <- runContextFor(client, criteria)
+      filters = RecruitmentFilters.buildFilterChain(criteria)
+      base <- ZIO.service[PostgresClient]
+      (aliceDb, aliceHold) = HoldDataSource.rig(base, _.startsWith("INSERT INTO club_admin "), At.BeforeExecute)
+      (daveDb, daveHold) = HoldDataSource.rig(base, _.startsWith("SELECT player_id FROM club_admin "), At.AfterExecute)
+      alice <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+        .updateService[PostgresClient](_ => aliceDb)
+        .fork
+      aliceHeld <- ZIO.attemptBlocking(aliceHold.reached.await(30, TimeUnit.SECONDS))
+      dave <- RecruitmentFilters.evaluateCandidate(runId, Username("dave"), runCtx, filters)
+        .updateService[PostgresClient](_ => daveDb)
+        .fork
+      daveHeld  <- ZIO.attemptBlocking(daveHold.reached.await(30, TimeUnit.SECONDS))
+      _         <- ZIO.succeed(daveHold.release.countDown())
+      daveEarly <- dave.await.timeout(1.second)
+      _         <- ZIO.succeed(aliceHold.release.countDown()) *> alice.join *> dave.join
+      cands     <- RecruitmentCandidate.selectByRun(runId)
+    } yield assertTrue(
+      aliceHeld,
+      daveHeld,
+      daveEarly.isEmpty,
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
     )
   }
 

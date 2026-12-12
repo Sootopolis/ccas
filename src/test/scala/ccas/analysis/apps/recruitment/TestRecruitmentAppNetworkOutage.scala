@@ -5,6 +5,7 @@ import java.time.Instant
 import zio.{Ref, Scope, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
+import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.FetchedAdminClubs
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.{ClubAdmin, RecruitmentCandidate, RecruitmentRun, RunTrigger, Tables}
 import ccas.api.misc.subtypes.{ClubSlug, Username}
@@ -40,6 +41,7 @@ object TestRecruitmentAppNetworkOutage extends ZIOSpecDefault {
         client     <- TestChessComClientSupport.networkDownClient
         discovered <- Ref.make(Set.empty[Username])
         failed     <- Ref.make(Set.empty[ClubSlug])
+        fetched    <- Ref.make(FetchedAdminClubs.empty)
         runCtx = RunContext(
           client = client,
           criteria = criteria,
@@ -51,7 +53,8 @@ object TestRecruitmentAppNetworkOutage extends ZIOSpecDefault {
           excludedSlugs = Set.empty,
           now = Instant.now(),
           discoveredOpponents = discovered,
-          failedAdminSlugs = failed
+          failedAdminSlugs = failed,
+          fetchedAdminClubs = fetched
         )
         filters = RecruitmentFilters.buildFilterChain(criteria)
         exit       <- RecruitmentFilters.evaluateCandidate(runId, Username("bob"), runCtx, filters).exit
