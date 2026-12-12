@@ -2,6 +2,7 @@ package ccas.utils.sql
 
 import java.sql.SQLException
 import java.time.{Instant, LocalDateTime, ZoneOffset}
+import java.util.concurrent.atomic.AtomicInteger
 
 import zio.ZIO
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
@@ -10,6 +11,7 @@ import ccas.analysis.tables.RunTrigger
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.server.ServerTables
 import ccas.server.jobs.{JobKind, JobRun, JobRunStatus}
+import ccas.utils.sql.FailStatementDataSource.Stage
 import ccas.utils.sql.PostgresClient.withTransaction
 
 object TestWithTransaction extends ZIOSpecDefault {
@@ -19,7 +21,9 @@ object TestWithTransaction extends ZIOSpecDefault {
     testRollbackOnSqlException,
     testRollbackOnZioFail,
     testRollbackOnDefect,
-    testConnectionSharing
+    testConnectionSharing,
+    testConnectionFailureIsTyped,
+    testTransientConnectionFailureRetries
   ).provideShared(
     FreshSchemaLayer(schema = "test_with_tx", onInit = ServerTables.ensureTables)
   ) @@ TestAspect.sequential
@@ -90,4 +94,47 @@ object TestWithTransaction extends ZIOSpecDefault {
       a.get.id == idA
     )
   }
+
+  private def testConnectionFailureIsTyped =
+    test("a Connection method that fails inside withTransaction fails with its SQLException, not a defect") {
+      for {
+        _                <- deleteAll
+        (client, failDs) <- failingPrepare(_ => true, sqlState = "42501")
+        result           <- client.withTransaction(JobRun.insert(runA)).exit
+      } yield assertTrue(
+        failDs.fired,
+        result.causeOption.flatMap(_.failureOption).map(_.getSQLState).contains("42501")
+      )
+    }
+
+  private def testTransientConnectionFailureRetries =
+    test("a transient Connection failure partway through withTransaction reruns the whole transaction") {
+      val inserts = new AtomicInteger(0)
+      for {
+        _ <- deleteAll
+        (client, failDs) <- failingPrepare(
+          sql => sql.startsWith("INSERT INTO job_run ") && inserts.incrementAndGet() == 2,
+          sqlState = "08003"
+        )
+        _ <- client.withTransaction(JobRun.insert(runA) *> JobRun.insert(runB))
+        a <- JobRun.selectId(idA)
+        b <- JobRun.selectId(idB)
+      } yield assertTrue(
+        failDs.fired,
+        a.isDefined,
+        b.isDefined
+      )
+    } @@ TestAspect.withLiveClock
+
+  // --- Helpers ---
+
+  /** A client on the test database whose first `prepareStatement` of SQL `matches` picks throws a SQLException with
+    * `sqlState`, and its data source: a failure in a `Connection` method, which `withTransaction`'s proxy calls
+    * through, unlike one in a `PreparedStatement`.
+    */
+  private def failingPrepare(
+    matches: String => Boolean,
+    sqlState: String
+  ): ZIO[PostgresClient, Nothing, (PostgresClient, FailStatementDataSource)] =
+    ZIO.serviceWith[PostgresClient](FailStatementDataSource.rig(_, matches, Stage.Prepare, sqlState))
 }

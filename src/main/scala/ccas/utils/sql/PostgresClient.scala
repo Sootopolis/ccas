@@ -1,7 +1,7 @@
 package ccas.utils.sql
 
 import java.io.{ByteArrayOutputStream, OutputStream, PrintWriter}
-import java.lang.reflect.{Method, Proxy}
+import java.lang.reflect.{InvocationTargetException, Method, Proxy}
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.sql.{Connection, SQLException, SQLTransientConnectionException}
@@ -439,8 +439,8 @@ object PostgresClient {
   // --- Exception unwrapping ---
 
   /** Magnum wraps JDBC exceptions in its own `SqlException extends RuntimeException`, which causes
-    * `refineToOrDie[SQLException]` to discard the real exception as a defect. This extracts the underlying
-    * `SQLException` from the cause chain so it surfaces as a typed ZIO failure.
+    * `refineToOrDie[SQLException]` to discard the real exception as a defect. This takes the `SQLException` it wraps,
+    * one level down, so it surfaces as a typed ZIO failure.
     */
   private def unwrapSqlCause(e: Throwable): Throwable = e match {
     case se: SQLException => se
@@ -489,8 +489,10 @@ object PostgresClient {
           method.getName match {
             case "close" | "commit" | "rollback" => ()
             case "setAutoCommit"                 => ()
-            case _ if args == null               => method.invoke(conn)
-            case _                               => method.invoke(conn, args*)
+            // Rethrow what the connection threw: left in reflection's wrapper, a SQLException surfaces as a defect (#622).
+            case _ =>
+              try method.invoke(conn, Option(args).getOrElse(Array.empty[AnyRef])*)
+              catch { case e: InvocationTargetException => throw e.getCause }
           }
       )
       .asInstanceOf[Connection] // safe: proxy implements Connection interface

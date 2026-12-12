@@ -4,6 +4,7 @@ import java.time.{Duration, Instant}
 import java.util.concurrent.TimeUnit
 
 import com.augustnagro.magnum.sql
+import org.postgresql.util.PSQLState
 import zio.{durationInt, Clock, Promise, Ref, RIO, UIO, ZIO, ZLayer}
 import zio.json.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
@@ -18,6 +19,7 @@ import ccas.api.player.ApiPlayer
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, BodyStore}
 import ccas.utils.sql.{FailStatementDataSource, FreshSchemaLayer, HoldDataSource, PostgresClient, TestDbCleanup}
+import ccas.utils.sql.FailStatementDataSource.Stage
 import ccas.utils.sql.HoldDataSource.At
 import ccas.utils.sql.PostgresClient.connectZIO
 
@@ -1098,7 +1100,12 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
       client     <- fakeChessComClient(responses)
       base       <- ZIO.service[PostgresClient]
-      (failing, failDs) = FailStatementDataSource.rig(base, _.startsWith("INSERT INTO club_admin "))
+      (failing, failDs) = FailStatementDataSource.rig(
+        base,
+        _.startsWith("INSERT INTO club_admin "),
+        Stage.Execute,
+        PSQLState.UNIQUE_VIOLATION.getState
+      )
       _ <- evalCandidates(client, runId, List(Username("alice")), criteria).updateService[PostgresClient](_ => failing)
       cands  <- RecruitmentCandidate.selectByRun(runId)
       admins <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
@@ -1123,7 +1130,12 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       clubFetches <- Ref.make(0)
       client      <- fakeChessComClientFailing(responses, countingFetches(s"club/$slug", clubFetches))
       base        <- ZIO.service[PostgresClient]
-      (failing, failDs) = FailStatementDataSource.rig(base, _.startsWith("INSERT INTO club "))
+      (failing, failDs) = FailStatementDataSource.rig(
+        base,
+        _.startsWith("INSERT INTO club "),
+        Stage.Execute,
+        PSQLState.UNIQUE_VIOLATION.getState
+      )
       _ <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
         .updateService[PostgresClient](_ => failing)
       cands   <- RecruitmentCandidate.selectByRun(runId)
