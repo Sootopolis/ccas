@@ -81,10 +81,10 @@ Steps 6-9 run after the merge, which cannot be undone, so check what can be chec
 - Then wait with a background command (`run_in_background`), which re-invokes the session when the PR leaves `OPEN`:
 
   ```
-  until state=$(gh pr view <n> --json state -q .state) && [ "$state" != OPEN ]; do sleep 30; done; echo "$state"
+  until state=$(gh pr view <n> --json state -q .state 2>/dev/null) && [ "$state" != OPEN ]; do sleep 30; done; echo "$state"
   ```
 
-  The assignment inside `until` keeps a failed `gh` call (network, auth) waiting instead of reading its empty output as "no longer open", so the command only ever exits printing `MERGED` or `CLOSED`. A "merged" from the user in chat also resumes the flow; confirm it with `gh pr view <n> --json state` rather than on trust.
+  The assignment inside `until` keeps a failed `gh` call (network, auth) waiting instead of reading its empty output as "no longer open", so the command only ever exits printing `MERGED` or `CLOSED`. `2>/dev/null` drops the hint `gh` prints with every call, which buried #623's `MERGED` under 1,750 lines. A "merged" from the user in chat also resumes the flow; confirm it with `gh pr view <n> --json state` rather than on trust.
 - `MERGED` → step 6. `CLOSED` without a merge → report and stop; dispose of nothing.
 
 ## 6. Sync the base worktree
