@@ -18,7 +18,7 @@ import ccas.api.misc.subtypes.Username
 object TestMemberRows extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] =
-    suite("TestMemberRows")(suitePlace, suiteStanding, suiteTheCheck, suiteAClosedAccountsList)
+    suite("TestMemberRows")(suitePlace, suiteStanding, suiteTheCheck, suiteADroppedMember, suiteAClosedAccountsList)
 
   /** The latest row, started on day 10: last seen on day 20 and ended on day 30 where it has either. */
   private val open   = ClubMember.joined(clubId = clubId, playerId = pid0, since = day(10))
@@ -201,6 +201,35 @@ object TestMemberRows extends ZIOSpecDefault {
       assertTrue(
         checked.refused.map(_.unreported) == Chunk(Chunk(JoinedClub(day(14)), AccountClosed(day(15), Closed)))
       )
+    }
+  )
+
+  /** A player's rows whose latest a roster should list, when the club's roster was last fetched, when this one was, and
+    * when the account was last online.
+    */
+  private val aDroppedMember = for {
+    rows         <- MembershipGen.history(clubId = clubId, playerId = pid0, minRows = 1).filter(_.last.until.isEmpty)
+    lastObserved <- Gen.option(MembershipGen.instant)
+    at           <- MembershipGen.instant
+    lastOnline   <- MembershipGen.instant
+  } yield (rows, emptyStoredRoster.copy(lastObservedAt = lastObserved), at, lastOnline)
+
+  private def narrowing(row: ClubMember) =
+    MemberRowChanges(narrowed = Chunk(row), widened = Chunk.empty, opened = Chunk.empty)
+
+  private def suiteADroppedMember = suite("a member the roster dropped")(
+    // So a refused close leaves the coverage before the row's start, which the next run's close skips (ADR 0027).
+    test("a dropped member's close is refused only when the roster came before the row's start, a hide or hold never") {
+      check(aDroppedMember) { (rows, storedRoster, at, lastOnline) =>
+        val member = rows.last
+        val hidden = member.hidden(storedRoster.hiddenAt(member, lastOnline))
+        assertTrue(
+          MemberRows(rows).conflictAfter(narrowing(storedRoster.close(member, at))).nonEmpty ==
+            at.isBefore(member.since),
+          MemberRows(rows).conflictAfter(narrowing(hidden)).isEmpty,
+          storedRoster.unchecked(member).forall(row => MemberRows(rows).conflictAfter(narrowing(row)).isEmpty)
+        )
+      }
     }
   )
 
