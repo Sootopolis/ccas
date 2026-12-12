@@ -1,6 +1,6 @@
 # A verdict a player's rows cannot hold is refused before the save, and reported
 
-**Status:** Accepted, 2026-11-01 (#403). Builds on [0026](0026-a-join-the-rows-cannot-place-changes-no-row.md), which fixed the joins known to break a save; this limits the damage from the next one nobody knows about. Amended by #438: a reopened row is named as an account reopening or a return to the roster. Amended by #445: a refusal names the events it takes out of the report.
+**Status:** Accepted, 2026-11-01 (#403). Builds on [0026](0026-a-join-the-rows-cannot-place-changes-no-row.md), which fixed the joins known to break a save; this limits the damage from the next one nobody knows about. Amended by #438: a reopened row is named as an account reopening or a return to the roster. Amended by #445: a refusal names the events it takes out of the report. Amended by #610: a dropped member's leave after a refusal is dated from their row's start.
 
 ## Context
 
@@ -28,7 +28,7 @@ A reconcile saves a whole club in one transaction, so one player's rows breaking
 - The check covers `club_member` only. Player and snapshot writes are `ON CONFLICT DO NOTHING`, so a repeat of those cannot fail the save.
 - A refusal repeats on every reconcile until the roster changes or the operator corrects the rows.
 - A run with a refusal still completes, so the stale check counts it. A date-range report whose end that run covers reconciles nothing, so it shows neither the refusal nor a warning, as 0026 records for a join.
-- A row left open by a refused close later gets a `last_seen` from a roster that did not list the player, because the previous roster is taken to have listed every open row ([0021](0021-membership-ends-are-windows.md)).
+- A member the roster dropped is refused only when the roster came before their row's start: nothing else their verdict writes can break a rule. The refused run's coverage then precedes the start, so the next run's close takes the start as `last_seen`, not that roster ([0021](0021-membership-ends-are-windows.md)). A refusal of another shape would leave that run to date the leave from a roster that did not list the player; holding `last_listed` on the row, as [0036](0036-a-member-we-cannot-check-stays-a-member.md) does for an unchecked member, would mend that (#610).
 - With an empty row after a hidden one, a list's join at or after the empty row used to count as overlapping a membership, and was reported only in the run that fetched the list. It now reaches this check and is refused on every run. Neither changes a row.
 - A reopened row is named in a reconcile's report only: under `[ACCOUNT REOPENED]` if it was hidden, else `[BACK ON ROSTER]`, unless the run also saw the account turn active, which says so already. The date-range report reads the rows, and a reopened row keeps no trace of having been reopened.
 - A rejoin known only from matches stays `[JOINED]` in a reconcile's report, because a reconcile reads no boards.

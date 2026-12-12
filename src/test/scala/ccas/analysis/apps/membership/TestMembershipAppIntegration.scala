@@ -3156,7 +3156,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
   private def testARosterBeforeAJoinIsRefusedThenTheNextEndsIt =
     test(
       "a member a roster seen before their join no longer lists keeps their row, is reported, and ends at the next " +
-        "roster"
+        "roster, last seen at their join rather than the roster that refused it"
     ) {
       val join     = Instant.now().truncatedTo(ChronoUnit.SECONDS).plus(Duration.ofDays(1))
       val row      = ClubMember.joined(clubId = clubId, playerId = pid5, since = join)
@@ -3183,7 +3183,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         result.refused.map(_.playerId) == Chunk(pid5),
         !result.changes.flatMap(_.changes).exists(_.isInstanceOf[LeftClub]),
         checked.refused.isEmpty,
-        checked.c.closedMemberships.flatMap(_.until) == Chunk(nextSeen)
+        checked.c.closedMemberships.flatMap(_.until) == Chunk(nextSeen),
+        checked.c.closedMemberships.flatMap(_.lastSeen) == Chunk(join)
       )
     }
 
