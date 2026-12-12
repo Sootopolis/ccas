@@ -67,7 +67,7 @@ object TestMain extends ZIOSpecDefault {
     },
     test("--help after --all shows the help, sends nothing and exits 0") {
       run("membership --all --help").map { ran =>
-        assertTrue(ran.code == ExitCode.success, ran.asked.isEmpty, ran.out.contains("trust-usernames"))
+        assertTrue(ran.code == ExitCode.success, ran.asked.isEmpty, ran.out.contains("syncs the club's members"))
       }
     },
     test("a bare group shows its help and exits 0") {

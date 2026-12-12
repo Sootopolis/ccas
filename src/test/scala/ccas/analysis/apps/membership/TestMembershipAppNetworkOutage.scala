@@ -67,8 +67,7 @@ object TestMembershipAppNetworkOutage extends ZIOSpecDefault {
             clubId,
             Map(Username("newbie") -> Times.t1.getEpochSecond),
             emptyStoredRoster,
-            Times.t2,
-            trustUsernames = true
+            Times.t2
           )
           .exit
       } yield assertTrue(isOutage(exit))

@@ -1143,11 +1143,11 @@ object TestRoutes extends ZIOSpecDefault {
 
   private def testPostSchedulesStoresDecodableParams =
     test("POST /api/schedules stores params its kind's options decode") {
-      val params = """{"trustUsernames":false}"""
+      val params = """{"refresh":true}"""
       for {
         _ <- deleteAllSchedules
         response <- ScheduleRoutes.routes.runZIO(
-          jsonRequest(Method.POST, "/api/schedules", intervalWithParams("Membership", testClub, params))
+          jsonRequest(Method.POST, "/api/schedules", intervalWithParams("History", testClub, params))
         )
         all <- JobSchedule.selectAll
       } yield assertTrue(response.status == Status.Created, all.map(_.params) == List(Some(params)))
@@ -1177,7 +1177,7 @@ object TestRoutes extends ZIOSpecDefault {
   // A request body pasted whole into params is the likely mistake; stored, it would never fire (#547).
   private def testPostSchedulesUndecodableParamsReturns400 =
     test("POST /api/schedules refuses params its kind's options can't decode, and stores nothing") {
-      postRefused(intervalWithParams("Membership", testClub, """{"options":{"trustUsernames":false}}"""))
+      postRefused(intervalWithParams("Membership", testClub, """{"options":{}}"""))
     }
 
   private def testPostSchedulesUnrunnableParamsReturns400 =
@@ -1300,12 +1300,12 @@ object TestRoutes extends ZIOSpecDefault {
 
   private def testPutScheduleUndecodableParamsReturns400 =
     test("PUT /api/schedules/:id refuses params its kind's options can't decode, and keeps the stored ones") {
-      val params         = """{"trustUsernames":false}"""
+      val params         = """{"refresh":true}"""
       val clubDataParams = """{"minAgeHours":24}"""
       for {
         _ <- deleteAllSchedules
         created <- ScheduleRoutes.routes.runZIO(
-          jsonRequest(Method.POST, "/api/schedules", intervalWithParams("Membership", testClub, params))
+          jsonRequest(Method.POST, "/api/schedules", intervalWithParams("History", testClub, params))
         )
         id <- JobSchedule.selectAll.map(_.head.id)
         response <- ScheduleRoutes.routes.runZIO(

@@ -167,7 +167,7 @@ object TestCommandLine extends ZIOSpecDefault {
         asValue    <- helpText("membership --club --help")
         afterBad   <- helpText("jobs --limit abc --help")
       } yield assertTrue(
-        membership.exists(_.contains("trust-usernames")),
+        membership.exists(_.contains("syncs the club's members")),
         short == membership,
         add.exists(_.contains("Username(s) to blacklist")),
         mistyped.exists(_.contains("List only the N most recent jobs")),

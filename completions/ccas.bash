@@ -90,7 +90,7 @@ _ccas() {
         *) COMPREPLY=(); return ;;
       esac ;;
     use-club) opts="--clear"; pos="slug" ;;
-    membership) opts="--server --since --until --trust-usernames --no-trust-usernames --club --club-id --all --no-progress --detach" ;;
+    membership) opts="--server --since --until --club --club-id --all --no-progress --detach" ;;
     history) opts="--server --full --include-finished --refresh --refresh-min-hours --club --club-id --all --no-progress --detach" ;;
     recruit) opts="--server --criteria --target --cumulative --source-clubs --time-limit-minutes --explore --no-explore --club --club-id --stdout --report --no-progress" ;;
     recruitment-criteria)

@@ -158,7 +158,6 @@ object Dispatcher {
             body = MembershipRequest(
               NonEmptyChunk.single(target.query),
               MembershipOptions(
-                trustUsernames = membership.trustUsernames,
                 since = membership.since,
                 until = membership.until
               )

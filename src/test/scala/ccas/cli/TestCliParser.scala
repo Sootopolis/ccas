@@ -29,7 +29,6 @@ object TestCliParser extends ZIOSpecDefault {
     all = false,
     since = None,
     until = None,
-    trustUsernames = None,
     noProgress = false,
     detach = false
   )
@@ -150,15 +149,6 @@ object TestCliParser extends ZIOSpecDefault {
     },
     test("--club-id rejects a value that is not a positive club id") {
       parse("membership", "--club-id", "0").exit.map(e => assertTrue(e.isFailure))
-    },
-    test("--no-trust-usernames maps to Some(false)") {
-      parsed("membership", "--no-trust-usernames", "--club", "team-alpha").map { c =>
-        assertTrue(
-          c.contains(
-            membership.copy(clubs = List("team-alpha"), trustUsernames = Some(false))
-          )
-        )
-      }
     },
     test("--no-progress sets the flag on a follow command") {
       parsed("membership", "--no-progress", "--club", "team-alpha").map { c =>
@@ -658,7 +648,7 @@ object TestCliParser extends ZIOSpecDefault {
     // CliCommand.config (finalCheckBuiltIn = false), each --help must render its own command's help.
     test("membership --help renders membership help, not the first subcommand") {
       helpText("membership", "--help").map { t =>
-        assertTrue(t.exists(_.contains("trust-usernames"))) // membership-only option; absent from serve
+        assertTrue(t.exists(_.contains("syncs the club's members"))) // absent from serve
       }
     },
     test("recruit --help renders recruit help") {

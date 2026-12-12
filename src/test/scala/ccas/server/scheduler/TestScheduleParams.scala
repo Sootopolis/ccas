@@ -40,7 +40,7 @@ object TestScheduleParams extends ZIOSpecDefault {
             """{"since":"1969-11-01","until":"1969-12-01"}"""
           )
         )(refusal)
-        undated <- refusal("""{"trustUsernames":false}""")
+        undated <- refusal("""{}""")
       } yield assertTrue(
         dated.forall(_.exists(_.startsWith("A Membership schedule takes no 'since' or 'until'"))),
         undated.isEmpty
@@ -124,7 +124,7 @@ object TestScheduleParams extends ZIOSpecDefault {
 
   // A request body pasted whole into params is the likely mistake, now that the two share the options' JSON.
   private def testUnknownKeyFails = test("params with a key no option has fail to decode rather than run on defaults") {
-    ScheduleParams.decode(Some("""{"options":{"trustUsernames":false}}"""), MembershipOptions.Default).exit.map { exit =>
+    ScheduleParams.decode(Some("""{"options":{}}"""), MembershipOptions.Default).exit.map { exit =>
       assertTrue(exit.isFailure)
     }
   }

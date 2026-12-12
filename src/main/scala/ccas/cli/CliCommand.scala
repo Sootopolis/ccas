@@ -7,7 +7,7 @@ import ccas.analysis.tables.RecruitmentAlias
 import ccas.cli.serve.{Detach, HealthProbe}
 import ccas.server.config.ServerEnvKeys
 import ccas.server.jobs.{JobCaps, JobKind}
-import ccas.server.jobs.JobOptions.{MembershipOptions, RecruitmentOptions}
+import ccas.server.jobs.JobOptions.RecruitmentOptions
 import ccas.server.scheduler.{MisfirePolicy, ScheduleTrigger}
 
 /** Parsed `ccas` subcommand. Each variant carries the resolved server URL plus its already-validated arguments, so
@@ -70,7 +70,6 @@ object CliCommand {
     all: Boolean,
     since: Option[String],
     until: Option[String],
-    trustUsernames: Option[Boolean],
     noProgress: Boolean,
     detach: Boolean
   ) extends FollowingCommand
@@ -207,13 +206,6 @@ object CliCommand {
       case _         => None
     }
   }
-
-  private val trustOpt: Options[Option[Boolean]] = switches(
-    name = "trust-usernames",
-    on = "Assume stored usernames are current; skip rename re-verification",
-    off = "Re-verify every username against the API to catch renames",
-    default = MembershipOptions.DefaultTrustUsernames
-  )
 
   private val exploreOpt: Options[Option[Boolean]] = switches(
     name = "explore",
@@ -388,13 +380,13 @@ object CliCommand {
           "Report who joined, left or changed from this date on, instead of since the last report (ISO-8601 date or instant)") ++
         (Options.text("until").withPseudoName("date").optional ??
           "End of the date window (default now; requires --since)") ++
-        trustOpt ++ clubsOpt ++ clubIdOpt ++ allOpt ++ noProgressOpt ++ detachOpt
+        clubsOpt ++ clubIdOpt ++ allOpt ++ noProgressOpt ++ detachOpt
     )
       .withHelp(
         "Submit a job that syncs the club's members and reports what changed (current club, --club a,b, or --all " +
           "managed clubs)"
       )
-      .map { case (server, since, until, trust, clubs, clubIdOption, all, noProgress, detach) =>
+      .map { case (server, since, until, clubs, clubIdOption, all, noProgress, detach) =>
         Membership(
           server = server,
           clubs = clubs,
@@ -402,7 +394,6 @@ object CliCommand {
           all = all,
           since = since,
           until = until,
-          trustUsernames = trust,
           noProgress = noProgress,
           detach = detach
         )
@@ -655,7 +646,7 @@ object CliCommand {
         (Options.text("club").withPseudoName("slug").optional ??
           "Club slug the job targets (when the kind needs one)") ++ clubIdOpt ++
         (Options.text("params").withPseudoName("json").optional ??
-          "Options as JSON, e.g. '{\"trustUsernames\":false}' (Membership)")
+          "Options as JSON, e.g. '{\"refresh\":true}' (History)")
     ).withHelp("Create a scheduled job (interval via --interval-hours, or wall-clock via --cron)")
       .map { case (server, kind, intervalHours, cron, tz, misfire, club, clubIdOption, params) =>
         ScheduleAdd(
