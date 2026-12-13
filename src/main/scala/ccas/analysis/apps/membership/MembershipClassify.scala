@@ -46,8 +46,9 @@ private[membership] object MembershipClassify {
       )
   }
 
-  /** What ties a roster entry to its player, weakest first. The name we hold outranks a profile under another name, or
-    * a stale entry would take back the name the last run saved.
+  /** What ties a roster entry to its player, weakest first. A profile under another name ties a stale entry to them
+    * only through our records' rename history, so it never outranks the name we hold, listed at their membership's
+    * start.
     */
   private enum RosterEntryClaim {
     case Profile, NameWeHold, ProfileUnderThisName
@@ -226,7 +227,9 @@ private[membership] object MembershipClassify {
     UnreadEntry(username, since, storedRoster.knownPlayersByUsername.get(username).map(_.playerId), reason)
   }
 
-  /** The entry listing `username` since `since`, whose profile `apiPlayer` is. */
+  /** The entry listing `username` since `since`, whose profile `apiPlayer` is. Rename recovery can give that profile
+    * under another name, the one the player holds now, so the player's changes take its name, never the entry's.
+    */
   private def classifyNewMemberProfile(
     clubId: ClubId,
     username: Username,
@@ -236,28 +239,28 @@ private[membership] object MembershipClassify {
     apiPlayer: ApiPlayer
   ): RIO[PostgresClient, PhaseBMemberResult] = {
     val playerId       = apiPlayer.playerId
+    val name           = apiPlayer.username
     val statusCategory = apiPlayer.status.category
-    val claim =
-      if (apiPlayer.username == username) RosterEntryClaim.ProfileUnderThisName else RosterEntryClaim.Profile
+    val claim          = if (name == username) RosterEntryClaim.ProfileUnderThisName else RosterEntryClaim.Profile
 
     storedRoster.membersByPlayerId.get(playerId) match {
       case Some(state) =>
         val change =
-          playerChanges(state.player, storedRoster.heldName(state), username, statusCategory, apiPlayer.title, now)
-        ZIO.succeed(classifyListedJoin(storedRoster, clubId, playerId, username, since, change).copy(claim = claim))
+          playerChanges(state.player, storedRoster.heldName(state), name, statusCategory, apiPlayer.title, now)
+        ZIO.succeed(classifyListedJoin(storedRoster, clubId, playerId, name, since, change).copy(claim = claim))
 
       case None =>
         // Check if player exists in DB at all
         (Player.selectId(playerId) <*> PlayerName.selectCurrentName(playerId)).map {
           case (Some(existing), heldNameOption) =>
-            val change = playerChanges(existing, heldNameOption, username, statusCategory, apiPlayer.title, now)
-            classifyListedJoin(storedRoster, clubId, playerId, username, since, change).copy(claim = claim)
+            val change = playerChanges(existing, heldNameOption, name, statusCategory, apiPlayer.title, now)
+            classifyListedJoin(storedRoster, clubId, playerId, name, since, change).copy(claim = claim)
 
           case (None, _) =>
             // Brand new player — create with all fields, no snapshot
-            val player  = Player(playerId, apiPlayer.joinedAt, username, statusCategory, apiPlayer.title, now)
+            val player  = Player(playerId, apiPlayer.joinedAt, name, statusCategory, apiPlayer.title, now)
             val member  = ClubMember.joined(clubId = clubId, playerId = playerId, since = since)
-            val summary = MemberChangeSummary(playerId, username, Chunk(NewMember(since)))
+            val summary = MemberChangeSummary(playerId, name, Chunk(NewMember(since)))
             PhaseBMemberResult(
               resolvedId = playerId,
               changes = Chunk(summary),

@@ -40,6 +40,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
     testVerificationUnreportedNotFoundFails,
     testFetchOrRecoverFailsWithItsOwnError,
     testVerificationPlayerIdMismatchReturnsNone,
+    testVerificationWithoutHintChecksTheFormerHolder,
     testTierBBoardEndpointResolves,
     testTierBFallsBackToMatchEndpointWhenOpponentUnlinked,
     testResolveAndReconcileUpdatesPlayer
@@ -205,6 +206,17 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         client <- fakeChessComClient(responses)
         _      <- insertRenamed(pidA, "alpha", "newa")
         result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_._1))
+      } yield assertTrue(result.isEmpty)
+    }
+
+  private def testVerificationWithoutHintChecksTheFormerHolder =
+    test("Verification: without a hint, a candidate answering for another than the name's sole former holder → None") {
+      // pidA held alpha, then newa, which now answers for pidB: pidA renamed again and pidB took the freed name.
+      val responses = Map(s"player/newa" -> apiPlayerJson(PlayerId.unwrap(pidB), "newa"))
+      for {
+        client <- fakeChessComClient(responses)
+        _      <- insertRenamed(pidA, "alpha", "newa")
+        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), None)
       } yield assertTrue(result.isEmpty)
     }
 

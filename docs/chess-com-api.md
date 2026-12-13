@@ -30,6 +30,10 @@ Asking again under a name that 404'd has not found the account again: what found
 
 *2026-05-07 ([#23](https://github.com/Sootopolis/ccas/issues/23)). On 2026-12-05, 93 player names that had 404'd in MatchRef within the previous 11 days were asked again: 85 still 404'd, 7 had been given new names by other jobs (6 through ClubData's admin lists, 1 through Recruitment), and 1 answered under the old name with no matches, possibly for another account ([#577](https://github.com/Sootopolis/ccas/issues/577)).*
 
+A player can rename back to a name they held before, so a former name is not a dead one: it may answer for them again. By 2026-12-13 production's name history held 48 renames back to a former name. For the 12 checked that day, the name held answered for the same player and each earlier name fetched 404'd. One player changed names 5 times in 12 minutes.
+
+*2026-12-13 ([#629](https://github.com/Sootopolis/ccas/issues/629)).*
+
 ## Clubs
 
 ### A member list shows each active member's current membership
