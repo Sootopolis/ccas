@@ -92,8 +92,7 @@ object TestMembershipAppSupport {
     closedMemberships = Chunk.empty,
     reopenedMemberships = Chunk.empty,
     unsettledJoins = Chunk.empty,
-    unread = Chunk.empty,
-    held = Set.empty
+    unread = Chunk.empty
   )
 
   val nothingDisappeared: PhaseCResult = PhaseCResult(
