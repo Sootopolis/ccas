@@ -6,7 +6,7 @@ import java.time.temporal.ChronoUnit
 import com.augustnagro.magnum.sql
 import zio.{Chunk, Clock, LogLevel, Promise, Ref, UIO, ZIO, ZLayer}
 import zio.http.*
-import zio.test.{assertTrue, check, Gen, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
+import zio.test.{assertTrue, check, Gen, Spec, TestAspect, TestResult, ZIOSpecDefault, ZTestLogger}
 
 import TestMembershipAppSupport.*
 
@@ -1399,6 +1399,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testALeaveEndsBetweenTwoRosters,
     testRejoinPersistsBothRows,
     testAFormerMemberListedAgainIsReadBeforeTheyRejoin,
+    testAMemberListedOnlyUnderAFormerNameKeepsTheirName,
+    testAFormerMemberListedUnderAFormerNameRejoinsUnderTheirName,
     testAFormerMembersNameThatPassedReopensNoMembershipOfTheirs,
     testAMembersNameThatPassedToANewcomerRecordsTheNewcomer,
     testAnEarlierJoinUnderAHeldNameGoesToItsNewHolder,
@@ -1956,6 +1958,42 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         readCount == 1,
         rows.toSet == Set(ended, ClubMember.joined(clubId = clubId, playerId = pid3, since = Times.t2))
       )
+    }
+
+  // pam held "pam-old", then "pam", which another job recorded. The roster lists her only as "pam-old", which 404s, so
+  // rename recovery finds her profile under "pam" (#629). Besides `expect`, she keeps "pam" and the run names no rename
+  // back to "pam-old"; the report names the one to "pam" as another job's.
+  private def pamListedAsPamOld(row: ClubMember, listedSince: Instant)(
+    expect: (ReconciliationResult, List[ClubMember]) => TestResult
+  ) = {
+    val routes = clubRoutes(roster = List("pam-old" -> listedSince), profiles = Map(profileOf(pid0, "pam")))
+    for {
+      _       <- seedDb(players = List(activePlayer(pid0, "pam-old")), members = List(row))
+      _       <- renamedElsewhere(pid0, "pam")
+      result  <- reconcileWith(routes, RunTrigger.Cli)
+      rows    <- ClubMember.selectClub(clubId)
+      pamName <- PlayerName.selectCurrentName(pid0)
+      renamesBack = result.changes.flatMap(_.changes).collect { case rename: UsernameChange => rename.newUsername }
+    } yield assertTrue(pamName.contains(Username("pam")), !renamesBack.contains(Username("pam-old"))) &&
+      expect(result, rows)
+  }
+
+  private def testAMemberListedOnlyUnderAFormerNameKeepsTheirName =
+    test("a member listed only under a former name keeps the name their profile gives, with no rename") {
+      val row = openRow(pid0)
+      pamListedAsPamOld(row, Times.t0)((_, rows) => assertTrue(rows == List(row)))
+    }
+
+  private def testAFormerMemberListedUnderAFormerNameRejoinsUnderTheirName =
+    test("a former member listed again under a former name rejoins under the name their profile gives") {
+      val ended  = endedRow(playerId = pid0, since = Times.t0, until = Times.t1)
+      val rejoin = Rejoined(Times.t2, PreviousMembership.Recorded(lastSeen = Times.t0, until = Times.t1))
+      pamListedAsPamOld(ended, Times.t2) { (result, rows) =>
+        assertTrue(
+          result.changes.exists(summary => summary.username == Username("pam") && summary.changes == Chunk(rejoin)),
+          rows.toSet == Set(ended, ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t2))
+        )
+      }
     }
 
   // The issue's example: q left holding "nick", x took it after leaving the roster as "xold" (#614).

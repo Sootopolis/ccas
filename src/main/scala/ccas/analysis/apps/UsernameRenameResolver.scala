@@ -46,7 +46,7 @@ object UsernameRenameResolver {
   ): RIO[PostgresClient, Option[(Username, ApiPlayer)]] =
     resolveCandidate(staleUsername, playerIdHint, client, tournamentFallback).flatMap {
       case None            => ZIO.none
-      case Some(candidate) => verify(client, candidate, playerIdHint)
+      case Some(candidate) => verify(client, candidate)
     }
 
   /** Resolves the current canonical username AND persists the discovery via `PlayerUpdater.reconcile` in a dedicated
@@ -111,34 +111,37 @@ object UsernameRenameResolver {
 
   // ---- Tier A: DB lookup ----
 
+  /** The player a tier found, with the name to ask Chess.com for them under. */
+  private final case class Candidate(playerId: PlayerId, username: Username)
+
+  /** The player the stale name points to, with the name they hold now. */
   private def tierADb(
     staleUsername: Username,
     playerIdHint: Option[PlayerId]
-  ): RIO[PostgresClient, Option[Username]] =
-    PlayerName.selectCurrentHolder(staleUsername).flatMap {
+  ): RIO[PostgresClient, Option[Candidate]] = {
+    val playerIdOption = PlayerName.selectCurrentHolder(staleUsername).flatMap {
       case Some(currentHolder) =>
-        playerIdHint match {
-          // Hint matches the current holder of the stale username — this is NOT a rename. The 404 is a deletion.
-          case Some(hint) if hint == currentHolder => ZIO.none
-          // Hint differs from the current holder: the freed handle has been recycled. Look up our hint's current name.
-          case Some(hint) => PlayerName.selectCurrentName(hint)
-          // No hint — can't disambiguate deletion vs recycle, default conservative.
-          case None => ZIO.none
-        }
+        // A hint matching the current holder means the 404 is a deletion, not a rename; one differing from it means
+        // the freed handle was recycled, so the hint is ours. With no hint, deletion and recycling look alike.
+        ZIO.succeed(playerIdHint.filter(_ != currentHolder))
       case None =>
         // No player holds the stale username now; ask who held it before.
-        PlayerName.selectHolders(staleUsername).flatMap { holders =>
+        PlayerName.selectHolders(staleUsername).map { holders =>
           playerIdHint match {
-            case Some(hint) if holders.contains(hint) => PlayerName.selectCurrentName(hint)
-            case Some(_)                              => ZIO.none
+            case Some(hint) => Option.when(holders.contains(hint))(hint)
             case None =>
               holders match {
-                case pid :: Nil => PlayerName.selectCurrentName(pid)
-                case _          => ZIO.none // ambiguous (several former holders) or never held
+                case pid :: Nil => Some(pid)
+                case _          => None // ambiguous (several former holders) or never held
               }
           }
         }
     }
+    playerIdOption.flatMap {
+      case Some(playerId) => PlayerName.selectCurrentName(playerId).map(_.map(Candidate(playerId, _)))
+      case None           => ZIO.none
+    }
+  }
 
   // ---- Tier B: Board endpoint trick ----
 
@@ -222,37 +225,36 @@ object UsernameRenameResolver {
 
   // ---- Orchestration ----
 
-  /** Tier A first; if it returns None and we have a hint, try Tier B. A tier whose resource cannot answer yields
-    * `None`, so the caller's original 404 stands; a database error fails, since it says nothing about the name
-    * ([[swallowRecoveryErrors]]).
+  /** Tier A first; if it returns None and we have a hint, try Tier B. Either names the player it found, with the name
+    * to verify. A tier whose resource cannot answer yields `None`, so the caller's original 404 stands; a database
+    * error fails, since it says nothing about the name ([[swallowRecoveryErrors]]).
     */
   private def resolveCandidate(
     staleUsername: Username,
     playerIdHint: Option[PlayerId],
     client: ChessComClient,
     tournamentFallback: Boolean
-  ): RIO[PostgresClient, Option[Username]] =
+  ): RIO[PostgresClient, Option[Candidate]] =
     tierADb(staleUsername, playerIdHint).flatMap {
       case some @ Some(_) => ZIO.succeed(some)
       case None =>
         playerIdHint match {
-          case Some(pid) => tierBBoard(client, pid, staleUsername, tournamentFallback)
+          case Some(pid) => tierBBoard(client, pid, staleUsername, tournamentFallback).map(_.map(Candidate(pid, _)))
           case None      => ZIO.none
         }
     }.swallowRecoveryErrors(s"resolver for $staleUsername")
 
-  /** Verification fetch. Confirms the candidate username resolves on Chess.com and (when hint is present) that the
-    * playerId matches our expectation. Returns `None` on a reported 404 (resolver guessed wrong) or on playerId
-    * mismatch. Any other failure, a 404 with an internal-error body included, says nothing about the guess, so it
-    * fails (#593).
+  /** Verification fetch. Confirms the candidate's name resolves on Chess.com to the candidate's player: with no hint,
+    * a name our records gave a stale name's former holder may since have passed to another account (#629).
+    * Returns `None` on a reported 404 (resolver guessed wrong) or on playerId mismatch. Any other failure, a 404 with
+    * an internal-error body included, says nothing about the guess, so it fails (#593).
     */
   private def verify(
     client: ChessComClient,
-    candidate: Username,
-    playerIdHint: Option[PlayerId]
+    candidate: Candidate
   ): RIO[Any, Option[(Username, ApiPlayer)]] =
-    client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(candidate)).map { apiPlayerOption =>
-      apiPlayerOption.filter(apiPlayer => playerIdHint.forall(_ == apiPlayer.playerId)).map(p => (p.username, p))
+    client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(candidate.username)).map { apiPlayerOption =>
+      apiPlayerOption.filter(_.playerId == candidate.playerId).map(p => (p.username, p))
     }
 }
 
