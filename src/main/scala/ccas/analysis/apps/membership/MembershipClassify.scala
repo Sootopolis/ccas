@@ -30,9 +30,11 @@ private[membership] object MembershipClassify {
     closedMemberships: Chunk[ClubMember],
     reopenedMemberships: Chunk[ClubMember],
     unsettledJoins: Chunk[UnsettledJoin],
-    unread: Chunk[UnreadEntry],
-    held: Set[PlayerId]
+    unread: Chunk[UnreadEntry]
   ) {
+
+    /** The players we hold a name for that this phase left unread. */
+    def unreadHolders: Set[PlayerId] = unread.flatMap(_.heldByOption).toSet
 
     /** These results, with the entries Phase C read among those left unread: a member it found listed under a name
       * this phase could not read, by the name (ADR 0036).
@@ -79,9 +81,7 @@ private[membership] object MembershipClassify {
             classifyOneMember(client, clubId, username, joinedEpoch, storedRoster, now)
         }
         (unread, classified) = results.partitionMap(identity)
-        (held, kept) = oneEntryPerPlayer(classified).partition { result =>
-          unread.nonEmpty && mayHavePassed(storedRoster, result)
-        }
+        kept                 = oneEntryPerPlayer(classified)
       } yield PhaseBResult(
         resolvedIds = kept.map(_.resolvedId).toSet,
         changes = kept.flatMap(_.changes),
@@ -92,24 +92,15 @@ private[membership] object MembershipClassify {
         closedMemberships = kept.flatMap(_.closedMemberships),
         reopenedMemberships = kept.flatMap(_.reopenedMemberships),
         unsettledJoins = kept.flatMap(_.unsettledJoins),
-        unread = unread,
-        held = held.map(_.resolvedId).toSet
+        unread = unread
       )
     }
   }
 
-  /** Whether `result` is a member's entry under the name we hold, at a join that ends their open row: whoever took a
-    * name they gave up would be listed so. While the roster lists a name this run could not read, which may be the one
-    * they took, Phase C holds them instead (ADR 0036).
-    */
-  private def mayHavePassed(storedRoster: StoredRoster, result: PhaseBMemberResult): Boolean =
-    result.claim == RosterEntryClaim.NameWeHold && result.closedMemberships.nonEmpty &&
-      storedRoster.membersByPlayerId.contains(result.resolvedId)
-
-  /** A name a member gave up can be listed for whoever took it, and still reach that member by the name we hold
-    * (docs/chess-com-api.md, "Usernames change, and a freed one can be taken"). The entry with the strongest claim is
-    * theirs, and any other is read on the next reconcile, once the rename is saved. One entry each also means one write
-    * of each player, which a second would leave without a current name (ADR 0027).
+  /** Two entries can reach one player: one under the name we hold, at their membership's start, and a stale one whose
+    * read found them through rename recovery (docs/chess-com-api.md, "Usernames change, and a freed one can be
+    * taken"). The entry with the strongest claim is theirs, and any other is read again on the next reconcile. One
+    * entry each also means one write of each player, which a second would leave without a current name (ADR 0027).
     */
   private def oneEntryPerPlayer(results: Chunk[PhaseBMemberResult]): Chunk[PhaseBMemberResult] = {
     val strongest = results.groupBy(_.resolvedId).map((playerId, entries) => playerId -> entries.maxBy(_.claim.ordinal))
@@ -126,13 +117,15 @@ private[membership] object MembershipClassify {
   ): RIO[PostgresClient, Either[UnreadEntry, PhaseBMemberResult]] = {
     val since = Instant.ofEpochSecond(joinedEpoch)
 
-    storedRoster.membersByUsername.get(username) match {
-      case Some(state) =>
+    // A name we hold is taken on trust only at the start of its holder's membership, which lists no one else. Any other
+    // join may be whoever took the name, as may a name a former member holds, so it is read (#614, #627).
+    val holderOption = storedRoster.membersByUsername.get(username)
+    holderOption.map(state => state -> storedRoster.rowsOf(state.player.playerId).place(since)) match {
+      case Some((state, _: JoinPlacement.SameMembership)) =>
         ZIO.right(
           classifyListedJoin(storedRoster, clubId, state.player.playerId, username, since, PlayerChangeResult.Unchanged)
         )
-      // Even a name a former member holds is read: it may have passed to whoever is listed under it now (#614).
-      case None => fetchAndClassifyNewMember(client, clubId, username, since, storedRoster, now)
+      case _ => fetchAndClassifyNewMember(client, clubId, username, since, storedRoster, now)
     }
   }
 
@@ -207,7 +200,7 @@ private[membership] object MembershipClassify {
     }
   }
 
-  /** A name we hold for no listed member, read to find who it is. Only an answer places the entry: if the read or its
+  /** A roster name not taken on trust, read to find who it is. Only an answer places the entry: if the read or its
     * rename recovery fails, a reported 404 with no rename found included, it is left unread, and the next run reads it
     * again (ADR 0036). An outage is a defect, so it stops the run, as does a database error after the read; one
     * during rename recovery leaves the entry unread, as it leaves a member unchecked.
@@ -413,19 +406,21 @@ private[membership] object MembershipClassify {
   def classifyDisappeared(
     client: ChessComClient,
     storedRoster: StoredRoster,
-    resolvedIds: Set[PlayerId],
-    held: Set[PlayerId],
-    rosterRead: Boolean,
+    phaseB: PhaseBResult,
     apiMap: Map[Username, Long],
     now: Instant
   ): RIO[ProgressDisplay & PostgresClient, PhaseCResult] = {
-    val disappeared = storedRoster.membersByPlayerId.values.filterNot(s => resolvedIds.contains(s.player.playerId))
-    val label       = (n: Int, total: Int) => s"  Classifying disappeared members: $n/$total"
+    val disappeared =
+      storedRoster.membersByPlayerId.values.filterNot(s => phaseB.resolvedIds.contains(s.player.playerId))
+    // Phase B could not read the name we hold for them, so a read here could not tell them from whoever took it.
+    val listedUnread = phaseB.unreadHolders
+    val rosterRead   = phaseB.unread.isEmpty
+    val label        = (n: Int, total: Int) => s"  Classifying disappeared members: $n/$total"
     ZIO.scoped {
       for {
         results <- ProgressDisplay.foreachParProgress(disappeared, ApiConcurrency.fiberCap(client))(label) { state =>
-          if (held.contains(state.player.playerId)) {
-            ZIO.succeed(uncheckedMember(storedRoster, state, now, NameWeHoldMayHavePassed))
+          if (listedUnread.contains(state.player.playerId)) {
+            ZIO.succeed(uncheckedMember(storedRoster, state, now, NameWeHoldUnread))
           } else { classifyOneDisappeared(client, storedRoster, state, rosterRead, apiMap, now) }
         }
         rows = results.flatMap(_.rowOption)
@@ -639,9 +634,9 @@ private[membership] object MembershipClassify {
       )
   }
 
-  private val NameWeHoldMayHavePassed =
-    "the roster lists the name we hold for them at a later join, as it would whoever took the name, and lists a " +
-      "name this run could not read, which may be theirs"
+  private val NameWeHoldUnread =
+    "the roster lists the name we hold for them at a join other than their membership's start, as it would whoever " +
+      "took the name, and this run could not read whose it is"
 
   private val UnreadNameMayBeTheirs =
     "the name we hold is no longer theirs and no rename was found, but the roster lists a name this run could not " +

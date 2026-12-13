@@ -119,7 +119,7 @@ object MembershipChange {
     }
   }
 
-  /** A roster entry under a name we hold for no listed member, whose profile this run could not read, so nothing is
+  /** A roster entry under a name not taken on trust, whose profile this run could not read, so nothing is
     * stored for it and the next run reads it again (ADR 0036). `heldByOption` is the player we hold the name for.
     */
   final case class UnreadEntry(

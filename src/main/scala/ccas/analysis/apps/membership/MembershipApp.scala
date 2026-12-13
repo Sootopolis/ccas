@@ -183,16 +183,14 @@ object MembershipApp {
       phaseC <- MembershipClassify.classifyDisappeared(
         client,
         storedRoster,
-        classified.resolvedIds,
-        classified.held,
-        rosterRead = classified.unread.isEmpty,
+        classified,
         apiMap,
         observedAt
       )
       phaseB = classified.withListed(phaseC.listed)
       // Closed accounts neither roster lists: their club lists settle their rows (ADR 0022). One listed under a name we
       // hold for them, though this run could not read it, is listed all the same (ADR 0036).
-      rostered = storedRoster.membersByPlayerId.keySet ++ phaseB.resolvedIds ++ phaseB.unread.flatMap(_.heldByOption)
+      rostered = storedRoster.membersByPlayerId.keySet ++ phaseB.resolvedIds ++ phaseB.unreadHolders
       settlement <- ClosedAccountClubs.settle(
         client,
         clubId,

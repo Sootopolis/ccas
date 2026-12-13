@@ -47,9 +47,7 @@ object TestMembershipAppNetworkOutage extends ZIOSpecDefault {
         exit <- MembershipClassify.classifyDisappeared(
           client,
           storedRoster,
-          resolvedIds = Set.empty,
-          held = Set.empty,
-          rosterRead = true,
+          phaseB = nothingListed,
           apiMap = Map.empty,
           Times.t2
         ).exit
