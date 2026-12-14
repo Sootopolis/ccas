@@ -67,7 +67,7 @@ private[ref] object RefResolution {
       case e: ReportedNotFound =>
         // A canonical `"X not found."` 404: a rename or a deletion (`afterRecovery`). A transient 404's `error_type`
         // stays `HttpStatusException`, so it takes the generic arm (#3).
-        UsernameRenameResolver.resolveAndReconcile(ctx.client, player.username, Some(player.playerId)).foldZIO(
+        UsernameRenameResolver.resolveAndReconcile(ctx.client, player.username, player.playerId).foldZIO(
           error => skipOnError(ctx, player, poolReadAt, error),
           recovered => afterRecovery(ctx, player, poolReadAt, e, recovered.map(_.username))
         )

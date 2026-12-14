@@ -726,6 +726,12 @@ object TestClubDataApp extends ZIOSpecDefault {
   private def seedAdminClub: RIO[PostgresClient, Unit] =
     Club.upsert(Club(adminClubId, seedCreated, adminClubSlug, "Admin Club", None, None, None)).unit
 
+  /** bob, who held bob and now holds robert. */
+  private val seedBobNowRobert =
+    seedPlayer(bobId, bob) *> Player.updateCurrentState(
+      Player(bobId, seedCreated, robert, PlayerStatusCategory.Active, None, seedMatchStart)
+    )
+
   private def seedPlayer(
     playerId: PlayerId,
     username: Username,
@@ -805,7 +811,13 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- seedAdminClub
         _      <- seedPlayer(adminPlayerId, oldUsername)
         client <- fakeClient(responses)
-        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(newUsername), Set.empty, None)
+        result <- ClubAdminResolver.resolveAndPersistAdmins(
+          client,
+          adminClubId,
+          Set(newUsername),
+          Set.empty,
+          None
+        )
         row    <- Player.selectId(adminPlayerId)
         snaps  <- PlayerSnapshot.selectId(adminPlayerId)
         names  <- PlayerName.selectPlayers(List(adminPlayerId))
@@ -830,7 +842,13 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- seedAdminClub
         _      <- seedPlayer(adminPlayerId, oldUsername)
         client <- fakeClient(responses)
-        _      <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(newUsername), Set.empty, None)
+        _ <- ClubAdminResolver.resolveAndPersistAdmins(
+          client,
+          adminClubId,
+          Set(newUsername),
+          Set.empty,
+          None
+        )
         _ <- ClubAdminResolver.resolveAndPersistAdmins(
           client,
           adminClubId,
@@ -881,7 +899,13 @@ object TestClubDataApp extends ZIOSpecDefault {
           _      <- seedPlayer(bobId, bob)
           _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
           client <- fakeClient(Map.empty, playerFailures = Map(robert.value -> failure))
-          result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(robert), Set(bobId), None)
+          result <- ClubAdminResolver.resolveAndPersistAdmins(
+            client,
+            adminClubId,
+            Set(robert),
+            Set(bobId),
+            None
+          )
           admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
         } yield assertTrue(
           result == ClubAdminResolver.AdminResolution(Set(bobId), Set(robert)),
@@ -896,7 +920,13 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- seedPlayer(bobId, bob)
         _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
         client <- fakeClient(Map.empty)
-        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(robert), Set(bobId), None)
+        result <- ClubAdminResolver.resolveAndPersistAdmins(
+          client,
+          adminClubId,
+          Set(robert),
+          Set(bobId),
+          None
+        )
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
         result == ClubAdminResolver.AdminResolution(Set.empty, Set.empty),
@@ -915,7 +945,13 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- ClubAdmin.replaceForClub(adminClubId, Set(aliceId, bobId))
         client <- fakeClient(responses, playerFailures = Map(robert.value -> serverError))
         result <- ClubAdminResolver
-          .resolveAndPersistAdmins(client, adminClubId, Set(alice, robert), Set(aliceId, bobId), None)
+          .resolveAndPersistAdmins(
+            client,
+            adminClubId,
+            Set(alice, robert),
+            Set(aliceId, bobId),
+            None
+          )
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
         result == ClubAdminResolver.AdminResolution(Set(aliceId), Set(robert)),
@@ -953,7 +989,13 @@ object TestClubDataApp extends ZIOSpecDefault {
           _      <- ZIO.whenDiscard(c.nameTaken)(seedPlayer(PlayerId(9499), bob))
           _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
           client <- fakeClient(c.responses, playerFailures = c.bobFailure + (robert.value -> serverError))
-          result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(robert), Set(bobId), None)
+          result <- ClubAdminResolver.resolveAndPersistAdmins(
+            client,
+            adminClubId,
+            Set(robert),
+            Set(bobId),
+            None
+          )
           admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
         } yield assertTrue(
           result == ClubAdminResolver.AdminResolution(Set(bobId), Set(robert)),
@@ -967,12 +1009,9 @@ object TestClubDataApp extends ZIOSpecDefault {
       "on an incomplete list, a stored admin who held an unresolved name stays on record however their name answers"
     ) {
       for {
-        _ <- clearTables
-        _ <- seedAdminClub
-        _ <- seedPlayer(bobId, bob)
-        _ <- Player.updateCurrentState(
-          Player(bobId, seedCreated, robert, PlayerStatusCategory.Active, None, seedMatchStart)
-        )
+        _        <- clearTables
+        _        <- seedAdminClub
+        _        <- seedBobNowRobert
         _        <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
         answered <- Ref.make(false)
         routes = Routes(
@@ -993,16 +1032,61 @@ object TestClubDataApp extends ZIOSpecDefault {
         admins == Set(bobId)
       )
     },
+    // bob now holds robert in our records, and the list still names bob, which Chess.com reports missing: a list can
+    // lag an admin's rename, so their record as this club's admin stands (#634).
+    test("a name that 404s, whose only former holder is a stored admin of the club, keeps them on record") {
+      val responses = Map(s"player/${robert.value}" -> apiPlayerJson(PlayerId.unwrap(bobId), robert.value))
+      for {
+        _      <- clearTables
+        _      <- seedAdminClub
+        _      <- seedBobNowRobert
+        _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
+        client <- fakeClient(responses)
+        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set(bobId), None)
+        admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
+      } yield assertTrue(
+        result == ClubAdminResolver.AdminResolution(Set(bobId), Set.empty),
+        admins == Set(bobId)
+      )
+    },
+    // As above, through a sweep: ClubData takes the guess for the admins it holds for the club.
+    test("a sweep keeps an admin the club's list still names under the name they left") {
+      val responses = Map(
+        s"club/${adminClubSlug.value}" -> apiClubJson(ClubId.unwrap(adminClubId), adminClubSlug.value, List(bob.value)),
+        s"player/${robert.value}"      -> apiPlayerJson(PlayerId.unwrap(bobId), robert.value)
+      )
+      for {
+        _      <- clearTables
+        _      <- seedAdminClub
+        _      <- seedBobNowRobert
+        _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
+        client <- fakeClient(responses)
+        result <- runRefresh(client)
+        admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
+      } yield assertTrue(result.clubsFailed == 0, admins == Set(bobId))
+    },
+    // As above, but bob is not on record as this club's admin: nothing ties whoever the list names as bob to them.
+    test("a name that 404s, whose only former holder is not the club's admin, adds no one") {
+      val responses = Map(s"player/${robert.value}" -> apiPlayerJson(PlayerId.unwrap(bobId), robert.value))
+      for {
+        _      <- clearTables
+        _      <- seedAdminClub
+        _      <- seedBobNowRobert
+        client <- fakeClient(responses)
+        result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set.empty, None)
+        admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
+      } yield assertTrue(
+        result == ClubAdminResolver.AdminResolution(Set.empty, Set.empty),
+        admins.isEmpty
+      )
+    },
     // bob now holds robert in our records; the list still names bob, which no one holds and Chess.com reports missing,
     // so recovery's candidate is robert, whose verification meets an internal-error 404 (#593).
     test("a renamed admin whose verification meets a 404 Chess.com did not report stays on record") {
       for {
-        _ <- clearTables
-        _ <- seedAdminClub
-        _ <- seedPlayer(bobId, bob)
-        _ <- Player.updateCurrentState(
-          Player(bobId, seedCreated, robert, PlayerStatusCategory.Active, None, seedMatchStart)
-        )
+        _      <- clearTables
+        _      <- seedAdminClub
+        _      <- seedBobNowRobert
         _      <- ClubAdmin.replaceForClub(adminClubId, Set(bobId))
         client <- fakeClient(Map.empty, playerFailures = Map(robert.value -> (Status.NotFound, transientNotFoundBody)))
         result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set(bobId), None)

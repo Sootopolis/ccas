@@ -105,7 +105,8 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
     testListShowsActiveEntries,
     testRemoveDeletesByUsername,
     testHandlesMultipleUsernames,
-    testReconcilesRenamedPlayer
+    testReconcilesRenamedPlayer,
+    testMissingNameBlacklistsItsFormerHolder
   )
 
   private def testInsertWithReasonAndExpiresAt = test("inserts blacklist entry with reason and expiresAt") {
@@ -272,5 +273,25 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
         entries.size == 1,
         entries.head.playerId == pid3
       )
+    }
+
+  // The operator types a name no account answers to now; the only player our records show held it is the one they most
+  // likely mean, and the answer names them as they are now (#634).
+  private def testMissingNameBlacklistsItsFormerHolder =
+    test("addToBlacklist: a name that 404s blacklists its only former holder") {
+      val goneUsername = Username("blist-gone")
+      val nowUsername  = Username("blist-now")
+      val responses    = Map(s"player/${nowUsername.value}" -> apiPlayerJson(203, nowUsername.value))
+      for {
+        _        <- seedDb
+        _        <- seedBlacklistClub
+        _        <- Player.insertIfNew(Player(pid3, Times.t0, goneUsername, Active, None, Times.t0))
+        _        <- Player.updateCurrentState(Player(pid3, Times.t0, nowUsername, Active, None, Times.t1))
+        client   <- fakeChessComClient(responses)
+        pgClient <- ZIO.service[PostgresClient]
+        answered <- BlacklistApp.addToBlacklist(blacklistClub, List(goneUsername), None, None)
+          .provideEnvironment(ZEnvironment(client, pgClient, ProgressDisplay.make(enabled = false)))
+        entries <- RecruitmentBlacklist.selectByClub(blacklistClubId)
+      } yield assertTrue(answered == List(nowUsername), entries.map(_.playerId) == List(pid3))
     }
 }

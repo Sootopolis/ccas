@@ -4,7 +4,7 @@ import java.time.{Instant, ZoneOffset}
 
 import zio.{Clock, IO, RIO, ZIO}
 
-import ccas.analysis.apps.{NamedClub, PlayerUpdater, UsernameRenameResolver}
+import ccas.analysis.apps.{NamedClub, PlayerUpdater, ProfileRead, UsernameRenameResolver}
 import ccas.analysis.tables.*
 import ccas.api.misc.subtypes.Username
 import ccas.utils.client.ChessComClient
@@ -35,17 +35,27 @@ object BlacklistApp {
       client <- ZIO.service[ChessComClient]
       blacklisted <- ZIO.foreach(usernames) { username =>
         for {
-          apiPlayer <- UsernameRenameResolver.fetchOrRecover(client, username)
-          now       <- Clock.instant
-          // Single transaction: reconcile (handles rename archival or fresh insert) + blacklist upsert. Resolver's
-          // verification fetch already authenticated apiPlayer; we don't double-reconcile.
+          // A name no account answers to now is taken as its former holder's: the operator most likely means them,
+          // and the answer names who was blacklisted (#634).
+          read <- UsernameRenameResolver.fetchOrRecover(client, username)
+          apiPlayer = read.apiPlayer
+          now <- Clock.instant
+          // Single transaction: reconcile (handles rename archival or fresh insert) + blacklist upsert.
           _ <- withTransaction {
             PlayerUpdater.reconcile(apiPlayer) *> RecruitmentBlacklist.upsert(
               RecruitmentBlacklist(club.clubId, apiPlayer.playerId, now, expiresAt, reason)
             )
           }
-          _ <- ZIO.whenDiscard(apiPlayer.username != username) {
-            ZIO.logInfo(s"  Renamed: input '$username' resolved to '${apiPlayer.username}'")
+          _ <- read match {
+            case ProfileRead.UnderName(answered) =>
+              ZIO.whenDiscard(answered.username != username) {
+                ZIO.logInfo(s"  Renamed: input '$username' resolved to '${answered.username}'")
+              }
+            case ProfileRead.OfFormerHolder(formerHolder) =>
+              ZIO.logInfo(
+                s"  No account is '$username' now; taking the only player our records show held it, now " +
+                  s"'${formerHolder.username}'"
+              )
           }
           _ <- ZIO.logInfo(
             s"Blacklisted ${apiPlayer.username} (player_id=${apiPlayer.playerId}) for club ${club.slug}"

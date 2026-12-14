@@ -217,7 +217,7 @@ private[membership] object MembershipClassify {
   ): RIO[PostgresClient, Either[UnreadEntry, PhaseBMemberResult]] =
     UsernameRenameResolver.fetchOrRecover(client, username).foldZIO(
       error => ZIO.left(unreadEntry(storedRoster, username, since, error)),
-      apiPlayer => classifyNewMemberProfile(clubId, username, since, storedRoster, now, apiPlayer)
+      read => classifyNewMemberProfile(clubId, username, since, storedRoster, now, read.apiPlayer)
     )
 
   private def unreadEntry(storedRoster: StoredRoster, username: Username, since: Instant, error: Throwable) = {
@@ -650,7 +650,7 @@ private[membership] object MembershipClassify {
       .resolveAndVerify(
         client,
         staleUsername = state.player.username,
-        playerIdHint = Some(playerId),
+        playerIdHint = playerId,
         tournamentFallback = true
       )
       .foldZIO(

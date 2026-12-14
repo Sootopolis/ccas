@@ -383,7 +383,7 @@ private[recruitment] object RecruitmentExplore {
         val gather = for {
           archives <- ZIO.foreachPar(months) { ym =>
             fetchMonth(username, ym)
-              .withPlayerRenameRecovery(client, username, Some(playerId))(uname => fetchMonth(uname, ym))
+              .withPlayerRenameRecovery(client, username, playerId)(uname => fetchMonth(uname, ym))
           }
           // Re-read the current name after the fan-out: the wrap may just have recorded a fresh one, and the games name
           // the canonical handle, so the stale input would count the player as their own opponent. A player holding
