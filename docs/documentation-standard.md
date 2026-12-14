@@ -104,7 +104,7 @@ Do not write:
 
 ## 6. Budgets
 
-A comment over budget signals that the knowledge belongs somewhere else, not that the comment should be squeezed.
+A comment over budget signals that the knowledge belongs somewhere else, not that the comment should be squeezed. A comment squeezed to fit counts as over budget: one a reader must parse twice has saved lines, not reading time. Move the knowledge to an ADR, or, where it earns its place beside the code, write it in full; past §9's ceilings, that takes a waiver (§10).
 
 | Form | Budget | Over budget → |
 | --- | --- | --- |

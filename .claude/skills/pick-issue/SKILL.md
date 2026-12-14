@@ -20,6 +20,8 @@ Do not add `comments` to the `--json` set: the payload is ~85KB of comment bodie
 
 Four to six, spanning different shapes of work — a small self-contained bug, something operator-facing the user has hit themselves, and at most one decision-only issue (labelled `pending-decision` or `decision:*`; those are near-zero code and need the user's judgement, so they are cheap to close but are not really work).
 
+Run `python3 -B scripts/hotspots.py`. A candidate whose fix lands in one of its top five files says so in its recap: work there tends to need a plan, and may be the moment to restructure the file. Where the top file has no open issue to restructure it, offer drafting one. While trial #640 is open, post this run's data point there.
+
 Skip anything labelled `blocked`, epics, and issues gated on another open issue (#60 waits on #110 + #111).
 
 Add any follow-up in memory whose date has passed, such as a re-measure to post to an issue, recapped beside the issues: nothing else surfaces it. Likewise any issue labelled `trial` whose end has come, by the date its body names or by its comments reaching the count of data points it names: recap it as a decision, with its data so far.
