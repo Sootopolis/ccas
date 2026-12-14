@@ -7,8 +7,9 @@ import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.apps.history.HistoryUtils.{DiscoveredPlayer, ProcessingContext}
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiPlayerJson
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiPlayerJson, fakeChessComClient}
 import ccas.analysis.tables.{Club, ClubMember, Player, Tables}
+import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
@@ -25,7 +26,8 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
     testOneWaitingOnAnOpponentsDiscoveryIsCrawled,
     testATeammateIsCrawledOnce,
     testAMemberTheRunStartsFromIsNotCrawledAgain,
-    testProfileOutageWritesNothing
+    testProfileOutageWritesNothing,
+    testAMissingNameIsNotItsFormerHolder
   ).provideShared(
     FreshSchemaLayer(schema = "test_discover_player", onInit = Tables.ensureTables),
     ZLayer.succeed(ProgressDisplay.make(enabled = false)),
@@ -172,4 +174,21 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
       } yield assertTrue(isOutage(exit), player.isEmpty, newPlayers.isEmpty)
     }
 
+  // The board's name is reported missing, and the fixture's player, who held it and holds another now, is the only one
+  // our records show held it: the board is left for the next run's retry, which reads who played it from the board.
+  private def testAMissingNameIsNotItsFormerHolder =
+    test("a board player whose name 404s is recorded as no one, not as the name's former holder") {
+      val f       = Fixture(ClubId(930_800), ClubSlug("discover-missing"), PlayerId(930_801), Username("left-name"))
+      val current = Username("taken-since")
+      for {
+        _ <- Player.insertIfNew(Player(f.playerId, t0, f.username, PlayerStatusCategory.Active, None, t0))
+        _ <- Player.updateCurrentState(
+          Player(f.playerId, t0, current, PlayerStatusCategory.Active, None, t0.plusSeconds(60))
+        )
+        client <- fakeChessComClient(Map(s"player/${current.value}" -> apiPlayerJson(f.playerId.value, current.value)))
+        ctx    <- f.context(client)
+        resolved <- f.resolve(ctx, isOurTeam = false)
+        failed   <- ctx.playersFailed.get
+      } yield assertTrue(resolved.isEmpty, failed == 1)
+    }
 }

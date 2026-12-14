@@ -36,18 +36,16 @@ object UsernameRenameResolver {
     * want the rename persisted with no other side effects should use [[resolveAndReconcile]].
     *
     * `None` means no rename was found. A resolution that cannot tell — a database error, or a verification fetch that
-    * fails other than by a reported 404 — fails with its own error instead.
+    * fails other than by a reported 404 — fails with its own error instead. The player id is required: with none,
+    * recovery can only guess, which [[fetchOrRecover]] marks (#634).
     */
   def resolveAndVerify(
     client: ChessComClient,
     staleUsername: Username,
-    playerIdHint: Option[PlayerId],
-    tournamentFallback: Boolean = true
+    playerIdHint: PlayerId,
+    tournamentFallback: Boolean
   ): RIO[PostgresClient, Option[ApiPlayer]] =
-    resolveCandidate(staleUsername, playerIdHint, client, tournamentFallback).flatMap {
-      case None            => ZIO.none
-      case Some(candidate) => verify(client, candidate)
-    }
+    resolveAndVerifyCandidate(client, staleUsername, Some(playerIdHint), tournamentFallback)
 
   /** Resolves the current canonical username AND persists the discovery via `PlayerUpdater.reconcile` in a dedicated
     * transaction. Returns the verified `ApiPlayer`. Use this when the caller has no other writes to coordinate;
@@ -56,7 +54,7 @@ object UsernameRenameResolver {
   def resolveAndReconcile(
     client: ChessComClient,
     staleUsername: Username,
-    playerIdHint: Option[PlayerId],
+    playerIdHint: PlayerId,
     tournamentFallback: Boolean = true
   ): RIO[PostgresClient, Option[ApiPlayer]] =
     resolveAndVerify(client, staleUsername, playerIdHint, tournamentFallback).tap {
@@ -64,18 +62,17 @@ object UsernameRenameResolver {
       case None            => ZIO.unit
     }
 
-  /** Convenience: fetches `/pub/player/{username}` and falls back to rename recovery on 404. Returns the verified
-    * (post-recovery) `ApiPlayer`; on 404 with no rename found, the original 404 propagates, and a resolution that
-    * cannot tell fails with its own error, so a caller never reads it as absence. Suitable for callers
-    * that will run their own `PlayerUpdater.reconcile` inside a transaction with subsequent writes.
+  /** Fetches `/pub/player/{username}`, and on a reported 404 takes the profile of the name's only former holder in our
+    * records, marked as such: nothing ties that player to whoever the caller saw under the name, so each caller decides
+    * whether to take it (#634). With no former holder the original 404 propagates; a resolution that cannot tell fails
+    * with its own error, so a caller never reads it as absence. Does not reconcile.
     */
-  def fetchOrRecover(
-    client: ChessComClient,
-    username: Username,
-    playerIdHint: Option[PlayerId] = None
-  ): RIO[PostgresClient, ApiPlayer] =
-    client.getUncached[ApiPlayer](ApiPlayer.getUrl(username)).catchSome { case e: ReportedNotFound =>
-      resolveAndVerify(client, username, playerIdHint).someOrFail(e)
+  def fetchOrRecover(client: ChessComClient, username: Username): RIO[PostgresClient, ProfileRead] =
+    client.getUncached[ApiPlayer](ApiPlayer.getUrl(username)).map(ProfileRead.UnderName(_)).catchSome {
+      case e: ReportedNotFound =>
+        resolveAndVerifyCandidate(client, username, None, tournamentFallback = true)
+          .someOrFail(e)
+          .map(ProfileRead.OfFormerHolder(_))
     }
 
   /** Board-keyed entry point used by `HistorySeeding.retryUnresolvedPlayers`. Given a stale username plus the board
@@ -222,6 +219,17 @@ object UsernameRenameResolver {
 
   // ---- Orchestration ----
 
+  private def resolveAndVerifyCandidate(
+    client: ChessComClient,
+    staleUsername: Username,
+    playerIdHint: Option[PlayerId],
+    tournamentFallback: Boolean
+  ): RIO[PostgresClient, Option[ApiPlayer]] =
+    resolveCandidate(staleUsername, playerIdHint, client, tournamentFallback).flatMap {
+      case None            => ZIO.none
+      case Some(candidate) => verify(client, candidate)
+    }
+
   /** Tier A first; if it returns None and we have a hint, try Tier B. Either names the player it found, with the name
     * to verify. A tier whose resource cannot answer yields `None`, so the caller's original 404 stands; a database
     * error fails, since it says nothing about the name ([[swallowRecoveryErrors]]).
@@ -255,8 +263,19 @@ object UsernameRenameResolver {
     )
 }
 
+/** A profile read for a name, and how the name led to it. */
+enum ProfileRead {
+  def apiPlayer: ApiPlayer
+
+  /** The name answered with this profile, which may give another name. */
+  case UnderName(apiPlayer: ApiPlayer)
+
+  /** The name was reported missing, and this is the profile of its only former holder in our records. */
+  case OfFormerHolder(apiPlayer: ApiPlayer)
+}
+
 /** Adds a `withPlayerRenameRecovery` combinator that wraps any 404-prone effect with the resolver and a caller-
-  * supplied retry. The caller passes the URL's username and an optional `playerIdHint`; on a 404 we attempt the
+  * supplied retry. The caller passes the URL's username and the player's id; on a 404 we attempt the
   * full Tier-A → Tier-B → verification → reconcile flow and re-execute `retryWith(freshUsername)` on success. Any
   * other failure, or a resolver miss, propagates the original error; a resolution that cannot tell fails with its own.
   */
@@ -264,7 +283,7 @@ extension [R, A](self: ZIO[R, Throwable, A])
   def withPlayerRenameRecovery(
     client: ChessComClient,
     stale: Username,
-    playerIdHint: Option[PlayerId]
+    playerIdHint: PlayerId
   )(retryWith: Username => ZIO[R, Throwable, A]): ZIO[R & PostgresClient, Throwable, A] =
     self.catchSome { case e: ReportedNotFound =>
       UsernameRenameResolver.resolveAndReconcile(client, stale, playerIdHint).flatMap {

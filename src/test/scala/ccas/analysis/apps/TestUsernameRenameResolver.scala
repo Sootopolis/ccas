@@ -3,7 +3,7 @@ package ccas.analysis.apps
 import java.sql.SQLException
 
 import com.augustnagro.magnum.sql
-import zio.{RIO, ZEnvironment, ZIO}
+import zio.{Exit, RIO, ZEnvironment, ZIO}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
@@ -39,6 +39,8 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
     testVerificationFailureReturnsNone,
     testVerificationUnreportedNotFoundFails,
     testFetchOrRecoverFailsWithItsOwnError,
+    testFetchOrRecoverReadsUnderTheName,
+    testFetchOrRecoverMarksTheFormerHolder,
     testVerificationPlayerIdMismatchReturnsNone,
     testVerificationWithoutHintChecksTheFormerHolder,
     testTierBBoardEndpointResolves,
@@ -47,6 +49,13 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
   ) @@ TestAspect.before(resetTables)).provideShared(
     FreshSchemaLayer(schema = "test_username_rename_resolver", onInit = Tables.ensureTables)
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
+
+  private def verifyHinted(client: ChessComClient, stale: Username, playerId: PlayerId) =
+    UsernameRenameResolver.resolveAndVerify(client, stale, playerId, tournamentFallback = true)
+
+  /** Whether `exit` failed with the original reported 404, no former holder taken in its place. */
+  private def reportedMissing(exit: Exit[Throwable, ProfileRead]): Boolean =
+    exit.causeOption.flatMap(_.failureOption).exists(_.isInstanceOf[ReportedNotFound])
 
   private def insertPlayer(
     pid: PlayerId,
@@ -94,7 +103,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(Map.empty)
         _      <- insertPlayer(pidA, "alpha")
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_.username))
+        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
       } yield assertTrue(result.isEmpty)
     }
 
@@ -111,7 +120,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         client <- fakeChessComClient(responses)
         _      <- insertPlayer(pidA, "newa")
         _      <- insertPlayer(pidB, "alpha")
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_.username))
+        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
       } yield assertTrue(result.contains(Username("newa")))
     }
 
@@ -124,30 +133,30 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(responses)
         _      <- insertRenamed(pidA, "alpha", "newa")
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_.username))
+        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
       } yield assertTrue(result.contains(Username("newa")))
     }
 
   private def testTierAAmbiguousSnapshotWithoutHint =
-    test("Tier A: no hint AND several former holders of the name → None (ambiguous)") {
+    test("Tier A: no hint AND several former holders of the name → the 404 stands (ambiguous)") {
       for {
         client <- fakeChessComClient(Map.empty)
         _      <- insertRenamed(pidA, "shared", "currentA")
         _      <- insertRenamed(pidB, "shared", "currentB")
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("shared"), None).map(_.map(_.username))
-      } yield assertTrue(result.isEmpty)
+        exit   <- UsernameRenameResolver.fetchOrRecover(client, Username("shared")).exit
+      } yield assertTrue(reportedMissing(exit))
     }
 
   private def testTierASoleFormerHolderHoldingNoName =
-    test("Tier A: the sole former holder holds no name now → None, never the name it last stored") {
+    test("Tier A: the sole former holder holds no name now → the 404 stands, never the name it last stored") {
       // pidA held alpha, then beta, which pidB has since taken, so pidA holds no name while its row still stores beta.
       for {
         client <- fakeChessComClient(Map.empty)
         _      <- insertRenamed(pidA, "alpha", "beta")
         _      <- insertPlayer(pidB, "beta")
         // No hint, no Tier B.
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), None).map(_.map(_.username))
-      } yield assertTrue(result.isEmpty)
+        exit <- UsernameRenameResolver.fetchOrRecover(client, Username("alpha")).exit
+      } yield assertTrue(reportedMissing(exit))
     }
 
   private def testVerificationFailureReturnsNone =
@@ -156,7 +165,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(responses = Map.empty, failures = Set("newa"))
         _      <- insertRenamed(pidA, "alpha", "newa")
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_.username))
+        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
       } yield assertTrue(result.isEmpty)
     }
 
@@ -167,8 +176,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         _      <- insertRenamed(pidA, "alpha", "newa")
         base   <- ZIO.service[PostgresClient]
         (failing, _) = FailOnceDataSource.rig(base, transient = false)
-        exit <- UsernameRenameResolver
-          .resolveAndVerify(client, Username("alpha"), Some(pidA))
+        exit <- verifyHinted(client, Username("alpha"), pidA)
           .provideEnvironment(ZEnvironment(failing))
           .exit
       } yield assertTrue(exit.causeOption.flatMap(_.failureOption).exists(_.isInstanceOf[SQLException]))
@@ -179,7 +187,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(Map.empty, unreportedNotFound = Set("player/newa"))
         _      <- insertRenamed(pidA, "alpha", "newa")
-        exit   <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).exit
+        exit   <- verifyHinted(client, Username("alpha"), pidA).exit
       } yield assertTrue(exit.isFailure)
     }
 
@@ -188,12 +196,36 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(Map.empty, unreportedNotFound = Set("player/newa"))
         _      <- insertRenamed(pidA, "alpha", "newa")
-        exit   <- UsernameRenameResolver.fetchOrRecover(client, Username("alpha"), Some(pidA)).exit
+        exit   <- UsernameRenameResolver.fetchOrRecover(client, Username("alpha")).exit
         errorOption = exit.causeOption.flatMap(_.failureOption)
       } yield assertTrue(
         errorOption.exists(!_.isInstanceOf[ReportedNotFound]),
         errorOption.exists(_.getMessage.contains("newa"))
       )
+    }
+
+  private def testFetchOrRecoverReadsUnderTheName =
+    test("fetchOrRecover: a name that answers is read under that name") {
+      // alpha's former holder is on record too, so only reading the name itself gives this answer.
+      val responses = Map(
+        "player/alpha" -> apiPlayerJson(PlayerId.unwrap(pidB), "alpha"),
+        "player/newa"  -> apiPlayerJson(PlayerId.unwrap(pidA), "newa")
+      )
+      for {
+        client <- fakeChessComClient(responses)
+        _      <- insertRenamed(pidA, "alpha", "newa")
+        read   <- UsernameRenameResolver.fetchOrRecover(client, Username("alpha"))
+      } yield assertTrue(read.isInstanceOf[ProfileRead.UnderName], read.apiPlayer.playerId == pidB)
+    }
+
+  private def testFetchOrRecoverMarksTheFormerHolder =
+    test("fetchOrRecover: a reported 404 with one former holder is marked as that holder's, from our records") {
+      val responses = Map("player/newa" -> apiPlayerJson(PlayerId.unwrap(pidA), "newa"))
+      for {
+        client <- fakeChessComClient(responses)
+        _      <- insertRenamed(pidA, "alpha", "newa")
+        read   <- UsernameRenameResolver.fetchOrRecover(client, Username("alpha"))
+      } yield assertTrue(read.isInstanceOf[ProfileRead.OfFormerHolder], read.apiPlayer.playerId == pidA)
     }
 
   private def testVerificationPlayerIdMismatchReturnsNone =
@@ -205,19 +237,21 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       for {
         client <- fakeChessComClient(responses)
         _      <- insertRenamed(pidA, "alpha", "newa")
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_.username))
+        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
       } yield assertTrue(result.isEmpty)
     }
 
   private def testVerificationWithoutHintChecksTheFormerHolder =
-    test("Verification: without a hint, a candidate answering for another than the name's sole former holder → None") {
+    test(
+      "Verification: without a hint, a candidate answering for another than the name's sole former holder → the 404 stands"
+    ) {
       // pidA held alpha, then newa, which now answers for pidB: pidA renamed again and pidB took the freed name.
       val responses = Map(s"player/newa" -> apiPlayerJson(PlayerId.unwrap(pidB), "newa"))
       for {
         client <- fakeChessComClient(responses)
         _      <- insertRenamed(pidA, "alpha", "newa")
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), None)
-      } yield assertTrue(result.isEmpty)
+        exit   <- UsernameRenameResolver.fetchOrRecover(client, Username("alpha")).exit
+      } yield assertTrue(reportedMissing(exit))
     }
 
   private def testTierBBoardEndpointResolves =
@@ -257,7 +291,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         _ <- PlayerMatchRef.upsert(
           PlayerMatchRef(playerId = pidA, matchId = matchId, isLive = false, isTeam1 = true, boardIdx = 1)
         )
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_.username))
+        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
       } yield assertTrue(result.contains(Username("newa")))
     }
 
@@ -304,7 +338,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         _ <- PlayerMatchRef.upsert(
           PlayerMatchRef(playerId = pidA, matchId = matchId, isLive = false, isTeam1 = true, boardIdx = 1)
         )
-        result <- UsernameRenameResolver.resolveAndVerify(client, Username("alpha"), Some(pidA)).map(_.map(_.username))
+        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
       } yield assertTrue(result.contains(Username("newa")))
     }
 
@@ -323,7 +357,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
         client <- fakeChessComClient(responses)
         _      <- insertRenamed(pidA, "alpha", "newa")
         _      <- insertPlayer(pidB, "alpha")
-        result <- UsernameRenameResolver.resolveAndReconcile(client, Username("alpha"), Some(pidA))
+        result <- UsernameRenameResolver.resolveAndReconcile(client, Username("alpha"), pidA)
         post   <- Player.selectId(pidA).someOrFailException
       } yield assertTrue(
         result.exists(ap => ap.username == Username("newa") && ap.playerId == pidA),

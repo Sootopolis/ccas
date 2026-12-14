@@ -7,7 +7,7 @@ import zio.{IO, Promise, RIO, UIO, URIO, ZIO}
 
 import RecruitmentStatsHelpers.*
 
-import ccas.analysis.apps.{withClubSlugRenameRecovery, withPlayerRenameRecovery, UsernameRenameResolver}
+import ccas.analysis.apps.{withClubSlugRenameRecovery, withPlayerRenameRecovery}
 import ccas.analysis.apps.clubdata.ClubAdminResolver
 import ccas.analysis.tables.*
 import ccas.analysis.tables.PlayerRecruitmentCache.StatsWindowDays
@@ -35,7 +35,7 @@ private[recruitment] object RecruitmentFilterDefs {
   ): RIO[PostgresClient, (Username, A)] = {
     def fetchUnder(username: Username): RIO[PostgresClient, (Username, A)] = fetch(username).map((username, _))
     fetchUnder(env.candidate.username)
-      .withPlayerRenameRecovery(env.run.client, env.candidate.username, Some(playerId))(fetchUnder)
+      .withPlayerRenameRecovery(env.run.client, env.candidate.username, playerId)(fetchUnder)
   }
 
   // A fresh row keeps its older date, which undersells a figure written now but never oversells one; a stale row is
@@ -64,10 +64,10 @@ private[recruitment] object RecruitmentFilterDefs {
   object FetchAndCheckPlayer extends RecruitmentFilter {
     def apply(env: FilterEnv): RIO[PostgresClient, FilterResult] =
       for {
-        // Use fetchOrRecover (no resolver-side reconcile). RecruitmentPersistence.persistCandidateResults handles the
-        // actual Player table writes based on `isNewPlayer`, so a single transactional write covers both rename
-        // archival (existingPlayerOption.isDefined) and fresh insert.
-        apiPlayer            <- UsernameRenameResolver.fetchOrRecover(env.run.client, env.candidate.username)
+        // No rename recovery: with no player id, it could only guess the candidate is the name's former holder, and the
+        // candidate's source lists them under their current name next run (#634). The Player write is
+        // RecruitmentPersistence's, by `isNewPlayer`.
+        apiPlayer            <- env.run.client.getUncached[ApiPlayer](ApiPlayer.getUrl(env.candidate.username))
         existingPlayerOption <- Player.selectId(apiPlayer.playerId)
 
         // Load existing cache

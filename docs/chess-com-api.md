@@ -34,6 +34,10 @@ A player can rename back to a name they held before, so a former name is not a d
 
 *2026-12-13 ([#629](https://github.com/Sootopolis/ccas/issues/629)).*
 
+A club's admin list can go on naming an admin's old name after the rename, in one case for 1.7 hours or more, while the name itself 404s. So an admin-list name that 404s is most often an admin we know under their new name, but nothing in the response says which; take it as theirs only where something else ties them to that club ([0010](adr/0010-rename-recovery-for-usernames-and-club-slugs.md), superseded in part).
+
+*Inferred, not reproduced, 2026-12-14 ([#634](https://github.com/Sootopolis/ccas/issues/634)): from 2026-11-14 to 12-11, 10 player names 404'd while ClubData read admin lists, each 2 minutes to 1.7 hours after another source had shown its holder's new name; all 10 holders were admins, of 2 to 38 clubs each.*
+
 ## Clubs
 
 ### A member list shows each active member's current membership

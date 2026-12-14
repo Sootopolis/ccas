@@ -313,7 +313,7 @@ private[history] object HistorySeeding {
             changed => seedMatchesFromPlayerMatches(clubId, clubSlug, excludeMatchIds, changed.value).zipLeft(stamp)
         )
       }
-    fetch(username).withPlayerRenameRecovery(client, username, Some(playerId))(fetch)
+    fetch(username).withPlayerRenameRecovery(client, username, playerId)(fetch)
   }
 
   private def insertPendingMatches(items: Iterable[HistoryPendingMatch]): RIO[PostgresClient, Unit] =

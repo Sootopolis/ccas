@@ -40,6 +40,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     failedEvaluationLeavesStoredNameAlone,
     gatherClubCandidatesRecoversViaTierBMatchRef,
     recruitConfirmsRenamedCandidateById,
+    recruitDoesNotTakeAMissingNameAsItsFormerHolder,
     recruitConfirmsCandidatesSharingAHandleById,
     twoNamesInTurnWriteAndFindOnce,
     twoNamesAtOnceWriteAndFindOnce,
@@ -55,6 +56,10 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
   private val pid    = pid0 // PlayerId(200) per RecruitmentTestSupport
 
   private val freshProfile = Map("player/alice-new" -> apiPlayerJson(200, "alice-new"))
+
+  // Chess.com answering the name the player left with the profile they hold now: how a run meets one player under two
+  // names, since a name reported missing is no longer taken as its former holder's (#634).
+  private val oldNameAnswersFresh = freshProfile + ("player/alice-old" -> apiPlayerJson(200, "alice-new"))
 
   /** The profile lags the rename and still answers under alice-old, while the endpoints after it have moved on. */
   private val laggingProfile = Map(
@@ -432,7 +437,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
   // --- Confirmation ---
 
   private def recruitConfirmsRenamedCandidateById = test(
-    "recruit: a candidate found under a renamed-away handle is confirmed by player id and logged under the verified handle"
+    "recruit: a candidate whose handle answers with another name is confirmed by player id and logged under that name"
   ) {
     val joined = TestTimes.t0.getEpochSecond
     val responses = Map(
@@ -441,12 +446,13 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
       "club/source-club"         -> apiClubJson(sourceClubId.value, "source-club"),
       "club/source-club/members" -> apiClubMembersJson(List(("alice-old", joined))),
       "player/existing"          -> apiPlayerJson(199, "existing"),
-      "player/alice-new"         -> apiPlayerJson(200, "alice-new")
+      "player/alice-new"         -> apiPlayerJson(200, "alice-new"),
+      "player/alice-old"         -> apiPlayerJson(200, "alice-new")
     )
     for {
       _       <- seedRenameHistory
       _       <- seedCriteria(makeCriteria())
-      client  <- fakeChessComClient(responses = responses, failures = Set("alice-old"))
+      client  <- fakeChessComClient(responses = responses)
       run     <- runRecruit(client, sourceClubs = List(ClubSlug("source-club")))
       invited <- RecruitmentCandidate.selectInvitedByRun(run.runId)
       logged  <- ZTestLogger.logOutput.map(_.map(_.message()))
@@ -457,6 +463,28 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
       !logged.contains("  alice-old")
     )
   }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
+
+  // alice-old is reported missing and alice-new is the only player our records show held it; nothing ties the source
+  // club's alice-old to them, so no one is evaluated in its place (#634).
+  private def recruitDoesNotTakeAMissingNameAsItsFormerHolder =
+    test("recruit: a candidate whose name 404s is not evaluated as its former holder") {
+      val joined = TestTimes.t0.getEpochSecond
+      val responses = Map(
+        s"club/$clubSlug"          -> apiClubJson(clubId.value, clubSlug.value),
+        s"club/$clubSlug/members"  -> apiClubMembersJson(List(("existing", joined))),
+        "club/source-club"         -> apiClubJson(sourceClubId.value, "source-club"),
+        "club/source-club/members" -> apiClubMembersJson(List(("alice-old", joined))),
+        "player/existing"          -> apiPlayerJson(199, "existing"),
+        "player/alice-new"         -> apiPlayerJson(200, "alice-new")
+      )
+      for {
+        _      <- seedRenameHistory
+        _      <- seedCriteria(makeCriteria())
+        client <- fakeChessComClient(responses = responses, failures = Set("alice-old"))
+        run    <- runRecruit(client, sourceClubs = List(ClubSlug("source-club")))
+        rows   <- RecruitmentCandidate.selectByRun(run.runId)
+      } yield assertTrue(run.candidatesFound == 0, rows.isEmpty)
+    }
 
   // #254 step 5b: a handle can pass from one candidate to another within a run, the second answering under the handle
   // the first was verified holding. Each is confirmed as the player its profile fetch verified; confirming by handle
@@ -488,7 +516,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     test("evaluateCandidate: a player listed under an old and then a current name is written and found once") {
       for {
         runId  <- seedRenameHistoryAndRun
-        client <- fakeChessComClient(responses = freshProfile, failures = Set("alice-old"))
+        client <- fakeChessComClient(responses = oldNameAnswersFresh)
         found  <- evalCandidates(client, runId, List(staleU, freshU), makeCriteria())
         rows   <- RecruitmentCandidate.selectByRun(runId)
       } yield assertTrue(
@@ -501,7 +529,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     test("evaluateCandidate: a player's two names evaluated at once are written and found once") {
       for {
         runId  <- seedRenameHistoryAndRun
-        client <- fakeChessComClient(responses = freshProfile, failures = Set("alice-old"))
+        client <- fakeChessComClient(responses = oldNameAnswersFresh)
         runCtx <- runContext(client)
         filters = RecruitmentFilters.buildFilterChain(runCtx.criteria)
         found <- ZIO.foreachPar(List(staleU, freshU))(RecruitmentFilters.evaluateCandidate(runId, _, runCtx, filters))
@@ -529,8 +557,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
         )
       )
       client <- fakeChessComClient(
-        responses = freshProfile + ("player/alice-new/stats" -> "NOT VALID JSON"),
-        failures = Set("alice-old")
+        responses = oldNameAnswersFresh + ("player/alice-new/stats" -> "NOT VALID JSON")
       )
       found <- evalCandidates(client, runId, List(staleU), makeCriteria())
       rows  <- RecruitmentCandidate.selectByRun(runId)
@@ -551,12 +578,13 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
         "club/source-club"         -> apiClubJson(sourceClubId.value, "source-club"),
         "club/source-club/members" -> apiClubMembersJson(List(("alice-old", joined), ("alice-new", joined))),
         "player/existing"          -> apiPlayerJson(199, "existing"),
-        "player/alice-new"         -> apiPlayerJson(200, "alice-new")
+        "player/alice-new"         -> apiPlayerJson(200, "alice-new"),
+        "player/alice-old"         -> apiPlayerJson(200, "alice-new")
       )
       for {
         _      <- seedRenameHistory
         _      <- seedCriteria(makeCriteria())
-        client <- fakeChessComClient(responses = responses, failures = Set("alice-old"))
+        client <- fakeChessComClient(responses = responses)
         run    <- runRecruit(client, sourceClubs = List(ClubSlug("source-club")))
         rows   <- RecruitmentCandidate.selectByRun(run.runId)
       } yield assertTrue(

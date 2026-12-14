@@ -2,7 +2,7 @@ package ccas.analysis.apps.clubdata
 
 import zio.{RIO, ZIO}
 
-import ccas.analysis.apps.{PlayerUpdater, UsernameRenameResolver}
+import ccas.analysis.apps.{PlayerUpdater, ProfileRead, UsernameRenameResolver}
 import ccas.analysis.tables.{ClubAdmin, PlayerName}
 import ccas.api.misc.subtypes.{ClubId, PlayerId, Username}
 import ccas.api.player.ApiPlayer
@@ -27,12 +27,12 @@ object ClubAdminResolver {
   }
 
   /** Resolves a club's admin usernames to player ids and stores them. A name no player holds now takes its profile from
-    * `profileOption`, read by the caller moments before, or else fetches it, with rename recovery on a reported 404;
-    * the player is reconciled via [[PlayerUpdater.reconcile]], and a reported 404 with no rename found means the admin
-    * is gone. A fully resolved list replaces the club's admins when it differs from `existingAdminIds`. While a look-up
-    * fails any other way, the admins that resolved are added, and a stored admin missing from the list is removed only
-    * once their profile shows they hold another name and they never held an unresolved one, which may be theirs (#583,
-    * #593). A network outage fails the call.
+    * `profileOption`, read by the caller moments before, or else fetches it, with rename recovery on a reported 404
+    * that finds only an admin already on record (#634); the player is reconciled via [[PlayerUpdater.reconcile]], and a
+    * reported 404 with no rename taken means the admin is gone. A fully resolved list replaces the club's admins when
+    * it differs from `existingAdminIds`. While a look-up fails any other way, the admins that resolved are added, and
+    * a stored admin missing from the list is removed only once their profile shows they hold another name and they
+    * never held an unresolved one, which may be theirs (#583, #593). A network outage fails the call.
     */
   def resolveAndPersistAdmins(
     client: ChessComClient,
@@ -48,7 +48,7 @@ object ClubAdminResolver {
       for {
         knownByUsername <- PlayerName.selectCurrentHolders(adminUsernames)
         lookups <- ZIO.foreach((adminUsernames -- knownByUsername.keySet).toList) { username =>
-          lookUpAdmin(client, username, profileOption.filter(_.username == username))
+          lookUpAdmin(client, username, existingAdminIds, profileOption.filter(_.username == username))
         }
         resolved   = knownByUsername.values.toSet ++ lookups.collect { case Lookup.Found(playerId) => playerId }
         unresolved = lookups.collect { case Lookup.Failed(username) => username }.toSet
@@ -93,21 +93,40 @@ object ClubAdminResolver {
   private def lookUpAdmin(
     client: ChessComClient,
     username: Username,
+    existingAdminIds: Set[PlayerId],
     knownOption: Option[ApiPlayer]
   ): RIO[PostgresClient, Lookup] =
-    knownOption.fold(findAndReconcile(client, username))(reconcile).catchAll { error =>
+    knownOption.fold(findAndReconcile(client, username, existingAdminIds))(reconcile).catchAll { error =>
       ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username': ${error.safeMessage}")
         .as(Lookup.Failed(username))
     }
 
-  private def findAndReconcile(client: ChessComClient, username: Username): RIO[PostgresClient, Lookup] =
+  /** A name reported missing is taken as its only former holder's only if they are this club's admin already: a list
+    * can name an admin's old name for a while after a rename, but nothing ties anyone else to it (#634).
+    */
+  private def findAndReconcile(
+    client: ChessComClient,
+    username: Username,
+    existingAdminIds: Set[PlayerId]
+  ): RIO[PostgresClient, Lookup] =
     for {
       // Only a reported 404 is absence: any other 404 is a failure, not an answer (ADR 0019).
-      apiPlayerOption <- UsernameRenameResolver.fetchOrRecover(client, username).asSome.catchSome {
+      readOption <- UsernameRenameResolver.fetchOrRecover(client, username).asSome.catchSome {
         case _: ReportedNotFound => ZIO.none
       }
-      lookup <- apiPlayerOption match {
-        case Some(apiPlayer) => reconcile(apiPlayer)
+      lookup <- readOption match {
+        case Some(read) =>
+          read match {
+            case ProfileRead.UnderName(apiPlayer) => reconcile(apiPlayer)
+            case ProfileRead.OfFormerHolder(apiPlayer) =>
+              if (existingAdminIds.contains(apiPlayer.playerId)) { reconcile(apiPlayer) }
+              else {
+                ZIO.logInfo(
+                  s"[ClubAdminResolver] Admin '$username' is gone (404): its only former holder in our records, now " +
+                    s"'${apiPlayer.username}', is not on record as this club's admin"
+                ).as(Lookup.Gone)
+              }
+          }
         case None =>
           ZIO.logInfo(s"[ClubAdminResolver] Admin '$username' is gone (404, no rename found)").as(Lookup.Gone)
       }

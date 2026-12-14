@@ -51,7 +51,7 @@ private[recruitment] object RecruitmentStatsHelpers {
         case None =>
           ZIO.foreachPar(months) { ym =>
             fetchMonth(username, ym)
-              .withPlayerRenameRecovery(client, username, Some(playerIdHint))(uname => fetchMonth(uname, ym))
+              .withPlayerRenameRecovery(client, username, playerIdHint)(uname => fetchMonth(uname, ym))
           }.map { fetched =>
             // Each month recovers on its own, so any that did answered under the current handle.
             val (unames, archives) = fetched.unzip

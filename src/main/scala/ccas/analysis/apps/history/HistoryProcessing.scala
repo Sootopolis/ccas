@@ -7,11 +7,12 @@ import zio.http.URL
 
 import HistoryUtils.*
 
-import ccas.analysis.apps.{ClubSlugRenameResolver, PlayerUpdater, UsernameRenameResolver}
+import ccas.analysis.apps.{ClubSlugRenameResolver, PlayerUpdater}
 import ccas.analysis.tables.*
 import ccas.api.clubmatch.{ApiDailyMatch, ApiLiveMatch, ApiMatchBoard}
 import ccas.api.clubmatch.ApiDailyMatch.*
 import ccas.api.misc.subtypes.*
+import ccas.api.player.ApiPlayer
 import ccas.utils.{ApiConcurrency, OncePerKey, ProgressBar, ProgressDisplay}
 import ccas.utils.client.{ApiResponseBody, ReportedNotFound}
 import ccas.utils.errors.safeMessage
@@ -555,7 +556,8 @@ private[history] object HistoryProcessing {
 
   /** Resolves a username to a PlayerId, checking the in-memory cache first and otherwise discovering the player via the
     * API. A player on our team was a member, so one the run did not start from has their match list crawled, once,
-    * whichever team they were first met on. Returns None for unresolvable players (closed/deleted accounts).
+    * whichever team they were first met on. Returns None for a player it cannot resolve, such as one renamed away,
+    * whom the next run's retry looks for on a daily match's board.
     */
   private[history] def resolvePlayerId(
     ctx: ProcessingContext,
@@ -597,11 +599,12 @@ private[history] object HistoryProcessing {
     key: String
   ): RIO[ProgressDisplay & PostgresClient, Option[DiscoveredPlayer]] = {
     val work = for {
-      apiPlayer <- UsernameRenameResolver.fetchOrRecover(ctx.client, username)
-      // Resolver's verification fetch authenticated apiPlayer; no double-reconcile.
-      isNew <- withTransaction(PlayerUpdater.reconcile(apiPlayer))
-      _     <- ctx.knownPlayers.update(_ + (key -> apiPlayer.playerId))
-      _     <- ZIO.whenDiscard(isNew)(ctx.playersDiscovered.update(_ + 1))
+      // No rename recovery: a daily board whose name is reported missing is left to the next run's retry, which reads
+      // who played it from the board rather than guessing from our records; a live match stores no boards (#634).
+      apiPlayer <- ctx.client.getUncached[ApiPlayer](ApiPlayer.getUrl(username))
+      isNew     <- withTransaction(PlayerUpdater.reconcile(apiPlayer))
+      _         <- ctx.knownPlayers.update(_ + (key -> apiPlayer.playerId))
+      _         <- ZIO.whenDiscard(isNew)(ctx.playersDiscovered.update(_ + 1))
     } yield Some(DiscoveredPlayer(apiPlayer.playerId, apiPlayer.username))
 
     // On a failure: log once, count once, and answer None, so fibers awaiting the same player get None rather than
