@@ -547,7 +547,7 @@ object TestMembershipAppPure extends ZIOSpecDefault {
       conflict = MemberRowConflict.SameStart(ritasRow),
       unreported = Chunk.empty
     )
-    val bUnread = UnreadEntry(Username("sid"), Times.t0, heldByOption = None, reason = "a reason")
+    val bUnread = UnreadEntry(Username("sid"), Times.t0, candidateOption = None, reason = "a reason")
     val phaseB = nothingListed.copy(
       changes = Chunk(bChange),
       newPlayers = Chunk(bPlayer),

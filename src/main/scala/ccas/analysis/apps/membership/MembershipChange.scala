@@ -119,13 +119,14 @@ object MembershipChange {
     }
   }
 
-  /** A roster entry under a name not taken on trust, whose profile this run could not read, so nothing is
-    * stored for it and the next run reads it again (ADR 0036). `heldByOption` is the player we hold the name for.
+  /** A roster entry under a name not taken on trust, whose profile this run could not read, or could not tie to the
+    * entry, so nothing is stored for it and the next run reads it again (ADR 0036). `candidateOption` is the player the
+    * entry may be: the one we hold the name for, or the former holder rename recovery found (#631).
     */
   final case class UnreadEntry(
     username: Username,
     joinedAt: Instant,
-    heldByOption: Option[PlayerId],
+    candidateOption: Option[PlayerId],
     reason: String
   )
 

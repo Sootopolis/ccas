@@ -43,7 +43,7 @@ object UsernameRenameResolver {
     staleUsername: Username,
     playerIdHint: Option[PlayerId],
     tournamentFallback: Boolean = true
-  ): RIO[PostgresClient, Option[(Username, ApiPlayer)]] =
+  ): RIO[PostgresClient, Option[ApiPlayer]] =
     resolveCandidate(staleUsername, playerIdHint, client, tournamentFallback).flatMap {
       case None            => ZIO.none
       case Some(candidate) => verify(client, candidate)
@@ -58,10 +58,10 @@ object UsernameRenameResolver {
     staleUsername: Username,
     playerIdHint: Option[PlayerId],
     tournamentFallback: Boolean = true
-  ): RIO[PostgresClient, Option[(Username, ApiPlayer)]] =
+  ): RIO[PostgresClient, Option[ApiPlayer]] =
     resolveAndVerify(client, staleUsername, playerIdHint, tournamentFallback).tap {
-      case Some((_, apiPlayer)) => withTransaction(PlayerUpdater.reconcile(apiPlayer))
-      case None                 => ZIO.unit
+      case Some(apiPlayer) => withTransaction(PlayerUpdater.reconcile(apiPlayer))
+      case None            => ZIO.unit
     }
 
   /** Convenience: fetches `/pub/player/{username}` and falls back to rename recovery on 404. Returns the verified
@@ -75,10 +75,7 @@ object UsernameRenameResolver {
     playerIdHint: Option[PlayerId] = None
   ): RIO[PostgresClient, ApiPlayer] =
     client.getUncached[ApiPlayer](ApiPlayer.getUrl(username)).catchSome { case e: ReportedNotFound =>
-      resolveAndVerify(client, username, playerIdHint).flatMap {
-        case Some((_, apiPlayer)) => ZIO.succeed(apiPlayer)
-        case None                 => ZIO.fail(e)
-      }
+      resolveAndVerify(client, username, playerIdHint).someOrFail(e)
     }
 
   /** Board-keyed entry point used by `HistorySeeding.retryUnresolvedPlayers`. Given a stale username plus the board
@@ -252,10 +249,10 @@ object UsernameRenameResolver {
   private def verify(
     client: ChessComClient,
     candidate: Candidate
-  ): RIO[Any, Option[(Username, ApiPlayer)]] =
-    client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(candidate.username)).map { apiPlayerOption =>
-      apiPlayerOption.filter(_.playerId == candidate.playerId).map(p => (p.username, p))
-    }
+  ): RIO[Any, Option[ApiPlayer]] =
+    client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(candidate.username)).map(
+      _.filter(_.playerId == candidate.playerId)
+    )
 }
 
 /** Adds a `withPlayerRenameRecovery` combinator that wraps any 404-prone effect with the resolver and a caller-
@@ -271,7 +268,8 @@ extension [R, A](self: ZIO[R, Throwable, A])
   )(retryWith: Username => ZIO[R, Throwable, A]): ZIO[R & PostgresClient, Throwable, A] =
     self.catchSome { case e: ReportedNotFound =>
       UsernameRenameResolver.resolveAndReconcile(client, stale, playerIdHint).flatMap {
-        case Some((fresh, _)) =>
+        case Some(apiPlayer) =>
+          val fresh = apiPlayer.username
           ZIO.logInfo(s"  Rename recovered: $stale → $fresh; retrying") *> retryWith(fresh)
         case None => ZIO.fail(e)
       }

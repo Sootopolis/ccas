@@ -731,10 +731,12 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       )
     } yield result
 
-  /** Whether `result` classified bob alone, leaving the one entry it could not read, `name`, held by `heldByOption`. */
-  private def leftUnread(result: MembershipClassify.PhaseBResult, name: String, heldByOption: Option[PlayerId]) =
-    result.unread.map(entry => (entry.username, entry.joinedAt, entry.heldByOption)) ==
-      Chunk((Username(name), Times.t1, heldByOption)) &&
+  /** Whether `result` classified bob alone, leaving the one entry it could not read, `name`, which may be
+    * `candidateOption`.
+    */
+  private def leftUnread(result: MembershipClassify.PhaseBResult, name: String, candidateOption: Option[PlayerId]) =
+    result.unread.map(entry => (entry.username, entry.joinedAt, entry.candidateOption)) ==
+      Chunk((Username(name), Times.t1, candidateOption)) &&
       result.resolvedIds == Set(pid1) &&
       (result.changes ++ result.newPlayers ++ result.newMemberships ++ result.updatedPlayers).isEmpty
 
@@ -764,7 +766,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     test("a member listed under the name we hold at a later join is left unread, held by them, if it cannot be read") {
       classifyBobAt(Times.t1).map { result =>
         assertTrue(
-          result.unread.map(entry => (entry.username, entry.joinedAt, entry.heldByOption)) ==
+          result.unread.map(entry => (entry.username, entry.joinedAt, entry.candidateOption)) ==
             Chunk((listedBob.username, Times.t1, Some(pid1))),
           result.resolvedIds.isEmpty,
           (result.changes ++ result.newMemberships ++ result.closedMemberships).isEmpty
@@ -1383,7 +1385,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       } yield assertTrue(
         readCount == 0,
         result.changes.flatMap(_.changes) == uncheckedIn(result),
-        uncheckedIn(result).forall(_.reason.contains("could not read whose it is")),
+        uncheckedIn(result).forall(_.reason.contains("could not tell whose it is")),
         result.uncheckedMemberships == Chunk(openRow(pid0).copy(lastListed = Some(rosterBefore))),
         result.closedMemberships.isEmpty
       )
@@ -1400,7 +1402,11 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testRejoinPersistsBothRows,
     testAFormerMemberListedAgainIsReadBeforeTheyRejoin,
     testAMemberListedOnlyUnderAFormerNameKeepsTheirName,
-    testAFormerMemberListedUnderAFormerNameRejoinsUnderTheirName,
+    testARecoveredNameAtAnotherJoinPlacesNoRejoin,
+    testARecoveredNameOpensNoMembershipForAPlayerWithNoRows,
+    testASittingMemberARecoveredNameMayBeIsHeldUnchecked,
+    testARecoveredNameBeforeTheMembershipsStartReportsNoConflict,
+    testARecoveredNameAtAnEndedMembershipsStartReopensIt,
     testAFormerMembersNameThatPassedReopensNoMembershipOfTheirs,
     testAMembersNameThatPassedToANewcomerRecordsTheNewcomer,
     testAnEarlierJoinUnderAHeldNameGoesToItsNewHolder,
@@ -1871,7 +1877,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         rows   <- ClubMember.selectClub(clubId)
       } yield assertTrue(
         rows == List(ended),
-        result.unread.map(_.heldByOption) == Chunk(Some(pid4)),
+        result.unread.map(_.candidateOption) == Chunk(Some(pid4)),
         result.settlement.hidden.isEmpty
       )
     }
@@ -1960,15 +1966,15 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       )
     }
 
-  // pam held "pam-old", then "pam", which another job recorded. The roster lists her only as "pam-old", which 404s, so
-  // rename recovery finds her profile under "pam" (#629). Besides `expect`, she keeps "pam" and the run names no rename
-  // back to "pam-old"; the report names the one to "pam" as another job's.
-  private def pamListedAsPamOld(row: ClubMember, listedSince: Instant)(
+  // pam held "pam-old", then "pam", which another job recorded. The roster lists only "pam-old", which 404s, so
+  // rename recovery finds her profile under "pam" (#629). Besides `expect`, she keeps "pam" and the run names no
+  // rename back to "pam-old"; the report names the one to "pam" as another job's.
+  private def pamListedAsPamOld(rows: List[ClubMember], listedSince: Instant)(
     expect: (ReconciliationResult, List[ClubMember]) => TestResult
   ) = {
     val routes = clubRoutes(roster = List("pam-old" -> listedSince), profiles = Map(profileOf(pid0, "pam")))
     for {
-      _       <- seedDb(players = List(activePlayer(pid0, "pam-old")), members = List(row))
+      _       <- seedDb(players = List(activePlayer(pid0, "pam-old")), members = rows)
       _       <- renamedElsewhere(pid0, "pam")
       result  <- reconcileWith(routes, RunTrigger.Cli)
       rows    <- ClubMember.selectClub(clubId)
@@ -1981,17 +1987,65 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
   private def testAMemberListedOnlyUnderAFormerNameKeepsTheirName =
     test("a member listed only under a former name keeps the name their profile gives, with no rename") {
       val row = openRow(pid0)
-      pamListedAsPamOld(row, Times.t0)((_, rows) => assertTrue(rows == List(row)))
+      pamListedAsPamOld(List(row), Times.t0)((_, rows) => assertTrue(rows == List(row)))
     }
 
-  private def testAFormerMemberListedUnderAFormerNameRejoinsUnderTheirName =
-    test("a former member listed again under a former name rejoins under the name their profile gives") {
-      val ended  = endedRow(playerId = pid0, since = Times.t0, until = Times.t1)
-      val rejoin = Rejoined(Times.t2, PreviousMembership.Recorded(lastSeen = Times.t0, until = Times.t1))
-      pamListedAsPamOld(ended, Times.t2) { (result, rows) =>
+  // The roster's "pam-old" may be whoever took the name after pam: only her membership's start ties it to her (#631).
+  private def leftUnreadHeldByPam(result: ReconciliationResult) =
+    result.unread.map(entry => (entry.username, entry.candidateOption)) == Chunk((Username("pam-old"), Some(pid0)))
+
+  private def pamsChanges(result: ReconciliationResult) = result.changes.filter(_.playerId == pid0).flatMap(_.changes)
+
+  private def testARecoveredNameAtAnotherJoinPlacesNoRejoin =
+    test(
+      "a name recovered to a former member, at a join that is not their membership's start, places no rejoin and " +
+        "stands unread"
+    ) {
+      val ended = endedRow(playerId = pid0, since = Times.t0, until = Times.t1)
+      pamListedAsPamOld(List(ended), Times.t2) { (result, rows) =>
+        assertTrue(rows == List(ended), leftUnreadHeldByPam(result), pamsChanges(result).isEmpty)
+      }
+    }
+
+  private def testARecoveredNameOpensNoMembershipForAPlayerWithNoRows =
+    test("a name recovered to a player with no rows in the club opens no membership for them") {
+      pamListedAsPamOld(Nil, Times.t2) { (result, rows) =>
+        assertTrue(rows.isEmpty, leftUnreadHeldByPam(result), pamsChanges(result).isEmpty)
+      }
+    }
+
+  private def testASittingMemberARecoveredNameMayBeIsHeldUnchecked =
+    test("a sitting member a recovered name may be, listed at another join, is held unchecked, not closed") {
+      pamListedAsPamOld(List(openRow(pid0)), Times.t2) { (result, rows) =>
         assertTrue(
-          result.changes.exists(summary => summary.username == Username("pam") && summary.changes == Chunk(rejoin)),
-          rows.toSet == Set(ended, ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t2))
+          rows.map(row => (row.since, row.until, row.lastListed.nonEmpty)) == List((Times.t0, None, true)),
+          leftUnreadHeldByPam(result),
+          pamsChanges(result).exists(_.isInstanceOf[Unchecked]),
+          !pamsChanges(result).exists(_.isInstanceOf[LeftClub])
+        )
+      }
+    }
+
+  private def testARecoveredNameBeforeTheMembershipsStartReportsNoConflict =
+    test("a name recovered to a member, listed before their membership's start, reports no join conflict") {
+      pamListedAsPamOld(List(ClubMember.joined(clubId = clubId, playerId = pid0, since = Times.t1)), Times.t0) {
+        (result, rows) =>
+          assertTrue(
+            rows.map(row => (row.since, row.until)) == List((Times.t1, None)),
+            leftUnreadHeldByPam(result),
+            result.unsettledJoins.isEmpty
+          )
+      }
+    }
+
+  private def testARecoveredNameAtAnEndedMembershipsStartReopensIt =
+    test("a name recovered to a former member, listed at their ended membership's start, reopens it") {
+      val ended = endedRow(playerId = pid0, since = Times.t0, until = Times.t1)
+      pamListedAsPamOld(List(ended), Times.t0) { (result, rows) =>
+        assertTrue(
+          rows == List(ended.copy(lastSeen = None, until = None)),
+          result.unread.isEmpty,
+          pamsChanges(result).exists(_.isInstanceOf[Reopened])
         )
       }
     }

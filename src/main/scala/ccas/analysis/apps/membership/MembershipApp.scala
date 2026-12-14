@@ -188,9 +188,9 @@ object MembershipApp {
         observedAt
       )
       phaseB = classified.withListed(phaseC.listed)
-      // Closed accounts neither roster lists: their club lists settle their rows (ADR 0022). One listed under a name we
-      // hold for them, though this run could not read it, is listed all the same (ADR 0036).
-      rostered = storedRoster.membersByPlayerId.keySet ++ phaseB.resolvedIds ++ phaseB.unreadHolders
+      // Closed accounts neither roster lists: their club lists settle their rows (ADR 0022). One a name this run could
+      // not read may be is listed all the same (ADR 0036).
+      rostered = storedRoster.membersByPlayerId.keySet ++ phaseB.resolvedIds ++ phaseB.unreadCandidates
       settlement <- ClosedAccountClubs.settle(
         client,
         clubId,

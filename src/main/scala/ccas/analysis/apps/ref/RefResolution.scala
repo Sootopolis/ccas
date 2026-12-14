@@ -69,7 +69,7 @@ private[ref] object RefResolution {
         // stays `HttpStatusException`, so it takes the generic arm (#3).
         UsernameRenameResolver.resolveAndReconcile(ctx.client, player.username, Some(player.playerId)).foldZIO(
           error => skipOnError(ctx, player, poolReadAt, error),
-          recovered => afterRecovery(ctx, player, poolReadAt, e, recovered.map(_._1))
+          recovered => afterRecovery(ctx, player, poolReadAt, e, recovered.map(_.username))
         )
       case error => skipOnError(ctx, player, poolReadAt, error)
     }
