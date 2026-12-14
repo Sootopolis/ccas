@@ -23,7 +23,7 @@ object FindUnused {
   // A row: `│ <symbol> │ <path>:<line>:<col> │`. The symbol and the path can both hold spaces.
   private val Bar       = '│'
   private val Row       = s"$Bar ($Package\\..*?) +$Bar (.+?:\\d+:\\d+) +$Bar".r
-  private val Found     = """Found (\d+) unused explicits""".r.unanchored
+  private val Found     = """Found (\d+) unused explicits?""".r.unanchored // `Found 1 unused explicit`, singular (#636)
   private val NoneFound = "No unused explicits found"
 
   // The CLI's fat jar, from the GitHub release: see ADR 0035 for why not Maven or sbt's resolver.
