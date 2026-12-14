@@ -33,8 +33,8 @@ private[membership] object MembershipClassify {
     unread: Chunk[UnreadEntry]
   ) {
 
-    /** The players we hold a name for that this phase left unread. */
-    def unreadHolders: Set[PlayerId] = unread.flatMap(_.heldByOption).toSet
+    /** The players a name this phase left unread may be: the one we hold it for, or the one rename recovery found. */
+    def unreadCandidates: Set[PlayerId] = unread.flatMap(_.candidateOption).toSet
 
     /** These results, with the entries Phase C read among those left unread: a member it found listed under a name
       * this phase could not read, by the name (ADR 0036).
@@ -47,8 +47,8 @@ private[membership] object MembershipClassify {
   }
 
   /** What ties a roster entry to its player, weakest first. A profile under another name ties a stale entry to them
-    * only through our records' rename history, so it never outranks the name we hold, listed at their membership's
-    * start.
+    * only through our records' rename history, so it places only their membership's start (#631) and never outranks
+    * the name we hold, listed there.
     */
   private enum RosterEntryClaim {
     case Profile, NameWeHold, ProfileUnderThisName
@@ -203,8 +203,9 @@ private[membership] object MembershipClassify {
 
   /** A roster name not taken on trust, read to find who it is. Only an answer places the entry: if the read or its
     * rename recovery fails, a reported 404 with no rename found included, it is left unread, and the next run reads it
-    * again (ADR 0036). An outage is a defect, so it stops the run, as does a database error after the read; one
-    * during rename recovery leaves the entry unread, as it leaves a member unchecked.
+    * again (ADR 0036). So is a profile rename recovery found that the entry may not be (#631). An outage is a defect,
+    * so it stops the run, as does a database error after the read; one during rename recovery leaves the entry unread,
+    * as it leaves a member unchecked.
     */
   private def fetchAndClassifyNewMember(
     client: ChessComClient,
@@ -216,7 +217,7 @@ private[membership] object MembershipClassify {
   ): RIO[PostgresClient, Either[UnreadEntry, PhaseBMemberResult]] =
     UsernameRenameResolver.fetchOrRecover(client, username).foldZIO(
       error => ZIO.left(unreadEntry(storedRoster, username, since, error)),
-      apiPlayer => classifyNewMemberProfile(clubId, username, since, storedRoster, now, apiPlayer).map(Right(_))
+      apiPlayer => classifyNewMemberProfile(clubId, username, since, storedRoster, now, apiPlayer)
     )
 
   private def unreadEntry(storedRoster: StoredRoster, username: Username, since: Instant, error: Throwable) = {
@@ -228,7 +229,9 @@ private[membership] object MembershipClassify {
   }
 
   /** The entry listing `username` since `since`, whose profile `apiPlayer` is. Rename recovery can give that profile
-    * under another name, the one the player holds now, so the player's changes take its name, never the entry's.
+    * under another name, the one the player holds now, so the player's changes take its name, never the entry's. Such
+    * a profile ties the entry to the player only through our records, which cannot tell them from whoever took the
+    * name since, so it places only their membership's start, the one join nobody else can be listed at (#631).
     */
   private def classifyNewMemberProfile(
     clubId: ClubId,
@@ -237,11 +240,33 @@ private[membership] object MembershipClassify {
     storedRoster: StoredRoster,
     now: Instant,
     apiPlayer: ApiPlayer
+  ): RIO[PostgresClient, Either[UnreadEntry, PhaseBMemberResult]] = {
+    val playerId = apiPlayer.playerId
+    val name     = apiPlayer.username
+    val claim    = if (name == username) RosterEntryClaim.ProfileUnderThisName else RosterEntryClaim.Profile
+
+    if (
+      claim == RosterEntryClaim.Profile &&
+      !storedRoster.rowsOf(playerId).place(since).isInstanceOf[JoinPlacement.SameMembership]
+    ) {
+      val reason = s"Chess.com reports no account under this name; the only player we know held it, now $name, " +
+        "has no latest membership here that began then"
+      ZIO.left(UnreadEntry(username, since, Some(playerId), reason))
+    } else { classifyProfile(clubId, since, storedRoster, now, apiPlayer, claim).map(Right(_)) }
+  }
+
+  /** The entry listing `apiPlayer` since `since`, tied to them by `claim`. */
+  private def classifyProfile(
+    clubId: ClubId,
+    since: Instant,
+    storedRoster: StoredRoster,
+    now: Instant,
+    apiPlayer: ApiPlayer,
+    claim: RosterEntryClaim
   ): RIO[PostgresClient, PhaseBMemberResult] = {
     val playerId       = apiPlayer.playerId
     val name           = apiPlayer.username
     val statusCategory = apiPlayer.status.category
-    val claim          = if (name == username) RosterEntryClaim.ProfileUnderThisName else RosterEntryClaim.Profile
 
     storedRoster.membersByPlayerId.get(playerId) match {
       case Some(state) =>
@@ -415,8 +440,9 @@ private[membership] object MembershipClassify {
   ): RIO[ProgressDisplay & PostgresClient, PhaseCResult] = {
     val disappeared =
       storedRoster.membersByPlayerId.values.filterNot(s => phaseB.resolvedIds.contains(s.player.playerId))
-    // Phase B could not read the name we hold for them, so a read here could not tell them from whoever took it.
-    val listedUnread = phaseB.unreadHolders
+    // Phase B could not tell whether a name that may be theirs is, so a read here could not tell them from whoever
+    // took it.
+    val listedUnread = phaseB.unreadCandidates
     val rosterRead   = phaseB.unread.isEmpty
     val label        = (n: Int, total: Int) => s"  Classifying disappeared members: $n/$total"
     ZIO.scoped {
@@ -630,16 +656,15 @@ private[membership] object MembershipClassify {
       .foldZIO(
         error => ZIO.succeed(uncheckedMember(storedRoster, state, now, error.safeMessage)),
         {
-          case None => ZIO.succeed(notFound)
-          case Some((resolvedUsername, resolvedProfile)) =>
-            onProfileResolved(client, storedRoster, state, apiMap, now, resolvedUsername, resolvedProfile)
+          case None                  => ZIO.succeed(notFound)
+          case Some(resolvedProfile) => onProfileResolved(client, storedRoster, state, apiMap, now, resolvedProfile)
         }
       )
   }
 
   private val NameWeHoldUnread =
-    "the roster lists the name we hold for them at a join other than their membership's start, as it would whoever " +
-      "took the name, and this run could not read whose it is"
+    "the roster lists a name that may be theirs, at a join other than their membership's start, as it would whoever " +
+      "took the name, and this run could not tell whose it is"
 
   private val UnreadNameMayBeTheirs =
     "the name we hold is no longer theirs and no rename was found, but the roster lists a name this run could not " +
@@ -651,13 +676,13 @@ private[membership] object MembershipClassify {
     state: MemberState,
     apiMap: Map[Username, Long],
     now: Instant,
-    resolvedUsername: Username,
     resolvedProfile: ApiPlayer
   ): RIO[PostgresClient, PhaseCMemberResult] = {
-    val playerId       = state.player.playerId
-    val oldUsername    = state.player.username
-    val statusCategory = resolvedProfile.status.category
-    val archive        = state.player.toSnapshot
+    val playerId         = state.player.playerId
+    val resolvedUsername = resolvedProfile.username
+    val oldUsername      = state.player.username
+    val statusCategory   = resolvedProfile.status.category
+    val archive          = state.player.toSnapshot
     val updated = state.player.copy(
       username = resolvedUsername,
       status = statusCategory,

@@ -99,7 +99,7 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
     UnreadEntry(
       username = Username("yara"),
       joinedAt = TestTimes.t2,
-      heldByOption = None,
+      candidateOption = None,
       reason = "HTTP 500 for: https://api.chess.com/pub/player/yara"
     )
   )
