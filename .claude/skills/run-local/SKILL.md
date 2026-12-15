@@ -39,6 +39,8 @@ psql -d ccas_handcheck -c "INSERT INTO club (club_id, created, slug, name) VALUE
 
 Recruit runs that get past their questions call Chess.com, so keep to the questions, or decline them.
 
+A job needs the club managed first: `club add --server http://127.0.0.1:8081 handcheck-club`, options before the slug. Chess.com reports the made-up club missing, so `membership` fails on the 404 before it logs a line. To see a job's streamed output, run `admin club-data --club handcheck-club`: it logs a few lines and makes one request. A job's `.log` file goes to `JOB_LOGS_DIR`, which `wip`'s environment sets to `target/dev-job-logs`, not the default `~/.local/state/ccas/job-logs`.
+
 ## 5. A CLI of its own
 
 Commands rewrite the club completion cache, and some read `current_club`. Run the client with `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` pointed at directories in the scratchpad, through a wrapper script there that `exec`s `target/universal/stage/bin/ccas`. The developer's own config, current club and cache then stay as they were. Before the first command, write `api_url = "http://127.0.0.1:8081"` to `$XDG_CONFIG_HOME/ccas/config.conf`, and never run a client command without the wrapper: one that leaves out `--server` goes to the default server, which may be production's. Pass `--server http://127.0.0.1:8081` too, except to test a command run against the default server. Keep the server itself on the real directories, since it reads `ccas.env` from them.
