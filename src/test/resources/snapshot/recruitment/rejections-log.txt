@@ -1,10 +1,10 @@
-[INFO hh:mm:ss] Rejected: 60, 17 of them on cached figures
-[INFO hh:mm:ss]   maxClubs                                         26
-[INFO hh:mm:ss]   dailyMinElo                                      12
-[INFO hh:mm:ss]   dailyMinGamesFinished                             6
-[INFO hh:mm:ss]   account not active                                4
-[INFO hh:mm:ss]   in one of the club's matches                      4
-[INFO hh:mm:ss]   avoidAdminMinClubSize (on record)                 3
-[INFO hh:mm:ss]   avoidAdminMinClubSize (in their club list)        2
-[INFO hh:mm:ss]   dailyMaxTmTimeoutPercent (a timeout in 90 days)   2
-[INFO hh:mm:ss]   no reason recorded                                1
+Rejected: 60, 17 of them on cached figures
+  maxClubs                                         26
+  dailyMinElo                                      12
+  dailyMinGamesFinished                             6
+  account not active                                4
+  in one of the club's matches                      4
+  avoidAdminMinClubSize (on record)                 3
+  avoidAdminMinClubSize (in their club list)        2
+  dailyMaxTmTimeoutPercent (a timeout in 90 days)   2
+  no reason recorded                                1

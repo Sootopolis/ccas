@@ -461,6 +461,31 @@ object ProgressDisplay {
     */
   def stripSourceTag(line: String): String = SourceTagPrefix.matcher(line).replaceFirst("$1")
 
+  // What a plain line puts in place of the bracket, by level label: a word for a warning or worse, nothing otherwise.
+  private val PlainMarks: Map[String, String] = Map(
+    LogLevel.Trace.label   -> "",
+    LogLevel.Debug.label   -> "",
+    LogLevel.Info.label    -> "",
+    LogLevel.Warning.label -> "warning: ",
+    LogLevel.Error.label   -> "error: ",
+    LogLevel.Fatal.label   -> "fatal: "
+  )
+
+  // The `[LEVEL HH:mm:ss] ` bracket `format` starts a line with, ANSI already stripped; group 1 is the level's label.
+  // Matched with `lookingAt`, so only at the start of a line.
+  private val LevelBracket: Pattern =
+    Pattern.compile(PlainMarks.keys.map(Pattern.quote).mkString("\\[(", "|", ") \\d{2}:\\d{2}:\\d{2}\\] "))
+
+  /** A job log line as the CLI shows it (#647): without the level and time bracket, which gets in the way of pasting a
+    * report, and with a word marking a warning or worse. A line with no bracket, such as a cause's continuation, is
+    * returned unchanged.
+    */
+  def plainLine(line: String): String = {
+    val matcher = LevelBracket.matcher(line)
+    if (matcher.lookingAt()) { PlainMarks(matcher.group(1)) + line.substring(matcher.end()) }
+    else { line }
+  }
+
   // ---------------------------------------------------------------------------
   // Private formatter — ANSI colours, [LEVEL HH:mm:ss] msg, optional cause / spans / annotations
   // ---------------------------------------------------------------------------

@@ -1,41 +1,41 @@
-[INFO hh:mm:ss] === Report for test-club from 2025-06-02T00:00:00Z to 2025-07-31T00:00:00Z ===
-[INFO hh:mm:ss] Members: 40 → 42 (+2)
+=== Report for test-club from 2025-06-02T00:00:00Z to 2025-07-31T00:00:00Z ===
+Members: 40 → 42 (+2)
 
-[INFO hh:mm:ss] [JOINED]
-[INFO hh:mm:ss]   alice — at 2025-07-01T00:00:00Z — invited at 2025-06-02T00:00:00Z
-[INFO hh:mm:ss]   bob — at 2025-07-01T00:00:00Z
+[JOINED]
+  alice — at 2025-07-01T00:00:00Z — invited at 2025-06-02T00:00:00Z
+  bob — at 2025-07-01T00:00:00Z
 
-[INFO hh:mm:ss] [REJOINED]
-[INFO hh:mm:ss]   carol — at 2025-07-01T00:00:00Z — previous membership ended between 2025-06-01T00:00:00Z and 2025-06-02T00:00:00Z — invited at 2025-06-01T00:00:00Z
-[INFO hh:mm:ss]   dave — at 2025-07-31T00:00:00Z — previously played for the club from 2025-06-01T00:00:00Z to 2025-06-02T00:00:00Z
+[REJOINED]
+  carol — at 2025-07-01T00:00:00Z — previous membership ended between 2025-06-01T00:00:00Z and 2025-06-02T00:00:00Z — invited at 2025-06-01T00:00:00Z
+  dave — at 2025-07-31T00:00:00Z — previously played for the club from 2025-06-01T00:00:00Z to 2025-06-02T00:00:00Z
 
-[INFO hh:mm:ss] [BACK ON ROSTER]
-[INFO hh:mm:ss]   erin — same membership since 2025-06-01T00:00:00Z; last seen 2025-06-02T00:00:00Z, missing by 2025-07-01T00:00:00Z
+[BACK ON ROSTER]
+  erin — same membership since 2025-06-01T00:00:00Z; last seen 2025-06-02T00:00:00Z, missing by 2025-07-01T00:00:00Z
 
-[INFO hh:mm:ss] [LEFT CLUB]
-[INFO hh:mm:ss]   fred — by 2025-07-01T00:00:00Z
-[INFO hh:mm:ss]   frank — by 2025-07-31T00:00:00Z
+[LEFT CLUB]
+  fred — by 2025-07-01T00:00:00Z
+  frank — by 2025-07-31T00:00:00Z
 
-[INFO hh:mm:ss] [ACCOUNT CLOSED]
-[INFO hh:mm:ss]   gina — status: closed for fair-play violations, after 2025-06-02T00:00:00Z
-[INFO hh:mm:ss]   hugo — status: closed for abuse, by 2025-07-31T00:00:00Z
+[ACCOUNT CLOSED]
+  gina — status: closed for fair-play violations, after 2025-06-02T00:00:00Z
+  hugo — status: closed for abuse, by 2025-07-31T00:00:00Z
 
-[INFO hh:mm:ss] [ACCOUNT REOPENED]
-[INFO hh:mm:ss]   ivy — member since 2025-06-01T00:00:00Z, last seen 2025-06-02T00:00:00Z
-[INFO hh:mm:ss]   jack — by 2025-07-31T00:00:00Z
+[ACCOUNT REOPENED]
+  ivy — member since 2025-06-01T00:00:00Z, last seen 2025-06-02T00:00:00Z
+  jack — by 2025-07-31T00:00:00Z
 
-[INFO hh:mm:ss] [USERNAME CHANGED]
-[INFO hh:mm:ss]   kate-old → kate — by 2025-07-31T00:00:00Z
+[USERNAME CHANGED]
+  kate-old → kate — by 2025-07-31T00:00:00Z
 
-[INFO hh:mm:ss] [UNRESOLVED MEMBER]
-[INFO hh:mm:ss]   liam — by 2025-07-31T00:00:00Z — old username: liam-old
+[UNRESOLVED MEMBER]
+  liam — by 2025-07-31T00:00:00Z — old username: liam-old
 
-[INFO hh:mm:ss] [NOT CHECKED]
-[INFO hh:mm:ss]   nina — last seen at 2025-06-02T00:00:00Z — could not tell why: ERROR: canceling statement due to statement timeout Where: SQL statement — still a member, checked again next run
+[NOT CHECKED]
+  nina — last seen at 2025-06-02T00:00:00Z — could not tell why: ERROR: canceling statement due to statement timeout Where: SQL statement — still a member, checked again next run
 
-[INFO hh:mm:ss] [ACCOUNT STATUS CHANGE]
-[INFO hh:mm:ss]   mia — by 2025-07-31T00:00:00Z — closure reason changed from none shown to fair-play violations
+[ACCOUNT STATUS CHANGE]
+  mia — by 2025-07-31T00:00:00Z — closure reason changed from none shown to fair-play violations
 
-[INFO hh:mm:ss] [INFERRED FROM MATCHES]
-[INFO hh:mm:ss]   wes — played for the club from 2025-06-01T00:00:00Z to 2025-07-01T00:00:00Z, 3 matches
-[INFO hh:mm:ss]   xena — played for the club from 2025-06-02T00:00:00Z to 2025-06-02T00:00:00Z, 1 match
+[INFERRED FROM MATCHES]
+  wes — played for the club from 2025-06-01T00:00:00Z to 2025-07-01T00:00:00Z, 3 matches
+  xena — played for the club from 2025-06-02T00:00:00Z to 2025-06-02T00:00:00Z, 1 match
