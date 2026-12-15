@@ -11,7 +11,7 @@ import javax.sql.DataSource
 
 import scala.annotation.unused
 
-import com.augustnagro.magnum.{DbCon, DbTx}
+import com.augustnagro.magnum.{sql, DbCon, DbTx}
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 import org.postgresql.util.PSQLState
 import zio.*
@@ -33,13 +33,16 @@ import ccas.utils.config.Settings
   *
   * @param addressOption where the pool connects, for naming it to an operator; see [[PostgresClient.databaseAddress]]
   * @param maxPoolSizeOption the most connections the pool opens, absent for a `DataSource` this didn't build
+  * @param idleLimitOption how long each transaction may sit idle before the server ends it, absent to leave the
+  *   server's own limit: [[PostgresClient.idleLimit]]
   */
 final class PostgresClient private (
   private[sql] val dataSource: DataSource,
   val addressOption: Option[DatabaseAddress],
   val maxPoolSizeOption: Option[Int],
   private val retryBaseDelay: Duration,
-  private val retryMaxRetries: Int
+  private val retryMaxRetries: Int,
+  private val idleLimitOption: Option[Duration]
 ) {
   import PostgresClient.*
 
@@ -62,7 +65,7 @@ final class PostgresClient private (
 
   /** Run a single-statement write in its own transaction, retrying on transient errors. */
   def transact[A](f: DbTx ?=> A): IO[SQLException, A] =
-    ZIO.attemptBlockingInterrupt(com.augustnagro.magnum.transact(dataSource)(f))
+    ZIO.attemptBlockingInterrupt(com.augustnagro.magnum.transact(dataSource) { limitIdle(); f })
       .mapError(unwrapSqlCause)
       .refineToOrDie[SQLException]
       .retry(retrySchedule)
@@ -88,14 +91,24 @@ final class PostgresClient private (
           addressOption = addressOption,
           maxPoolSizeOption = maxPoolSizeOption,
           retryBaseDelay = retryBaseDelay,
-          retryMaxRetries = 0
+          retryMaxRetries = 0,
+          idleLimitOption = None // `body` sets the transaction's limit, so a nested `transact` needn't again
         )
-        result <- insideTransaction.locally(true)(f).provideSomeLayer[R](ZLayer.succeed(txClient)).foldCauseZIO(
+        body = txClient.connect(limitIdle()) *> f
+        result <- insideTransaction.locally(true)(body).provideSomeLayer[R](ZLayer.succeed(txClient)).foldCauseZIO(
           failure = cause => ZIO.attemptBlocking(conn.rollback()).ignore *> ZIO.failCause(cause),
           success = a => ZIO.attemptBlocking(conn.commit()).refineToOrDie[SQLException].as(a)
         )
       } yield result
     }.retry(retrySchedule)
+
+  // `SET LOCAL`, for this transaction alone: Neon's pooler hands the server connection to other clients after it, and
+  // a session `SET` would go with it. Why this limit: docs/adr/0037-a-transaction-limits-its-own-idle-time.md (#643).
+  private def limitIdle()(using DbCon): Unit =
+    idleLimitOption.foreach { limit =>
+      val millis = limit.toMillis.toString
+      sql"SELECT set_config('idle_in_transaction_session_timeout', $millis, true)".query[String].run()
+    }
 
   // Interruptible, like `connect` and `transact` (#304). The release reaches the connection through `slot`, not the
   // acquired value: ZIO discards a connection handed over just as the interrupt lands, and nothing else would return
@@ -387,7 +400,8 @@ object PostgresClient {
         addressOption = databaseAddress(resolved.jdbcUrl),
         maxPoolSizeOption = Some(config.pool.maximumPoolSize),
         retryBaseDelay = config.retry.baseDelayMs.millis,
-        retryMaxRetries = config.retry.maxRetries
+        retryMaxRetries = config.retry.maxRetries,
+        idleLimitOption = idleLimit(config.pool.socketTimeoutSeconds)
       )
       _ <- onInit.provideEnvironment(ZEnvironment(client))
     } yield client
@@ -419,8 +433,8 @@ object PostgresClient {
   }
 
   /** Build a PostgresClient from a pre-existing DataSource. Unlike [[make]], this does not manage the DataSource
-    * lifecycle (no close on scope exit) and knows neither its address nor its size. Useful for testing with custom
-    * DataSource wrappers or for bringing your own connection pool.
+    * lifecycle (no close on scope exit), knows neither its address nor its size, and leaves the server's idle limit.
+    * Useful for testing with custom DataSource wrappers or for bringing your own connection pool.
     */
   @unused // test seam: a client over a DataSource a test controls, such as a failing one
   def fromDataSource(
@@ -433,8 +447,15 @@ object PostgresClient {
       addressOption = None,
       maxPoolSizeOption = None,
       retryBaseDelay = retryBaseDelay,
-      retryMaxRetries = retryMaxRetries
+      retryMaxRetries = retryMaxRetries,
+      idleLimitOption = None
     )
+
+  /** How long a transaction may sit idle under a `socketTimeoutSeconds` socket timeout: half of it, or, without one,
+    * whatever the server allows. ADR 0037.
+    */
+  private[sql] def idleLimit(socketTimeoutSeconds: Int): Option[Duration] =
+    Option.when(socketTimeoutSeconds > 0)((socketTimeoutSeconds * 1000L / 2).millis)
 
   // --- Exception unwrapping ---
 
@@ -461,8 +482,9 @@ object PostgresClient {
     // the *type* (robust to Hikari message-wording changes, unlike a substring match); the caller — or the next
     // scheduled tick — retries later, outside this blocking cycle.
     case _: SQLTransientConnectionException => false
+    // 08xxx: the connection failed. 25P03: the server ended a transaction left idle past its limit (`idleLimit`).
     case sql: SQLException =>
-      Option(sql.getSQLState).exists(_.startsWith("08")) ||
+      Option(sql.getSQLState).exists(state => state.startsWith("08") || state == "25P03") ||
       Option(sql.getMessage).exists { msg =>
         msg.contains("terminating connection") ||
         msg.contains("Connection is closed") ||

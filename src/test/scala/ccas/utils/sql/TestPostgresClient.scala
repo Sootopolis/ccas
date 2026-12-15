@@ -5,7 +5,7 @@ import java.sql.DriverManager
 import com.typesafe.config.{ConfigFactory, ConfigResolveOptions}
 import com.zaxxer.hikari.HikariDataSource
 import org.postgresql.util.PSQLException
-import zio.ZIO
+import zio.{durationInt, ZIO}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.utils.config.Settings
@@ -26,6 +26,7 @@ object TestPostgresClient extends ZIOSpecDefault {
     ),
     testChannelBindingReachesDriver,
     testResolveSchema,
+    testIdleLimit,
     testNormalizeJdbcUrl,
     testDatabaseAddress,
     testExportedDatabaseUrlIgnored,
@@ -97,6 +98,16 @@ object TestPostgresClient extends ZIOSpecDefault {
       database <- Settings.from(resolved).section[DatabaseConfig]("database")
     } yield assertTrue(database.url.isEmpty, database.dataSource.databaseName.contains("ccas_test"))
   }
+
+  private def testIdleLimit = suite("idleLimit")(
+    test("a transaction may idle for half the socket timeout") {
+      assertTrue(PostgresClient.idleLimit(60).contains(30.seconds))
+    },
+    // Without a socket timeout only TCP keepalive notices a drop, long after the server's own limit, which 0 would lift.
+    test("no socket timeout leaves the server's idle limit in place") {
+      assertTrue(PostgresClient.idleLimit(0).isEmpty)
+    }
+  )
 
   // Pure resolveSchema cases — no DB / PostgresClient service needed. A blank `DB_SCHEMA` reaches here as a present
   // value, so it must read as no schema (#92).

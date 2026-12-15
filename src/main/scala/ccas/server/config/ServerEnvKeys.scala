@@ -92,7 +92,7 @@ object ServerEnvKeys {
     ServerEnvKey("DB_POOL_KEEPALIVE_TIME", "HikariCP keepaliveTime ms (default 0 = off; above 0 keeps Neon awake)", Database, Plain, Free),
     ServerEnvKey("DB_POOL_CONNECTION_TEST_QUERY", "HikariCP connectionTestQuery (default SELECT 1)", Database, Plain, Free),
     ServerEnvKey("DB_POOL_INIT_FAIL_TIMEOUT", "HikariCP initializationFailTimeout (default -1)", Database, Plain, Free),
-    ServerEnvKey("DB_SOCKET_TIMEOUT_SECONDS", "pgjdbc socket read timeout s (default 60)", Database, Plain, Free),
+    ServerEnvKey("DB_SOCKET_TIMEOUT_SECONDS", "pgjdbc socket read timeout s (default 60; half is a transaction's idle limit)", Database, Plain, Free),
     ServerEnvKey("DB_CONNECT_TIMEOUT_SECONDS", "pgjdbc connect timeout s (default 10)", Database, Plain, Free),
     ServerEnvKey("DB_TCP_KEEP_ALIVE", "pgjdbc SO_KEEPALIVE (default true)", Database, Plain, Toggle),
     ServerEnvKey("DB_RETRY_BASE_DELAY_MS", "Transient-error retry base delay ms (default 100)", Database, Plain, Free),

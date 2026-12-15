@@ -16,6 +16,9 @@ object TestIsTransient extends ZIOSpecDefault {
     test("SQLState 08006 (connection_failure) is transient") {
       assertTrue(PostgresClient.isTransient(sqlEx("08006", "connection_failure")))
     },
+    test("SQLState 25P03 (idle_in_transaction_session_timeout) is transient, whatever its message") {
+      assertTrue(PostgresClient.isTransient(sqlEx("25P03", "idle_in_transaction_session_timeout")))
+    },
     test("message containing 'terminating connection' is transient") {
       assertTrue(PostgresClient.isTransient(sqlEx(null, "terminating connection due to administrator command")))
     },
