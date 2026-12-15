@@ -8,10 +8,11 @@ import zio.*
 
 import ccas.server.jobs.JobRunStatus
 import ccas.server.routes.JobRoutes.{CancelResult, ClubJobResult, JobResult, JobStatusResponse}
+import ccas.utils.ProgressDisplay
 
 /** Drives a submitted job to completion by **following its log stream** (`GET /api/jobs/{id}/logs`), printing each
-  * line as it arrives. The server holds the response open until the job is terminal and the tail reaches EOF, so the
-  * stream closing means "job finished" — at which point one `GET /api/jobs/{id}` resolves the exit code.
+  * line in [[ProgressDisplay.plainLine]]'s form. The server holds the response open until the job is terminal and
+  * the tail reaches EOF, so its closing means the job finished, and one `GET /api/jobs/{id}` resolves the exit code.
   *
   * A silent job phase longer than the server's 60s read-idle timeout gets its follow connection reaped mid-stream (the
   * keepalive from #152 resets the *client's* read timer but not the server's `ReadTimeoutHandler` — #161). The detached
@@ -124,12 +125,13 @@ final class JobFollower(
     printed: Ref[Int],
     notice: String => UIO[Unit]
   ): Task[Either[String, Unit]] = {
+    val printPlain = onLine.compose(ProgressDisplay.plainLine)
     def attempt(reconnects: Int): Task[Either[String, Unit]] =
       for {
         startPrinted <- printed.get
         seen         <- Ref.make(0)
         result <- api
-          .streamLines(s"/api/jobs/$jobId/logs")(skipReplay(onLine, printed, seen, startPrinted))
+          .streamLines(s"/api/jobs/$jobId/logs")(skipReplay(printPlain, printed, seen, startPrinted))
           .foldZIO(
             {
               case StreamDropped(cause) => afterDrop(jobId, cause, reconnects, notice, () => attempt(reconnects + 1))

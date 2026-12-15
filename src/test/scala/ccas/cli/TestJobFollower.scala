@@ -171,6 +171,14 @@ object TestJobFollower extends ZIOSpecDefault {
         code     <- follower.followJob("job-1")
       } yield assertTrue(code == 0)
     },
+    test("followJob prints each log line without its level and time bracket, a warning marked") {
+      val logLines = List("[INFO 09:54:06] Active roster: 40 → 42", "", "[WARN 09:54:07] bob: profile not found")
+      for {
+        follower <- followerWith("Completed", None, logLines)
+        _        <- follower.followJob("job-1")
+        out      <- TestConsole.output
+      } yield assertTrue(out == Vector("Active roster: 40 → 42\n", "\n", "warning: bob: profile not found\n"))
+    },
     test("followJob returns 1 when the job fails") {
       for {
         follower <- followerWith("Failed", Some("boom"), List("partial output"))

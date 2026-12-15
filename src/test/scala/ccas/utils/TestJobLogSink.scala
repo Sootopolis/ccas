@@ -12,7 +12,7 @@ import scala.jdk.CollectionConverters.*
 import zio.{Chunk, Ref, Runtime, Unsafe, ZIO}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.server.jobs.FileSink
+import ccas.server.jobs.{FileSink, JobLogFile}
 
 object TestJobLogSink extends ZIOSpecDefault {
 
@@ -26,7 +26,9 @@ object TestJobLogSink extends ZIOSpecDefault {
     testFileSinkOpenFailureSuppressesAndRetries,
     testCurrentSinkLocallyOverride,
     testSweepBeforeDeletesOldLogsOnly,
-    testSweepBeforeSkipsLiveJobLogs
+    testSweepBeforeSkipsLiveJobLogs,
+    testPlainLineLeavesOtherLinesAlone,
+    testLoggedLinesReadBackPlain
   ) @@ TestAspect.sequential
 
   // Built at runtime to avoid embedding a raw ESC byte in the source file.
@@ -225,5 +227,26 @@ object TestJobLogSink extends ZIOSpecDefault {
         lines.head.contains("payload"),
         lines.head.contains("[INFO")
       )
+    }
+
+  private def testPlainLineLeavesOtherLinesAlone =
+    test("plainLine leaves a line without a level bracket unchanged") {
+      val unbracketed = List(
+        "\tat ccas.Foo.bar(Foo.scala:1)",
+        "[FileSink] file logging resumed after 3 dropped line(s)",
+        "",
+        "[Explore] Discovered 4 candidate opponents",
+        "[NOTICE 09:54:06] not a level",
+        "quoted: [INFO 09:54:06] mid-line"
+      )
+      assertTrue(unbracketed.forall(line => ProgressDisplay.plainLine(line) == line))
+    }
+
+  // Through the real logger and file, so a change to the bracket `format` writes that `plainLine` misses fails here.
+  private def testLoggedLinesReadBackPlain =
+    test("a line logged at each level reads back from the job file without its bracket, a warning or worse marked") {
+      JobLogFile
+        .of(ZIO.logInfo("info") *> ZIO.logWarning("warn") *> ZIO.logError("error") *> ZIO.logFatal("fatal"))
+        .map(text => assertTrue(text == "info\nwarning: warn\nerror: error\nfatal: fatal\n"))
     }
 }
