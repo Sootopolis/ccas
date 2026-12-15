@@ -9,6 +9,8 @@ import zio.{durationInt, Clock, Promise, Ref, RIO, UIO, ZIO, ZLayer}
 import zio.json.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
+import ccas.analysis.apps.TestTimes
+import ccas.analysis.apps.clubdata.ClubAdminResolver.AdminResolution
 import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.{Candidate, FetchedAdminClub}
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
@@ -96,6 +98,9 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testAdminOfNewlyDiscoveredSmallClubAccepted,
     testTwoCandidatesAdminsOfSameNewlyDiscoveredClub,
     testAdminsRejectedWhenAnotherAdminFails,
+    testCandidateListedUnderANameTheyLeftIsRejected,
+    testLaterCandidateListedUnderANameTheyLeftIsRejected,
+    testCandidateWhoseFormerNameAnswersForAnotherIsNotRejected,
     testCandidateWhoseLookUpFailedEarlierIsRejected,
     testStoreFailureStillRejectsListedCandidate,
     testLaterCandidateAfterStoreFailureIsChecked,
@@ -911,12 +916,13 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         apiClub  <- decode[ApiClub](apiClubJson(sizableClubId.value, "mystery-club", admins = List("alice")))
         alice    <- decode[ApiPlayer](apiPlayerJson(200, "alice"))
         stranger <- decode[ApiPlayer](apiPlayerJson(201, "stranger"))
-        // Nothing resolved: the store put no admins on record.
-        stored <- Promise.make[Nothing, Set[PlayerId]].tap(_.succeed(Set.empty))
-        fetched = FetchedAdminClub(qualifies = true, apiClub.adminUsernames, stored)
-        listed            <- fetched.rejects(Candidate(alice, Username("alice")), Set.empty)
-        renamedIntoListed <- fetched.rejects(Candidate(stranger, Username("alice")), Set.empty)
-        unlisted          <- fetched.rejects(Candidate(stranger, Username("stranger")), Set.empty)
+        // Nothing resolved: the store failed.
+        resolved <- Promise.make[Nothing, Option[AdminResolution]].tap(_.succeed(None))
+        fetched = FetchedAdminClub(qualifies = true, apiClub.adminUsernames, resolved)
+        slug    = apiClub.canonicalSlug
+        listed            <- fetched.rejects(Candidate(alice, Username("alice")), Set.empty, slug)
+        renamedIntoListed <- fetched.rejects(Candidate(stranger, Username("alice")), Set.empty, slug)
+        unlisted          <- fetched.rejects(Candidate(stranger, Username("stranger")), Set.empty, slug)
       } yield assertTrue(
         listed,
         // Renamed to alice since their profile was read: the list names who they are now.
@@ -963,6 +969,111 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     } yield assertTrue(
       cands.size == 2,
       cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub))
+    )
+  }
+
+  /** Seeds a player we hold under `current`, who held `former` before. */
+  private def seedRenamedPlayer(playerId: PlayerId, former: String, current: String): RIO[PostgresClient, Unit] = {
+    def player(username: String) =
+      Player(playerId, TestTimes.t0, Username(username), PlayerStatusCategory.Active, None, TestTimes.t0)
+    Player.insertIfNew(player(former)) *> Player.updateCurrentState(player(current).copy(since = TestTimes.t1)).unit
+  }
+
+  /** Alice, whom we hold as alice and before that as alice-old, is listed as alice-old, which Chess.com reports missing,
+    * as a club's list can for a while after a rename. Nothing ties whoever the list names to her, so nothing is stored,
+    * but she is counted as its admin for the run (#637).
+    */
+  private def testCandidateListedUnderANameTheyLeftIsRejected = test(
+    "the late admin check rejects a candidate a discovered club's list names under a name they left, and stores no one"
+  ) {
+    val mysterySlug = "mystery-club"
+    val responses = Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List(mysterySlug)),
+      s"club/$mysterySlug" ->
+        apiClubJson(clubId = sizableClubId.value, slug = mysterySlug, admins = List("alice-old"), membersCount = 500)
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      _          <- seedRenamedPlayer(pid0, "alice-old", "alice")
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClient(responses, notFound = Set("player/alice-old"))
+      _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
+      cands      <- RecruitmentCandidate.selectByRun(runId)
+      admins     <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+    } yield assertTrue(
+      cands.size == 1,
+      recordedOf(cands.head) == rejectedFor(RejectionReason.AdminOfDiscoveredClub),
+      admins.isEmpty
+    )
+  }
+
+  /** As above, but bob's check fetches the club first and stores him alone: alice, checked later against the list he
+    * fetched, is counted all the same.
+    */
+  private def testLaterCandidateListedUnderANameTheyLeftIsRejected = test(
+    "a later candidate in the run is rejected when a club another candidate fetched lists them under a name they left"
+  ) {
+    val mysterySlug = "mystery-club"
+    val responses = Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/bob"         -> apiPlayerJson(201, "bob"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List(mysterySlug)),
+      "player/bob/clubs"   -> apiPlayerClubsJson(List(mysterySlug)),
+      s"club/$mysterySlug" -> apiClubJson(
+        clubId = sizableClubId.value,
+        slug = mysterySlug,
+        admins = List("bob", "alice-old"),
+        membersCount = 500
+      )
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      _          <- seedRenamedPlayer(pid0, "alice-old", "alice")
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClient(responses, notFound = Set("player/alice-old"))
+      _          <- evalCandidates(client, runId, List(Username("bob"), Username("alice")), criteria)
+      cands      <- RecruitmentCandidate.selectByRun(runId)
+      admins     <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+    } yield assertTrue(
+      cands.size == 2,
+      cands.forall(recordedOf(_) == rejectedFor(RejectionReason.AdminOfDiscoveredClub)),
+      admins == Set(pid1)
+    )
+  }
+
+  /** Alice held knight before; Chess.com now answers knight as player 210, whom we have never seen and who is the one
+    * the list names. Her former name on the list is no reason to reject her.
+    */
+  private def testCandidateWhoseFormerNameAnswersForAnotherIsNotRejected = test(
+    "a candidate whose former name on a club's list now answers for another account is not rejected"
+  ) {
+    val mysterySlug = "mystery-club"
+    val responses = Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/knight"      -> apiPlayerJson(210, "knight"),
+      "player/alice/clubs" -> apiPlayerClubsJson(List(mysterySlug)),
+      s"club/$mysterySlug" ->
+        apiClubJson(clubId = sizableClubId.value, slug = mysterySlug, admins = List("knight"), membersCount = 500)
+    )
+    val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      _          <- seedRenamedPlayer(pid0, "knight", "alice")
+      criteriaId <- seedCriteria(criteria)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      client     <- fakeChessComClient(responses)
+      _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
+      cands      <- RecruitmentCandidate.selectByRun(runId)
+      admins     <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+    } yield assertTrue(
+      cands.size == 1,
+      recordedOf(cands.head) == passed,
+      admins == Set(PlayerId(210))
     )
   }
 

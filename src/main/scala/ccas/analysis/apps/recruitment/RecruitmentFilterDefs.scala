@@ -9,6 +9,7 @@ import RecruitmentStatsHelpers.*
 
 import ccas.analysis.apps.{withClubSlugRenameRecovery, withPlayerRenameRecovery}
 import ccas.analysis.apps.clubdata.ClubAdminResolver
+import ccas.analysis.apps.clubdata.ClubAdminResolver.AdminResolution
 import ccas.analysis.tables.*
 import ccas.analysis.tables.PlayerRecruitmentCache.StatsWindowDays
 import ccas.analysis.tables.RejectionReason.*
@@ -194,7 +195,7 @@ private[recruitment] object RecruitmentFilterDefs {
     * already crawled into our DB; this filter walks the candidate's actual club list (fetched by [[CheckClubs]]) and
     * for any club we lack admin data on, fetches `ApiClub` on demand, persists `club` + `club_admin` rows via
     * [[ClubAdminResolver.resolveAndPersistAdmins]], and rejects the candidate if they're an admin of a sizable, active,
-    * non-over-administered club.
+    * non-over-administered club, counting, unstored, the only former holder of a listed name reported missing (#637).
     *
     * A club fetched once is remembered in `runCtx.fetchedAdminClubs`, and every later candidate in it is checked
     * against the list fetched, since the admins stored from it may be partial or missing, or not stored yet (#607);
@@ -245,7 +246,7 @@ private[recruitment] object RecruitmentFilterDefs {
         fetchedOption <- run.fetchedAdminClubs.get.map(_.find(slug, existingClubOption.map(_.clubId)))
         rejected <- fetchedOption match {
           // Admins stored under the slug count too: once the club fetched is stored, any held under it are its own.
-          case Some(fetched) => fetched.rejects(candidate, storedAdmins)
+          case Some(fetched) => fetched.rejects(candidate, storedAdmins, slug)
           case None =>
             if (failed) ZIO.succeed(false)
             else {
@@ -327,17 +328,17 @@ private[recruitment] object RecruitmentFilterDefs {
           min,
           cutoff
         )
-        stored <- Promise.make[Nothing, Set[PlayerId]]
-        fetched = FetchedAdminClub(qualifies, apiClub.adminUsernames, stored)
+        resolved <- Promise.make[Nothing, Option[AdminResolution]]
+        fetched = FetchedAdminClub(qualifies, apiClub.adminUsernames, resolved)
         // Remembered, under the slug asked for and by its id, before any of its admins are stored, as `evaluateClub`
         // relies on. A check made meanwhile waits for the store's outcome, an outage's too.
         _ <- (run.fetchedAdminClubs.update(_.updated(slug, apiClub.clubId, fetched)) *>
-          storeAdmins(run, slug, apiClub, candidate, heldAdmins, qualifies)).onExit(stored.done)
-        rejected <- fetched.rejects(candidate, Set.empty)
+          storeAdmins(run, slug, apiClub, candidate, heldAdmins, qualifies)).onExit(resolved.done)
+        rejected <- fetched.rejects(candidate, Set.empty, slug)
       } yield rejected
     }
 
-    /** Stores the club, and its admins if it passes the gate: the admins put on record, none if the store failed. */
+    /** Stores the club, and its admins if it passes the gate: how its admins resolved, none if the store failed. */
     private def storeAdmins(
       run: RunContext,
       slug: ClubSlug,
@@ -345,9 +346,9 @@ private[recruitment] object RecruitmentFilterDefs {
       candidate: Candidate,
       heldAdmins: Set[PlayerId],
       qualifies: Boolean
-    ): URIO[PostgresClient, Set[PlayerId]] =
+    ): URIO[PostgresClient, Option[AdminResolution]] =
       // The Club row is stored either way: value for future runs and for ClubDataApp's slug index.
-      if (!qualifies) { storeLogged(slug, Club.upsert(Club.fromApi(apiClub))).as(Set.empty) }
+      if (!qualifies) { storeLogged(slug, Club.upsert(Club.fromApi(apiClub))).as(None) }
       else {
         // Handing in the candidate's profile saves fetching it again.
         val store = Club.upsert(Club.fromApi(apiClub)) *> ClubAdminResolver.resolveAndPersistAdmins(
@@ -357,7 +358,7 @@ private[recruitment] object RecruitmentFilterDefs {
           existingAdminIds = heldAdmins,
           profileOption = candidate.currentProfileOption
         )
-        storeLogged(slug, store).map(_.fold(Set.empty)(_.onRecord))
+        storeLogged(slug, store)
       }
 
     /** `store`'s result, or `None` once a failure to store is logged, a database's that stays down included. A
@@ -377,24 +378,39 @@ private[recruitment] object RecruitmentFilterDefs {
       def currentProfileOption: Option[ApiPlayer] = Option.when(profile.username == currentName)(profile)
     }
 
-    /** A club as this run's late check fetched it: whether it passes the gate, the admins it lists, and the admins the
-      * check that fetched it put on record, once it has stored them.
+    /** A club as this run's late check fetched it: whether it passes the gate, the admins it lists, and how the check
+      * that fetched it resolved them, once it has stored them.
       */
     final case class FetchedAdminClub(
       qualifies: Boolean,
       adminUsernames: Set[Username],
-      stored: Promise[Nothing, Set[PlayerId]]
+      resolved: Promise[Nothing, Option[AdminResolution]]
     ) {
 
       /** Whether the candidate is an admin of this club and it passes the gate: by their current name on its list, or by
-        * id among `storedAdmins` and the admins on record from the list, waited for while they are stored. The name
-        * alone settles it, so a failed look-up of the candidate cannot let an admin through (#593).
+        * id among `storedAdmins` and the admins the list resolved to, waited for while they are stored. The name alone
+        * settles it, so a failed look-up of the candidate cannot let an admin through (#593). So does being the only
+        * former holder of a listed name reported missing, though not stored: a list can name an admin's old name for a
+        * while after a rename (#637).
+        * `slug` is the club's name in the candidate's club list.
         */
-      def rejects(candidate: Candidate, storedAdmins: Set[PlayerId]): UIO[Boolean] =
+      def rejects(candidate: Candidate, storedAdmins: Set[PlayerId], slug: ClubSlug): UIO[Boolean] = {
+        val playerId = candidate.profile.playerId
         if (!qualifies) { ZIO.succeed(false) }
-        else if (adminUsernames.contains(candidate.currentName) || storedAdmins.contains(candidate.profile.playerId)) {
+        else if (adminUsernames.contains(candidate.currentName) || storedAdmins.contains(playerId)) {
           ZIO.succeed(true)
-        } else { stored.await.map(_.contains(candidate.profile.playerId)) }
+        } else {
+          resolved.await.flatMap { resolutionOption =>
+            val onRecord = resolutionOption.exists(_.onRecord.contains(playerId))
+            val guessed  = !onRecord && resolutionOption.exists(_.formerHolders.contains(playerId))
+            val logGuess = ZIO.logInfo(
+              s"[Recruitment] ${candidate.currentName} counts as an admin of $slug: its list names a name they left, " +
+                "which Chess.com reports missing"
+            )
+            ZIO.whenDiscard(guessed)(logGuess).as(onRecord || guessed)
+          }
+        }
+      }
     }
 
     /** The clubs this run's late check has fetched, under the slug it asked for, and by id, which finds one whatever

@@ -764,7 +764,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         snaps  <- snapshotCount(adminPlayerId)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(adminPlayerId), Set.empty),
+        result == ClubAdminResolver.AdminResolution(Set(adminPlayerId), Set.empty, Set.empty),
         row.exists(_.username == adminUsername),
         snaps == 0,
         admins == Set(adminPlayerId)
@@ -793,7 +793,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         snaps  <- snapshotCount(adminPlayerId)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(adminPlayerId), Set.empty),
+        result == ClubAdminResolver.AdminResolution(Set(adminPlayerId), Set.empty, Set.empty),
         row.exists(_.username == adminUsername),
         snaps == 0,
         admins == Set(adminPlayerId)
@@ -823,7 +823,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         names  <- PlayerName.selectPlayers(List(adminPlayerId))
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(adminPlayerId), Set.empty),
+        result == ClubAdminResolver.AdminResolution(Set(adminPlayerId), Set.empty, Set.empty),
         row.exists(_.username == newUsername),
         snaps.size == 1,
         names.map(n => (n.username, n.until.isEmpty)) == List((oldUsername, false), (newUsername, true)),
@@ -882,7 +882,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         )
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(aliceId, bobId, carolId), Set(robert)),
+        result == ClubAdminResolver.AdminResolution(Set(aliceId, bobId, carolId), Set(robert), Set.empty),
         admins == Set(aliceId, bobId, carolId)
       )
     },
@@ -908,7 +908,7 @@ object TestClubDataApp extends ZIOSpecDefault {
           )
           admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
         } yield assertTrue(
-          result == ClubAdminResolver.AdminResolution(Set(bobId), Set(robert)),
+          result == ClubAdminResolver.AdminResolution(Set(bobId), Set(robert), Set.empty),
           admins == Set(bobId)
         ).label(label)
       }.map(_.reduce(_ && _))
@@ -929,7 +929,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         )
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set.empty, Set.empty),
+        result == ClubAdminResolver.AdminResolution.empty,
         admins.isEmpty
       )
     },
@@ -954,7 +954,7 @@ object TestClubDataApp extends ZIOSpecDefault {
           )
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(aliceId), Set(robert)),
+        result == ClubAdminResolver.AdminResolution(Set(aliceId), Set(robert), Set.empty),
         admins == Set(aliceId)
       )
     },
@@ -998,7 +998,7 @@ object TestClubDataApp extends ZIOSpecDefault {
           )
           admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
         } yield assertTrue(
-          result == ClubAdminResolver.AdminResolution(Set(bobId), Set(robert)),
+          result == ClubAdminResolver.AdminResolution(Set(bobId), Set(robert), Set.empty),
           admins == Set(bobId)
         ).label(c.label)
       }.map(_.reduce(_ && _))
@@ -1028,7 +1028,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set(bobId), None)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(bobId), Set(bob)),
+        result == ClubAdminResolver.AdminResolution(Set(bobId), Set(bob), Set.empty),
         admins == Set(bobId)
       )
     },
@@ -1045,7 +1045,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set(bobId), None)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(bobId), Set.empty),
+        result == ClubAdminResolver.AdminResolution(Set(bobId), Set.empty, Set.empty),
         admins == Set(bobId)
       )
     },
@@ -1065,8 +1065,12 @@ object TestClubDataApp extends ZIOSpecDefault {
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(result.clubsFailed == 0, admins == Set(bobId))
     },
-    // As above, but bob is not on record as this club's admin: nothing ties whoever the list names as bob to them.
-    test("a name that 404s, whose only former holder is not the club's admin, adds no one") {
+    // As above, but bob is not on record as this club's admin: nothing ties whoever the list names as bob to them, so
+    // bob is reported as a guess, for a caller to count, not stored (#637).
+    test(
+      "a name that 404s, whose only former holder is not the club's admin, stores no one and reports them as its " +
+        "former holder"
+    ) {
       val responses = Map(s"player/${robert.value}" -> apiPlayerJson(PlayerId.unwrap(bobId), robert.value))
       for {
         _      <- clearTables
@@ -1076,7 +1080,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set.empty, None)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set.empty, Set.empty),
+        result == ClubAdminResolver.AdminResolution(Set.empty, Set.empty, formerHolders = Set(bobId)),
         admins.isEmpty
       )
     },
@@ -1092,7 +1096,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result <- ClubAdminResolver.resolveAndPersistAdmins(client, adminClubId, Set(bob), Set(bobId), None)
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(bobId), Set(bob)),
+        result == ClubAdminResolver.AdminResolution(Set(bobId), Set(bob), Set.empty),
         admins == Set(bobId)
       )
     },
@@ -1108,7 +1112,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         admins <- ClubAdmin.selectPlayerIdsByClub(adminClubId)
         row    <- Player.selectId(carolId)
       } yield assertTrue(
-        result == ClubAdminResolver.AdminResolution(Set(carolId), Set.empty),
+        result == ClubAdminResolver.AdminResolution(Set(carolId), Set.empty, Set.empty),
         admins == Set(carolId),
         row.nonEmpty
       )
