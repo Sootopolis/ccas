@@ -14,25 +14,32 @@ import ccas.utils.sql.PostgresClient.withTransaction
 object ClubAdminResolver {
 
   /** A club's admins as `club_admin` holds them afterwards, and the names on its list whose look-up failed for a reason
-    * other than absence.
+    * other than absence. `formerHolders` are the players a listed name reported missing was traced to, as its only
+    * former holder in our records, and not put on record: a guess (#634), which a caller may count but not store.
     */
-  final case class AdminResolution(onRecord: Set[PlayerId], unresolved: Set[Username]) {
+  final case class AdminResolution(onRecord: Set[PlayerId], unresolved: Set[Username], formerHolders: Set[PlayerId]) {
     def complete: Boolean = unresolved.isEmpty
+  }
+
+  object AdminResolution {
+    val empty: AdminResolution = AdminResolution(Set.empty, Set.empty, Set.empty)
   }
 
   private enum Lookup {
     case Found(playerId: PlayerId)
     case Gone
+    case OfFormerHolder(playerId: PlayerId)
     case Failed(username: Username)
   }
 
   /** Resolves a club's admin usernames to player ids and stores them. A name no player holds now takes its profile from
     * `profileOption`, read by the caller moments before, or else fetches it, with rename recovery on a reported 404
     * that finds only an admin already on record (#634); the player is reconciled via [[PlayerUpdater.reconcile]], and a
-    * reported 404 with no rename taken means the admin is gone. A fully resolved list replaces the club's admins when
-    * it differs from `existingAdminIds`. While a look-up fails any other way, the admins that resolved are added, and
-    * a stored admin missing from the list is removed only once their profile shows they hold another name and they
-    * never held an unresolved one, which may be theirs (#583, #593). A network outage fails the call.
+    * reported 404 with no rename taken means the admin is gone, the only former holder found reported. A fully resolved
+    * list replaces the club's admins when it differs from `existingAdminIds`. While a look-up fails any other way, the
+    * admins that resolved are added, and a stored admin missing from the list is removed only once their profile shows
+    * they hold another name and they never held an unresolved one, which may be theirs (#583, #593). A network outage
+    * fails the call.
     */
   def resolveAndPersistAdmins(
     client: ChessComClient,
@@ -43,20 +50,21 @@ object ClubAdminResolver {
   ): RIO[PostgresClient, AdminResolution] =
     if (adminUsernames.isEmpty) {
       ZIO.whenDiscard(existingAdminIds.nonEmpty)(ClubAdmin.deleteByClub(clubId))
-        .as(AdminResolution(Set.empty, Set.empty))
+        .as(AdminResolution.empty)
     } else {
       for {
         knownByUsername <- PlayerName.selectCurrentHolders(adminUsernames)
         lookups <- ZIO.foreach((adminUsernames -- knownByUsername.keySet).toList) { username =>
           lookUpAdmin(client, username, existingAdminIds, profileOption.filter(_.username == username))
         }
-        resolved   = knownByUsername.values.toSet ++ lookups.collect { case Lookup.Found(playerId) => playerId }
-        unresolved = lookups.collect { case Lookup.Failed(username) => username }.toSet
+        resolved      = knownByUsername.values.toSet ++ lookups.collect { case Lookup.Found(playerId) => playerId }
+        unresolved    = lookups.collect { case Lookup.Failed(username) => username }.toSet
+        formerHolders = lookups.collect { case Lookup.OfFormerHolder(playerId) => playerId }.toSet
         onRecord <-
           if (unresolved.isEmpty) {
             ZIO.whenDiscard(resolved != existingAdminIds)(ClubAdmin.replaceForClub(clubId, resolved)).as(resolved)
           } else { persistIncomplete(client, clubId, resolved, unresolved, existingAdminIds) }
-      } yield AdminResolution(onRecord, unresolved)
+      } yield AdminResolution(onRecord, unresolved, formerHolders)
     }
 
   private def persistIncomplete(
@@ -102,7 +110,8 @@ object ClubAdminResolver {
     }
 
   /** A name reported missing is taken as its only former holder's only if they are this club's admin already: a list
-    * can name an admin's old name for a while after a rename, but nothing ties anyone else to it (#634).
+    * can name an admin's old name for a while after a rename, but nothing ties anyone else to it (#634). Anyone else is
+    * reported, not stored.
     */
   private def findAndReconcile(
     client: ChessComClient,
@@ -122,9 +131,9 @@ object ClubAdminResolver {
               if (existingAdminIds.contains(apiPlayer.playerId)) { reconcile(apiPlayer) }
               else {
                 ZIO.logInfo(
-                  s"[ClubAdminResolver] Admin '$username' is gone (404): its only former holder in our records, now " +
-                    s"'${apiPlayer.username}', is not on record as this club's admin"
-                ).as(Lookup.Gone)
+                  s"[ClubAdminResolver] Admin '$username' 404s: its only former holder in our records, now " +
+                    s"'${apiPlayer.username}', is not on record as this club's admin, so is not stored"
+                ).as(Lookup.OfFormerHolder(apiPlayer.playerId))
               }
           }
         case None =>
