@@ -7,13 +7,14 @@ import com.augustnagro.magnum.sql
 import org.postgresql.util.PSQLState
 import zio.{durationInt, Clock, Promise, Ref, RIO, UIO, ZIO, ZLayer}
 import zio.json.*
-import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
+import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.TestTimes
 import ccas.analysis.apps.clubdata.ClubAdminResolver.AdminResolution
 import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.{Candidate, FetchedAdminClub}
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
+import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.club.ApiClub
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
@@ -99,6 +100,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testTwoCandidatesAdminsOfSameNewlyDiscoveredClub,
     testAdminsRejectedWhenAnotherAdminFails,
     testCandidateListedUnderANameTheyLeftIsRejected,
+    testLateAdminCheckLookUpNamesTheClub,
     testLaterCandidateListedUnderANameTheyLeftIsRejected,
     testCandidateWhoseFormerNameAnswersForAnotherIsNotRejected,
     testCandidateWhoseLookUpFailedEarlierIsRejected,
@@ -979,19 +981,18 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     Player.insertIfNew(player(former)) *> Player.updateCurrentState(player(current).copy(since = TestTimes.t1)).unit
   }
 
-  /** Alice, whom we hold as alice and before that as alice-old, is listed as alice-old, which Chess.com reports missing,
-    * as a club's list can for a while after a rename. Nothing ties whoever the list names to her, so nothing is stored,
-    * but she is counted as its admin for the run (#637).
+  private val aliceOldsClub = "mystery-club"
+
+  /** Alice, whom we hold as alice and before that as alice-old, is listed as alice-old on a discovered club's list, and
+    * Chess.com reports alice-old missing, as a list can for a while after a rename (#637). Evaluates her.
     */
-  private def testCandidateListedUnderANameTheyLeftIsRejected = test(
-    "the late admin check rejects a candidate a discovered club's list names under a name they left, and stores no one"
-  ) {
-    val mysterySlug = "mystery-club"
+  private def evaluateAliceListedUnderANameSheLeft
+    : RIO[ProgressDisplay & PostgresClient & BodyStore, RecruitmentRunId] = {
     val responses = Map(
       "player/alice"       -> apiPlayerJson(200, "alice"),
-      "player/alice/clubs" -> apiPlayerClubsJson(List(mysterySlug)),
-      s"club/$mysterySlug" ->
-        apiClubJson(clubId = sizableClubId.value, slug = mysterySlug, admins = List("alice-old"), membersCount = 500)
+      "player/alice/clubs" -> apiPlayerClubsJson(List(aliceOldsClub)),
+      s"club/$aliceOldsClub" ->
+        apiClubJson(clubId = sizableClubId.value, slug = aliceOldsClub, admins = List("alice-old"), membersCount = 500)
     )
     val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
     for {
@@ -1001,14 +1002,37 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
       client     <- fakeChessComClient(responses, notFound = Set("player/alice-old"))
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
-      cands      <- RecruitmentCandidate.selectByRun(runId)
-      admins     <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
+    } yield runId
+  }
+
+  /** Nothing ties whoever the list names to alice, so nothing is stored, but she counts as its admin for the run. */
+  private def testCandidateListedUnderANameTheyLeftIsRejected = test(
+    "the late admin check rejects a candidate a discovered club's list names under a name they left, and stores no one"
+  ) {
+    for {
+      runId  <- evaluateAliceListedUnderANameSheLeft
+      cands  <- RecruitmentCandidate.selectByRun(runId)
+      admins <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
     } yield assertTrue(
       cands.size == 1,
       recordedOf(cands.head) == rejectedFor(RejectionReason.AdminOfDiscoveredClub),
       admins.isEmpty
     )
   }
+
+  /** The resolver's line about alice-old is about a club other than the run's, so it has to name that club. */
+  private def testLateAdminCheckLookUpNamesTheClub = test(
+    "the admin late-check's look-up lines name the club it looked up"
+  ) {
+    for {
+      _       <- evaluateAliceListedUnderANameSheLeft
+      entries <- ZTestLogger.logOutput
+      // The entries themselves are not asserted on: printing one recurses through its fiber refs.
+      clubs = entries.filter(_.message().startsWith("Admin 'alice-old' 404s")).map(
+        _.annotations.get(ProgressDisplay.LogClub)
+      )
+    } yield assertTrue(clubs == List(Some(aliceOldsClub)))
+  }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
 
   /** As above, but bob's check fetches the club first and stores him alone: alice, checked later against the list he
     * fetched, is counted all the same.

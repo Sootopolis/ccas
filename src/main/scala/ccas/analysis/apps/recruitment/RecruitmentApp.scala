@@ -151,12 +151,12 @@ object RecruitmentApp {
       pgClient <- ZIO.service[PostgresClient]
 
       _ <- ZIO.whenDiscard(cumulative && alreadyFound > 0) {
-        ZIO.logInfo(s"[Cumulative] Already found $alreadyFound today, effective target: $effectiveTarget")
+        ZIO.logInfo(s"Already found $alreadyFound candidates today, effective target: $effectiveTarget")
       }
 
       finalRun <-
         if (effectiveTarget == 0) {
-          ZIO.logInfo("[Cumulative] Target already met, skipping explore") *>
+          ZIO.logInfo("Target already met, skipping explore") *>
             finalizeRun(
               ctx,
               trigger = trigger,
@@ -213,7 +213,7 @@ object RecruitmentApp {
       deferredResolvedMap <- PlayerName.selectCurrentNames(deferredCandidates.map(_.playerId))
       deferredUsernames = deferredResolvedMap.values.filterNot(ctx.existingUsernames).toList.distinct
       _ <- ZIO.whenDiscard(deferredUsernames.nonEmpty) {
-        ZIO.logInfo(s"[Deferred] Found ${deferredUsernames.size} deferred candidates from prior runs")
+        ZIO.logInfo(s"Found ${deferredUsernames.size} deferred candidates from prior runs")
       }
 
       // --- Build initial sources from provided source clubs ---

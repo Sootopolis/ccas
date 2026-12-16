@@ -53,8 +53,8 @@ object ClubDataApp {
       resolutions <- ZIO.foreach(queries.toList)(ClubResolution.resolveAndAdjudicate(client, _))
       (unreached, reached) = resolutions.partitionMap(_.reached)
       _      <- ZIO.whenDiscard(reached.isEmpty)(ZIO.fail(NotFoundException(unreached.mkString("; "))))
-      _      <- ZIO.foreachDiscard(unreached)(reason => ZIO.logWarning(s"[ClubData] $reason"))
-      _      <- ZIO.foreachDiscard(resolutions.flatMap(_.nameChange))(note => ZIO.logInfo(s"[ClubData] $note"))
+      _      <- ZIO.foreachDiscard(unreached)(ZIO.logWarning(_))
+      _      <- ZIO.foreachDiscard(resolutions.flatMap(_.nameChange))(ZIO.logInfo(_))
       clubs  <- ZIO.foreach(reached.map(_.clubId).distinct)(Club.selectId).map(_.flatten)
       result <- refreshEligible(clubs, minAgeHours)
     } yield result
@@ -73,7 +73,7 @@ object ClubDataApp {
             eligible = clubs.filter(_.fetchedAt.forall(_.isBefore(cutoff)))
             skipped  = clubs.size - eligible.size
             _ <- ZIO.whenDiscard(skipped > 0) {
-              ZIO.logInfo(s"[ClubData] Skipping $skipped clubs refreshed in the last $hours hours")
+              ZIO.logInfo(s"Skipping $skipped clubs refreshed in the last $hours hours")
             }
           } yield eligible
       }
@@ -94,13 +94,13 @@ object ClubDataApp {
       for {
         client <- ZIO.service[ChessComClient]
         total = clubs.size
-        _         <- ZIO.logInfo(s"[ClubData] Refreshing $total clubs")
+        _         <- ZIO.logInfo(s"Refreshing $total clubs")
         bar       <- ProgressDisplay.progressBar
         resultRef <- Ref.make(RefreshResult(0, 0, 0, 0, 0))
         _ <- ZIO.foreachPar(clubs) { club =>
           for {
             r <- refreshClub(client, club).catchAll { error =>
-              ZIO.logInfo(s"[ClubData] Failed to refresh ${club.slug}: ${error.safeMessage}").as(ClubFailed)
+              ZIO.logInfo(s"Failed to refresh ${club.slug}: ${error.safeMessage}").as(ClubFailed)
             }
             updated <- resultRef.updateAndGet { acc =>
               acc.copy(
@@ -126,7 +126,7 @@ object ClubDataApp {
 
   private def logSummary(label: String, r: RefreshResult, total: Int): RIO[ProgressDisplay, Unit] =
     ZIO.logInfo(
-      s"[ClubData] $label: ${r.clubsProcessed}/$total clubs, ${r.clubsFailed} failed, ${r.clubsNotFound} not found, " +
+      s"$label: ${r.clubsProcessed}/$total clubs, ${r.clubsFailed} failed, ${r.clubsNotFound} not found, " +
         s"${r.clubsAdminChanged} admin changes, ${r.totalAdmins} total admins"
     )
 
@@ -147,7 +147,7 @@ object ClubDataApp {
       result <- resolvedOption match {
         case Some(resolved) => storeProfile(client, club, resolved.api)
         case None =>
-          ZIO.logInfo(s"[ClubData] Not found: ${club.slug} (club #${ClubId.unwrap(club.clubId)})").as(ClubNotFound)
+          ZIO.logInfo(s"Not found: ${club.slug} (club #${ClubId.unwrap(club.clubId)})").as(ClubNotFound)
       }
     } yield result
 
@@ -157,20 +157,22 @@ object ClubDataApp {
 
       adminUsernames = apiClub.adminUsernames
       existingAdminIds <- ClubAdmin.selectPlayerIdsByClub(club.clubId)
-      admins <- ClubAdminResolver.resolveAndPersistAdmins(
-        client,
-        club.clubId,
-        adminUsernames,
-        existingAdminIds,
-        profileOption = None
-      )
+      admins <- ProgressDisplay.forClub(ClubSlug.unwrap(club.slug)) {
+        ClubAdminResolver.resolveAndPersistAdmins(
+          client,
+          club.clubId,
+          adminUsernames,
+          existingAdminIds,
+          profileOption = None
+        )
+      }
       _ <- logAdminDiff(club, existingAdminIds, admins.onRecord)
       // Must remain the last step: `minAgeHours` relies on fetched_at being stamped only on full success.
       _ <-
         if (admins.complete) { Clock.instant.flatMap(Club.updateFetchedAt(club.clubId, _)) }
         else {
           val names = admins.unresolved.toList.map(_.value).sorted.mkString(", ")
-          ZIO.logInfo(s"[ClubData] Failed to refresh ${club.slug}: could not resolve admins $names")
+          ZIO.logInfo(s"Failed to refresh ${club.slug}: could not resolve admins $names")
         }
     } yield ClubResult(
       adminCount = admins.onRecord.size,
@@ -226,7 +228,7 @@ object ClubDataApp {
         displayNames <- Player.selectDisplayNames(added | removed)
         _            <- ZIO.logInfo(formatAdminDiff(club, added, removed, displayNames))
       } yield ()).catchAllCause( // scalafix:ok OutagePassesThrough
-        ZIO.logWarningCause(s"[ClubData] Admin diff log failed for ${club.slug}", _)
+        ZIO.logWarningCause(s"Admin diff log failed for ${club.slug}", _)
       )
     }
   }
@@ -238,7 +240,7 @@ object ClubDataApp {
     displayNames: Map[PlayerId, String]
   ): String = {
     val body = (adminDiffLines(added, "+", displayNames) ++ adminDiffLines(removed, "-", displayNames)).mkString("\n")
-    s"[ClubData] Admin changes for ${club.slug} (${club.name}):\n$body"
+    s"Admin changes for ${club.slug} (${club.name}):\n$body"
   }
 
   private def adminDiffLines(ids: Set[PlayerId], prefix: String, displayNames: Map[PlayerId, String]): List[String] =
@@ -297,7 +299,7 @@ object ClubDataApp {
       .withClubSlugRenameRecovery(client, slug, Some(clubId))(fresh => fetchClubMatches(client, fresh))
       .catchAll {
         case _: ReportedNotFound => ZIO.none // the profile step that follows reports a club that has gone
-        case error => ZIO.logInfo(s"[ClubData] Match fetch failed for $slug: ${error.safeMessage}").as(None)
+        case error               => ZIO.logInfo(s"Match fetch failed for $slug: ${error.safeMessage}").as(None)
       }
 
   /** Fetches the club's `/matches` listing, folding an unchanged cache result (Fresh / 304-revalidated / byte-identical
@@ -348,7 +350,7 @@ object ClubDataApp {
           }
       }
     }.catchAll { error =>
-      ZIO.logDebug(s"[ClubData] Opportunistic ref failed for $slug: ${error.safeMessage}")
+      ZIO.logDebug(s"Opportunistic ref failed for $slug: ${error.safeMessage}")
     }
 
 }
