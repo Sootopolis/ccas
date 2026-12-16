@@ -17,6 +17,7 @@ import ccas.api.club.ApiClub
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.api.player.*
+import ccas.utils.ProgressDisplay
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
@@ -292,7 +293,7 @@ private[recruitment] object RecruitmentFilterDefs {
         .foldZIO(
           error =>
             run.failedAdminSlugs.update(_ + slug) *>
-              ZIO.logInfo(s"[Recruitment] Admin late-check failed for $slug: ${error.safeMessage}").as(false),
+              ZIO.logInfo(s"Admin late-check failed for $slug: ${error.safeMessage}").as(false),
           apiClub => storeAndCheck(run, slug, existingClubOption, apiClub, candidate, min, cutoff)
         )
 
@@ -351,14 +352,14 @@ private[recruitment] object RecruitmentFilterDefs {
       if (!qualifies) { storeLogged(slug, Club.upsert(Club.fromApi(apiClub))).as(None) }
       else {
         // Handing in the candidate's profile saves fetching it again.
-        val store = Club.upsert(Club.fromApi(apiClub)) *> ClubAdminResolver.resolveAndPersistAdmins(
+        val resolve = ClubAdminResolver.resolveAndPersistAdmins(
           client = run.client,
           clubId = apiClub.clubId,
           adminUsernames = apiClub.adminUsernames,
           existingAdminIds = heldAdmins,
           profileOption = candidate.currentProfileOption
         )
-        storeLogged(slug, store)
+        storeLogged(slug, Club.upsert(Club.fromApi(apiClub)) *> ProgressDisplay.forClub(ClubSlug.unwrap(slug))(resolve))
       }
 
     /** `store`'s result, or `None` once a failure to store is logged, a database's that stays down included. A
@@ -366,7 +367,7 @@ private[recruitment] object RecruitmentFilterDefs {
       */
     private def storeLogged[A](slug: ClubSlug, store: RIO[PostgresClient, A]): URIO[PostgresClient, Option[A]] =
       store.asSome.catchAll { error =>
-        ZIO.logInfo(s"[Recruitment] Admin late-check could not store $slug: ${error.safeMessage}").as(None)
+        ZIO.logInfo(s"Admin late-check could not store $slug: ${error.safeMessage}").as(None)
       }
 
     /** A candidate's profile, and the name they answer to now: a filter after the profile's may have recovered a
@@ -404,7 +405,7 @@ private[recruitment] object RecruitmentFilterDefs {
             val onRecord = resolutionOption.exists(_.onRecord.contains(playerId))
             val guessed  = !onRecord && resolutionOption.exists(_.formerHolders.contains(playerId))
             val logGuess = ZIO.logInfo(
-              s"[Recruitment] ${candidate.currentName} counts as an admin of $slug: its list names a name they left, " +
+              s"${candidate.currentName} counts as an admin of $slug: its list names a name they left, " +
                 "which Chess.com reports missing"
             )
             ZIO.whenDiscard(guessed)(logGuess).as(onRecord || guessed)

@@ -92,7 +92,7 @@ object ClubAdminResolver {
   private def holdsAnotherName(client: ChessComClient, playerId: PlayerId, username: Username): RIO[Any, Boolean] =
     client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(username)).map(_.exists(_.playerId == playerId)).catchAll {
       error =>
-        ZIO.logInfo(s"[ClubAdminResolver] Could not confirm admin '$username' left: ${error.safeMessage}").as(false)
+        ZIO.logInfo(s"Could not confirm admin '$username' left: ${error.safeMessage}").as(false)
     }
 
   /** Looks up an admin whose name no player holds now, and reconciles the player found. Anything that goes wrong short
@@ -105,7 +105,7 @@ object ClubAdminResolver {
     knownOption: Option[ApiPlayer]
   ): RIO[PostgresClient, Lookup] =
     knownOption.fold(findAndReconcile(client, username, existingAdminIds))(reconcile).catchAll { error =>
-      ZIO.logInfo(s"[ClubAdminResolver] Could not resolve admin '$username': ${error.safeMessage}")
+      ZIO.logInfo(s"Could not resolve admin '$username': ${error.safeMessage}")
         .as(Lookup.Failed(username))
     }
 
@@ -131,13 +131,13 @@ object ClubAdminResolver {
               if (existingAdminIds.contains(apiPlayer.playerId)) { reconcile(apiPlayer) }
               else {
                 ZIO.logInfo(
-                  s"[ClubAdminResolver] Admin '$username' 404s: its only former holder in our records, now " +
+                  s"Admin '$username' 404s: its only former holder in our records, now " +
                     s"'${apiPlayer.username}', is not on record as this club's admin, so is not stored"
                 ).as(Lookup.OfFormerHolder(apiPlayer.playerId))
               }
           }
         case None =>
-          ZIO.logInfo(s"[ClubAdminResolver] Admin '$username' is gone (404, no rename found)").as(Lookup.Gone)
+          ZIO.logInfo(s"Admin '$username' is gone (404, no rename found)").as(Lookup.Gone)
       }
     } yield lookup
 

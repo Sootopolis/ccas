@@ -448,6 +448,13 @@ object ProgressDisplay {
   def sourced[R, E, A](src: String)(zio: ZIO[R, E, A]): ZIO[R, E, A] =
     ZIO.logAnnotate(LogSource, src)(zio)
 
+  /** Annotation key naming the club a line is about, for work whose own lines don't name it (#648). */
+  val LogClub: String = "club"
+
+  /** Ends each line `zio` logs, and any line its forks log, with `club=<slug>`. */
+  def forClub[R, E, A](slug: String)(zio: ZIO[R, E, A]): ZIO[R, E, A] =
+    ZIO.logAnnotate(LogClub, slug)(zio)
+
   // Matches the leading `[LEVEL HH:mm:ss] ` bracket (group 1) followed by the `[<src>] ` prefix that `format`
   // inserts. Bracket contents never contain `]` (level labels, times, and source tags — kind/slug, `#id`,
   // `rate-limit`, `scheduler` — are all `]`-free), so `[^\]]+` is unambiguous.

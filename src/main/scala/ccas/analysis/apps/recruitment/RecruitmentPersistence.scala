@@ -79,7 +79,7 @@ private[recruitment] object RecruitmentPersistence {
             RecruitmentCandidate(runId, ap.playerId, now, outcome, reasonOption, errorMessageOption)
           )
           _ <- ZIO.whenDiscard(inserted == 0) {
-            ZIO.logInfo(s"[Recruitment] ${candidate.username} (player ${ap.playerId}) already evaluated in this run")
+            ZIO.logInfo(s"${candidate.username} (player ${ap.playerId}) already evaluated in this run")
           }
         } yield inserted == 1
       }

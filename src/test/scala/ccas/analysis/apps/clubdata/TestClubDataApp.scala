@@ -413,8 +413,8 @@ object TestClubDataApp extends ZIOSpecDefault {
       } yield assertTrue(
         result.clubsFailed == 0,
         result.clubsNotFound == 1,
-        logged.filter(_.startsWith("[ClubData]")).count(_.contains(oldSlug.value)) == 1,
-        logged.contains(s"[ClubData] Not found: ${oldSlug.value} (club #${ClubId.unwrap(stuckClubId)})")
+        logged.count(_.contains(oldSlug.value)) == 1,
+        logged.contains(s"Not found: ${oldSlug.value} (club #${ClubId.unwrap(stuckClubId)})")
       )
     },
     test("a match list that returns 500 stays a log line, and the profile still refreshes") {
@@ -433,7 +433,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result.clubsFailed == 0,
         result.clubsNotFound == 0,
         updated.exists(_.fetchedAt.isDefined),
-        logged.exists(_.startsWith(s"[ClubData] Match fetch failed for ${oldSlug.value}"))
+        logged.exists(_.startsWith(s"Match fetch failed for ${oldSlug.value}"))
       )
     },
     test("the log's summary counts clubs not found apart from failed ones") {
@@ -444,7 +444,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         client <- fakeClient(Map(s"club/${otherSlug.value}" -> "not a club"))
         _      <- runRefresh(client)
         logged <- ZTestLogger.logOutput.map(_.map(_.message()))
-      } yield assertTrue(logged.exists(_.startsWith("[ClubData] Done: 2/2 clubs, 1 failed, 1 not found,")))
+      } yield assertTrue(logged.exists(_.startsWith("Done: 2/2 clubs, 1 failed, 1 not found,")))
     },
     test("a club with an admin that could not be resolved is counted as failed, and its fetched_at is not stamped") {
       val responses = Map(
@@ -464,8 +464,23 @@ object TestClubDataApp extends ZIOSpecDefault {
         result.clubsFailed == 1,
         !refreshed,
         admins == Set(carolId),
-        logged.contains(s"[ClubData] Failed to refresh ${oldSlug.value}: could not resolve admins ${robert.value}")
+        logged.contains(s"Failed to refresh ${oldSlug.value}: could not resolve admins ${robert.value}")
       )
+    },
+    test("an admin look-up's log lines name the club they were for") {
+      val responses = Map(
+        s"club/${oldSlug.value}" -> apiClubJson(ClubId.unwrap(stuckClubId), oldSlug.value, admins = List(robert.value))
+      )
+      for {
+        _       <- clearTables
+        _       <- seedClub(stuckClubId, oldSlug)
+        client  <- fakeClient(responses)
+        _       <- runRefresh(client)
+        entries <- ZTestLogger.logOutput
+        // The entries themselves are not asserted on: printing one recurses through its fiber refs.
+        clubs = entries.filter(_.message().startsWith(s"Admin '${robert.value}' is gone"))
+          .map(_.annotations.get(ProgressDisplay.LogClub))
+      } yield assertTrue(clubs == List(Some(oldSlug.value)))
     }
     // Built afresh for each test, so a test reading the log sees only its own lines.
   ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
@@ -519,8 +534,8 @@ object TestClubDataApp extends ZIOSpecDefault {
         other  <- isRefreshed(otherClubId)
       } yield assertTrue(
         isOutage(exit),
-        logged.exists(_.startsWith("[ClubData] Stopped: 0/2 clubs, 0 failed, 0 not found,")),
-        !logged.exists(_.startsWith("[ClubData] Failed to refresh")),
+        logged.exists(_.startsWith("Stopped: 0/2 clubs, 0 failed, 0 not found,")),
+        !logged.exists(_.startsWith("Failed to refresh")),
         !stuck,
         !other
       )
@@ -551,7 +566,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         logged <- ZTestLogger.logOutput.map(_.map(_.message()))
       } yield assertTrue(
         isOutage(exit),
-        logged.exists(_.startsWith("[ClubData] Stopped:"))
+        logged.exists(_.startsWith("Stopped:"))
       )
     }
   ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
@@ -601,7 +616,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result.clubsProcessed == 1,
         named,
         !unnamed,
-        warnings == List("[ClubData] Club not found: no-such-club")
+        warnings == List("Club not found: no-such-club")
       )
     },
     test("a ClubData job whose names all reach no club fails") {
@@ -654,7 +669,7 @@ object TestClubDataApp extends ZIOSpecDefault {
       } yield assertTrue(
         result.clubsProcessed == 1,
         result.clubsRefreshed == 1,
-        logged.count(_ == "[ClubData] 'old-slug' is a former name of 'new-slug'; using 'new-slug'") == 1
+        logged.count(_ == "'old-slug' is a former name of 'new-slug'; using 'new-slug'") == 1
       )
     },
     test("a ClubData job that refreshes none of its named clubs fails, and one that refreshes some completes") {
