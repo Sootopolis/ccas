@@ -48,6 +48,12 @@ Never let a save depend on this ([0026](adr/0026-a-join-the-rows-cannot-place-ch
 
 *Operator's account, 2026-10-09 ([#302](https://github.com/Sootopolis/ccas/issues/302)).*
 
+### A recent `joined` can lie in the future
+
+A member list can give a recent member a `joined` hours after the response that carries it, and the player's own club list gives the same value as both `joined` and `last_activity`. Each one seen was less than 8 hours ahead, which fits a join stamped 8 hours late, but no observation shows when the player really joined. The value is not corrected once its time passes, so a `joined` that is not ahead may be late in the same way, with nothing to tell. So never take `joined` as earlier than when the list was read, nor a membership whose `joined` has not yet come as current.
+
+*Observed 2026-12-16: `the-great-british-empire` listed `gametelerna` at 2026-12-17T00:42:49Z when read at 16:55Z, and the club's reconcile at 13:42Z had not listed them. At 17:21Z `chess-com-developer-community`'s list held 9 such joins, the furthest 7.76 hours ahead; at 21:04Z each still had the same `joined`, three of them now past, and every join added since was ahead too. None of `team-england`, `team-usa-live` or `team-romania` held one at 17:21Z. A reconcile on 2026-12-09 at 11:16Z read `syleja`'s rejoin as 15:53:00Z, and the list still gave that a week later. Of the joins Neon held with an invite from Recruitment before them, 29 of 91 up to 2026-10-31 came less than 8 hours after the invite, as soon as 0.39 hours; none of the 11 since 2026-11-01 did. That fits a shift beginning around then, but rests on few joins ([#658](https://github.com/Sootopolis/ccas/issues/658)).*
+
 ### A member list is built for each request
 
 `/pub/club/{slug}/members` comes back with `cache-control: max-age=5`, a `last-modified` equal to the response time, and a Cloudflare cache miss: the roster is current when it arrives. A reconcile can therefore date what it saw by when the response arrived.
