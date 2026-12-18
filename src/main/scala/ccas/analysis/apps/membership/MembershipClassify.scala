@@ -124,14 +124,33 @@ private[membership] object MembershipClassify {
     holderOption.map(state => state -> storedRoster.rowsOf(state.player.playerId).place(since)) match {
       case Some((state, _: JoinPlacement.SameMembership)) =>
         ZIO.right(
-          classifyListedJoin(storedRoster, clubId, state.player.playerId, username, since, PlayerChangeResult.Unchanged)
+          classifyListedJoin(
+            storedRoster,
+            clubId,
+            state.player.playerId,
+            username,
+            since = since,
+            seenAt = now,
+            PlayerChangeResult.Unchanged
+          )
         )
       case _ => fetchAndClassifyNewMember(client, clubId, username, since, storedRoster, now)
     }
   }
 
-  /** A player listed as joined at `since`, which their rows place (ADR 0026). The same membership reopens its row unless
-    * it is open already, a contradicted join changes no row and is reported, and any other join opens a new row.
+  /** The row of a member the roster read at `seenAt` lists as joined at `since`, which it bounds (ADR 0038). */
+  private def listedRow(
+    storedRoster: StoredRoster,
+    clubId: ClubId,
+    playerId: PlayerId,
+    since: Instant,
+    seenAt: Instant
+  ) =
+    ClubMember.listed(clubId, playerId, since, seenAt, previousRosterOption = storedRoster.lastObservedAt)
+
+  /** A player the roster read at `seenAt` lists as joined at `since`, which their rows place (ADR 0026). The same
+    * membership reopens its row unless it is open already, a contradicted join changes no row and is reported, and any
+    * other join opens a new row, which starts no later than that roster (ADR 0038).
     */
   private def classifyListedJoin(
     storedRoster: StoredRoster,
@@ -139,6 +158,7 @@ private[membership] object MembershipClassify {
     playerId: PlayerId,
     username: Username,
     since: Instant,
+    seenAt: Instant,
     change: PlayerChangeResult
   ): PhaseBMemberResult = {
     def result(
@@ -162,10 +182,11 @@ private[membership] object MembershipClassify {
         claim = RosterEntryClaim.NameWeHold
       )
     }
+    val opened = listedRow(storedRoster, clubId, playerId, since = since, seenAt = seenAt)
     def opening(previousOption: Option[ClubMember], closedMemberships: Chunk[ClubMember]) =
       result(
-        memberChanges = Chunk(MemberChange.join(since, previousOption)),
-        newMemberships = Chunk(ClubMember.joined(clubId = clubId, playerId = playerId, since = since)),
+        memberChanges = Chunk(MemberChange.join(opened, previousOption)),
+        newMemberships = Chunk(opened),
         closedMemberships = closedMemberships,
         reopenedMemberships = Chunk.empty,
         unsettledJoins = Chunk.empty
@@ -181,8 +202,9 @@ private[membership] object MembershipClassify {
     storedRoster.rowsOf(playerId).place(since) match {
       case JoinPlacement.First                 => opening(None, Chunk.empty)
       case JoinPlacement.FollowsLatest(latest) => opening(Some(latest), Chunk.empty)
-      case JoinPlacement.EndsLatest(latest) =>
-        val closed = storedRoster.close(member = latest, at = since)
+      case JoinPlacement.EndsLatest(latest)    =>
+        // At the new membership's start, not the listed join, which can lie after this roster (ADR 0038).
+        val closed = storedRoster.close(member = latest, at = opened.start)
         opening(Some(closed), Chunk(closed))
       case JoinPlacement.Contradicted(latest) =>
         result(
@@ -196,7 +218,7 @@ private[membership] object MembershipClassify {
         latest.standing match {
           case MembershipStanding.Open => sameMembership(Chunk.empty, Chunk.empty)
           case was: MembershipStanding.OffRoster =>
-            sameMembership(Chunk(Reopened(since, was)), Chunk(latest.copy(lastSeen = None, until = None)))
+            sameMembership(Chunk(Reopened(latest.start, was)), Chunk(latest.copy(lastSeen = None, until = None)))
         }
     }
   }
@@ -272,20 +294,21 @@ private[membership] object MembershipClassify {
       case Some(state) =>
         val change =
           playerChanges(state.player, storedRoster.heldName(state), name, statusCategory, apiPlayer.title, now)
-        ZIO.succeed(classifyListedJoin(storedRoster, clubId, playerId, name, since, change).copy(claim = claim))
+        val classified = classifyListedJoin(storedRoster, clubId, playerId, name, since, seenAt = now, change)
+        ZIO.succeed(classified.copy(claim = claim))
 
       case None =>
         // Check if player exists in DB at all
         (Player.selectId(playerId) <*> PlayerName.selectCurrentName(playerId)).map {
           case (Some(existing), heldNameOption) =>
             val change = playerChanges(existing, heldNameOption, name, statusCategory, apiPlayer.title, now)
-            classifyListedJoin(storedRoster, clubId, playerId, name, since, change).copy(claim = claim)
+            classifyListedJoin(storedRoster, clubId, playerId, name, since, seenAt = now, change).copy(claim = claim)
 
           case (None, _) =>
             // Brand new player — create with all fields, no snapshot
             val player  = Player(playerId, apiPlayer.joinedAt, name, statusCategory, apiPlayer.title, now)
-            val member  = ClubMember.joined(clubId = clubId, playerId = playerId, since = since)
-            val summary = MemberChangeSummary(playerId, name, Chunk(NewMember(since)))
+            val member  = listedRow(storedRoster, clubId, playerId, since = since, seenAt = now)
+            val summary = MemberChangeSummary(playerId, name, Chunk(NewMember(member.start, member.listedJoinOption)))
             PhaseBMemberResult(
               resolvedId = playerId,
               changes = Chunk(summary),
@@ -359,14 +382,14 @@ private[membership] object MembershipClassify {
     previousReportAtOption: Option[Instant]
   ): Option[MemberChange] =
     rows.latestOption.map { latest =>
-      val reopeningOption = previousReportAtOption.filterNot(latest.since.isAfter).flatMap { at =>
+      val reopeningOption = previousReportAtOption.filterNot(latest.start.isAfter).flatMap { at =>
         val (byThen, sinceThen) = playerStates.partition(!_.since.isAfter(at))
         for {
           closed <- byThen.lastOption.filter(_.status != PlayerStatusCategory.Active)
           active <- sinceThen.find(_.status == PlayerStatusCategory.Active)
         } yield StatusChange(active.since, closed.status, active.status)
       }
-      reopeningOption.getOrElse(MemberChange.join(latest.since, rows.latestBefore(latest.since)))
+      reopeningOption.getOrElse(MemberChange.join(latest, rows.latestBefore(latest.since)))
     }
 
   /** How the latest row went off the roster. Still open, another job has seen the account close before any roster did:

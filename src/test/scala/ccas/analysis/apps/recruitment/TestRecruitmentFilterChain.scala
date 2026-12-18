@@ -673,7 +673,9 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
               since = Times.t0,
               lastSeen = Some(Times.t0),
               until = Some(Times.t1),
-              lastListed = None
+              lastListed = None,
+              firstSeen = None,
+              lastAbsent = None
             )
           )
         )
@@ -701,7 +703,9 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
               since = Times.t0,
               lastSeen = Some(Times.t0),
               until = Some(Times.t1),
-              lastListed = None
+              lastListed = None,
+              firstSeen = None,
+              lastAbsent = None
             )
           )
         )

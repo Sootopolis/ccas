@@ -18,7 +18,14 @@ import ccas.api.misc.subtypes.Username
 object TestMemberRows extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] =
-    suite("TestMemberRows")(suitePlace, suiteStanding, suiteTheCheck, suiteADroppedMember, suiteAClosedAccountsList)
+    suite("TestMemberRows")(
+      suitePlace,
+      suiteStart,
+      suiteStanding,
+      suiteTheCheck,
+      suiteADroppedMember,
+      suiteAClosedAccountsList
+    )
 
   /** The latest row, started on day 10: last seen on day 20 and ended on day 30 where it has either. */
   private val open   = ClubMember.joined(clubId = clubId, playerId = pid0, since = day(10))
@@ -32,7 +39,9 @@ object TestMemberRows extends ZIOSpecDefault {
       since = day(0),
       lastSeen = Some(day(2)),
       until = Some(day(5)),
-      lastListed = None
+      lastListed = None,
+      firstSeen = None,
+      lastAbsent = None
     )
     MemberRows(List(older, latest))
   }
@@ -151,8 +160,8 @@ object TestMemberRows extends ZIOSpecDefault {
         UsernameChange(day(14), Username("rita-old"), Username("rita")),
         StatusChange(day(14), Active, Closed)
       )
-      val ritas = MemberChangeSummary(pid0, Username("rita"), kept :+ JoinedClub(day(14)))
-      val bobs  = MemberChangeSummary(pid1, Username("bob"), Chunk(NewMember(day(14))))
+      val ritas = MemberChangeSummary(pid0, Username("rita"), kept :+ JoinedClub(day(14), None))
+      val bobs  = MemberChangeSummary(pid1, Username("bob"), Chunk(NewMember(day(14), None)))
       val b = listed(
         changes = Chunk(ritas, bobs),
         newMemberships = Chunk(openFrom(14), bobsRow),
@@ -184,10 +193,10 @@ object TestMemberRows extends ZIOSpecDefault {
           UsernameChange(day(14), Username("rita-old"), Username("rita")),
           StatusChange(day(14), Active, Closed)
         )
-      val ritas = MemberChangeSummary(pid0, Username("rita"), kept :+ JoinedClub(day(14)))
+      val ritas = MemberChangeSummary(pid0, Username("rita"), kept :+ JoinedClub(day(14), None))
       val b     = listed(changes = Chunk(ritas), newMemberships = Chunk(openFrom(14)), closedMemberships = Chunk.empty)
       val checked = MembershipVerdictCheck(holding(openFrom(10)), b, nothingDisappeared, noSettlement)
-      assertTrue(checked.refused.map(_.unreported) == Chunk(Chunk(JoinedClub(day(14)))))
+      assertTrue(checked.refused.map(_.unreported) == Chunk(Chunk(JoinedClub(day(14), None))))
     },
     test("a refused player's verdict carries what a closed account's club list showed") {
       val opening = ClosedAccountClubs.Opened(
@@ -199,7 +208,7 @@ object TestMemberRows extends ZIOSpecDefault {
       val b       = listed(changes = Chunk.empty, newMemberships = Chunk.empty, closedMemberships = Chunk.empty)
       val checked = MembershipVerdictCheck(holding(openFrom(10)), b, nothingDisappeared, lists)
       assertTrue(
-        checked.refused.map(_.unreported) == Chunk(Chunk(JoinedClub(day(14)), AccountClosed(day(15), Closed)))
+        checked.refused.map(_.unreported) == Chunk(Chunk(JoinedClub(day(14), None), AccountClosed(day(15), Closed)))
       )
     }
   )
@@ -225,7 +234,7 @@ object TestMemberRows extends ZIOSpecDefault {
         val hidden = member.hidden(storedRoster.hiddenAt(member, lastOnline))
         assertTrue(
           MemberRows(rows).conflictAfter(narrowing(storedRoster.close(member, at))).nonEmpty ==
-            at.isBefore(member.since),
+            at.isBefore(member.start),
           MemberRows(rows).conflictAfter(narrowing(hidden)).isEmpty,
           storedRoster.unchecked(member).forall(row => MemberRows(rows).conflictAfter(narrowing(row)).isEmpty)
         )
@@ -237,9 +246,55 @@ object TestMemberRows extends ZIOSpecDefault {
     rows       <- MembershipGen.history(clubId = clubId, playerId = pid0, minRows = 0)
     joined     <- Gen.oneOf(MembershipGen.instant, Gen.fromIterable(day(0) :: rows.map(_.since)))
     lastOnline <- MembershipGen.instant
-  } yield (rows, Listing(playerId = pid0, lastOnline = lastOnline, joined = joined, status = Closed))
+    // A closed account leaves every roster, so its list is read after every read its rows hold.
+    readsHeld = rows.flatMap(row => row.since :: row.lastSeen.toList ++ row.until.toList ++ row.firstSeen.toList)
+    fetchedAt <- Gen.int(0, MembershipGen.Days).map(day).filter(at => readsHeld.forall(!at.isBefore(_)))
+  } yield (rows, Listing(pid0, fetchedAt = fetchedAt, lastOnline = lastOnline, joined = joined, status = Closed))
+
+  /** A join Chess.com lists 8 hours after the roster that listed it (docs/chess-com-api.md, "A recent `joined` can lie
+    * in the future").
+    */
+  private val listedEarly =
+    ClubMember.listed(clubId, pid0, since = day(10).plusSeconds(8 * 3600), seenAt = day(10), Some(day(9)))
+
+  private def suiteStart = suite("a membership's start (ADR 0038)")(
+    test("a membership starts at Chess.com's join, or at the first roster that listed it if that came first") {
+      val listedLate = ClubMember.listed(clubId, pid0, since = day(10), seenAt = day(11), Some(day(9)))
+      assertTrue(listedEarly.start == day(10), listedLate.start == day(10), open.start == day(10))
+    },
+    test("a row listed before its join passes the window and overlap rules from its start") {
+      val leftSoon   = listedEarly.copy(lastSeen = Some(day(10)), until = Some(day(10).plusSeconds(3600)))
+      val endedAtIt  = ended.copy(since = day(0), lastSeen = Some(day(5)), until = Some(day(10)))
+      val endedAfter = endedAtIt.copy(until = Some(day(10).plusSeconds(3600)))
+      assertTrue(
+        leftSoon.windowHolds,
+        listedEarly.copy(lastListed = Some(day(10))).windowHolds,
+        !listedEarly.overlaps(endedAtIt),
+        listedEarly.overlaps(endedAfter)
+      )
+    },
+    test("a start window whose earlier read is not before the first listing is refused, and none is drawn from one") {
+      assertTrue(
+        !listedEarly.copy(lastAbsent = Some(day(10))).windowHolds,
+        !listedEarly.copy(firstSeen = None).windowHolds,
+        ClubMember.listed(clubId, pid0, since = day(10), seenAt = day(10), Some(day(10))).lastAbsent.isEmpty
+      )
+    }
+  )
 
   private def suiteAClosedAccountsList = suite("a closed account's list")(
+    test("a row opened from a closed account's club list starts no later than the list's read, last seen no earlier") {
+      def opened(listing: Listing) = ClosedAccountClubs.outcome(clubId, MemberRows(Nil), listing) match {
+        case Outcome.Open(row, _) => Some((row.start, row.firstSeen, row.lastAbsent, row.lastSeen))
+        case _                    => None
+      }
+      val listedLate = Listing(pid0, fetchedAt = day(11), lastOnline = day(10), joined = day(12), status = Closed)
+      val listedTrue = listedLate.copy(joined = day(9))
+      assertTrue(
+        opened(listedLate) == Some((day(11), Some(day(11)), None, Some(day(11)))),
+        opened(listedTrue) == Some((day(9), Some(day(11)), None, Some(day(10))))
+      )
+    },
     test("whatever join a closed account's list shows, their rows stay valid and apart") {
       check(aListAgainstRows) { (rows, listing) =>
         val unchanged = MemberRowChanges(narrowed = Chunk.empty, widened = Chunk.empty, opened = Chunk.empty)

@@ -34,11 +34,12 @@ private[membership] object ClosedAccountClubs {
   final case class Opened(username: Username, row: ClubMember, status: PlayerStatusCategory) {
 
     /** The join it records, and the closure after it. */
-    def changes: Chunk[MemberChange] = Chunk(MemberChange.JoinedClub(row.since), closure(row, status))
+    def changes: Chunk[MemberChange] =
+      Chunk(MemberChange.JoinedClub(row.start, row.listedJoinOption), closure(row, status))
   }
 
   private def closure(row: ClubMember, status: PlayerStatusCategory): MemberChange =
-    MemberChange.AccountClosed(row.hiddenAt.getOrElse(row.since), status)
+    MemberChange.AccountClosed(row.hiddenAt.getOrElse(row.start), status)
 
   /** What the kept lists change about a club's rows, each under the name its player last held. */
   final case class Settlement(hidden: Chunk[Hidden], opened: Chunk[Opened], unsettled: Chunk[Unsettled])
@@ -127,13 +128,11 @@ private[membership] object ClosedAccountClubs {
 
   /** `rows` are the player's, none of which the roster lists. */
   private[membership] def outcome(clubId: ClubId, rows: MemberRows, listing: Listing): Outcome = {
-    val lastSeen = later(listing.joined, listing.lastOnline)
-    def opened = {
-      val row = ClubMember.joined(clubId = clubId, playerId = listing.playerId, since = listing.joined)
-      Outcome.Open(row.hidden(lastSeen), listing.status)
-    }
+    // A list shows a join as late as a roster does, so the list's read bounds the start as a roster's would (ADR 0038).
+    val listed   = ClubMember.listed(clubId, listing.playerId, listing.joined, listing.fetchedAt, None)
+    val lastSeen = later(listed.start, listing.lastOnline)
     rows.place(listing.joined) match {
-      case JoinPlacement.First | _: JoinPlacement.FollowsLatest        => opened
+      case JoinPlacement.First | _: JoinPlacement.FollowsLatest => Outcome.Open(listed.hidden(lastSeen), listing.status)
       case _: JoinPlacement.Contradicted | _: JoinPlacement.EndsLatest => Outcome.Overlaps
       case JoinPlacement.SameMembership(row) =>
         row.standing match {

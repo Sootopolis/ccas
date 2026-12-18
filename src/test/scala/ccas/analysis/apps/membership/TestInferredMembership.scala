@@ -21,6 +21,7 @@ object TestInferredMembership extends ZIOSpecDefault {
     testEachMatchFromTheFirstRosterOnStandsAlone,
     testMatchesStartingAtOnceAreOneMembership,
     testOnlyAPlayersOwnRowsAndMatchesForTheClubCount,
+    testAMatchBeforeAListedJoinLiesInTheRow,
     suiteProperties
   )
 
@@ -38,7 +39,9 @@ object TestInferredMembership extends ZIOSpecDefault {
       since = since,
       lastSeen = Some(lastSeen),
       until = Some(until),
-      lastListed = None
+      lastListed = None,
+      firstSeen = None,
+      lastAbsent = None
     )
 
   private def membership(playerId: PlayerId, first: Instant, last: Instant, matches: Int) =
@@ -60,6 +63,16 @@ object TestInferredMembership extends ZIOSpecDefault {
       assertTrue(
         InferredMembership.infer(rows = Nil, sightings = sightings, firstRosterOption = None) ==
           List(membership(alice, day(1), day(1), 1), membership(alice, day(3), day(3), 1))
+      )
+    }
+
+  /** The roster listed alice on day 2, before the join Chess.com gives, day 3 (ADR 0038). */
+  private def testAMatchBeforeAListedJoinLiesInTheRow =
+    test("a match after a row's start but before its listed join lies in the row") {
+      val row = ClubMember.listed(clubId, alice, since = day(3), seenAt = day(2), previousRosterOption = Some(day(1)))
+      assertTrue(
+        InferredMembership.infer(rows = List(row), sightings = List(forClub(alice, day(2))), firstRosterOption = None)
+          .isEmpty
       )
     }
 
@@ -167,7 +180,7 @@ object TestInferredMembership extends ZIOSpecDefault {
 
     /** The matches for the club that no row of the player's holds: those memberships are inferred from. */
     lazy val unrecorded: List[Sighting] =
-      sightings.filter(s => s.forClub && !rowsOf(s.playerId).exists(MembershipGen.covers(_, s.startTime)))
+      sightings.filter(s => s.forClub && !rowsOf(s.playerId).exists(_.currentAt(s.startTime)))
 
     def matchesOf(membership: InferredMembership): List[Instant] =
       unrecorded.collect {

@@ -35,9 +35,9 @@ object InferredMembership {
     sightings: List[Sighting],
     firstRosterOption: Option[Instant]
   ): List[InferredMembership] = {
-    def recorded(at: Instant): Boolean = rows.exists(row => !row.since.isAfter(at) && row.until.forall(at.isBefore))
+    def recorded(at: Instant): Boolean = rows.exists(_.currentAt(at))
     val unrecorded   = sightings.collect { case s if s.forClub && !recorded(s.startTime) => s.startTime }.sorted
-    val outOrJoining = sightings.collect { case s if !s.forClub => s.startTime } ++ rows.map(_.since)
+    val outOrJoining = sightings.collect { case s if !s.forClub => s.startTime } ++ rows.map(_.start)
 
     /** Neither match lies in a row, so any row between them starts between them. */
     def apart(earlier: Instant, later: Instant): Boolean =
