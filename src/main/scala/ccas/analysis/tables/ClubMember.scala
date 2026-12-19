@@ -3,6 +3,8 @@ package ccas.analysis.tables
 import java.sql.SQLException
 import java.time.Instant
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -26,10 +28,13 @@ object MembershipStanding {
   final case class Ended(lastSeen: Instant, until: Instant) extends OffRoster
 }
 
-/** One period a player was a member of a club. The player was known to be in at `lastSeen` and known to be out at
-  * `until` (ADR 0021). Both are empty while the membership is open, and only `until` while a closed account hides
-  * them from the roster (ADR 0022). An open row the roster left out, where the run could not tell why, holds in
-  * `lastListed` when the player was last known in: the last roster that listed them, or else the row's start (ADR 0036).
+/** One period a player was a member of a club. `since` is the join Chess.com lists, which can lie hours after the
+  * roster that lists it; the first roster that did is `firstSeen`, and the club's roster before it, which did not,
+  * `lastAbsent`, so the membership began between them ([[start]], ADR 0038). The player was known to be in at
+  * `lastSeen` and known to be out at `until` (ADR 0021). Both are empty while the membership is open, and only `until`
+  * while a closed account hides them from the roster (ADR 0022). An open row the roster left out, where the run could
+  * not tell why, holds in `lastListed` when the player was last known in: the last roster that listed them, or else
+  * the row's start (ADR 0036).
   */
 final case class ClubMember(
   clubId: ClubId,
@@ -37,8 +42,18 @@ final case class ClubMember(
   since: Instant,
   lastSeen: Option[Instant],
   until: Option[Instant],
-  lastListed: Option[Instant]
+  lastListed: Option[Instant],
+  firstSeen: Option[Instant],
+  lastAbsent: Option[Instant]
 ) derives DbCodec {
+
+  /** When the membership began, as counts and reports date it: Chess.com's join, unless a roster listed it before then
+    * (ADR 0038). `since` itself is the key: what a listed join is matched against, and what orders a player's rows.
+    */
+  def start: Instant = firstSeen.filter(_.isBefore(since)).getOrElse(since)
+
+  /** The join Chess.com lists, where a read listed the membership before it. */
+  def listedJoinOption: Option[Instant] = Option.when(since != start)(since)
 
   /** This membership hidden by a closed account, last known in at `lastSeen`. */
   def hidden(lastSeen: Instant): ClubMember = copy(lastSeen = Some(lastSeen), until = None, lastListed = None)
@@ -48,39 +63,70 @@ final case class ClubMember(
     */
   def hiddenAt: Option[Instant] = lastSeen.filter(_ => until.isEmpty)
 
-  /** When this membership stopped counting, as [[ClubMember.countAt]] has it: a hidden one, at its last sighting. */
+  /** When this membership stopped counting, as [[countedAt]] has it: a hidden one, at its last sighting. */
   def countedUntil: Option[Instant] = until.orElse(hiddenAt)
 
   /** `club_member_window` ties `until` to `lastSeen`, so a row lacking its sighting reads as last seen at its start. */
   def standing: MembershipStanding =
     (lastSeen, until) match {
-      case (_, Some(until))       => MembershipStanding.Ended(lastSeen.getOrElse(since), until)
+      case (_, Some(until))       => MembershipStanding.Ended(lastSeen.getOrElse(start), until)
       case (Some(lastSeen), None) => MembershipStanding.Hidden(lastSeen)
       case (None, None)           => MembershipStanding.Open
     }
 
-  /** Whether `club_member_window` and `club_member_last_listed` pass this row, as SQL reads each `CHECK`, where a
-    * comparison with null passes.
+  /** Whether `club_member_window`, `club_member_last_listed` and `club_member_start_window` pass this row, as SQL reads
+    * each `CHECK`, where a comparison with null passes.
     */
   def windowHolds: Boolean =
     (until.isEmpty || lastSeen.nonEmpty) &&
-      lastSeen.forall(seen => !seen.isBefore(since) && until.forall(!seen.isAfter(_))) &&
-      lastListed.forall(listed => lastSeen.isEmpty && until.isEmpty && !listed.isBefore(since))
+      lastSeen.forall(seen => !seen.isBefore(start) && until.forall(!seen.isAfter(_))) &&
+      lastListed.forall(listed => lastSeen.isEmpty && until.isEmpty && !listed.isBefore(start)) &&
+      lastAbsent.forall(absent => firstSeen.exists(absent.isBefore))
 
-  /** Whether `club_member_no_overlap` refuses this row and `other` together. Each is `[since, until)`: unbounded without
+  /** Whether `club_member_no_overlap` refuses this row and `other` together. Each is `[start, until)`: unbounded without
     * an `until`, and empty, overlapping nothing, when its ends meet.
     */
   def overlaps(other: ClubMember): Boolean = {
-    def nonEmpty(row: ClubMember) = row.until.forall(row.since.isBefore)
+    def nonEmpty(row: ClubMember) = row.until.forall(row.start.isBefore)
     clubId == other.clubId && playerId == other.playerId && nonEmpty(this) && nonEmpty(other) &&
-    until.forall(other.since.isBefore) && other.until.forall(since.isBefore)
+    until.forall(other.start.isBefore) && other.until.forall(start.isBefore)
   }
+
+  /** Whether this membership was current at `at`: begun, and not yet known to be over. */
+  def currentAt(at: Instant): Boolean = !start.isAfter(at) && until.forall(at.isBefore)
+
+  /** Whether a count of members at `at` counts this row: a hidden one only until its last sighting. */
+  def countedAt(at: Instant): Boolean = !start.isAfter(at) && countedUntil.forall(at.isBefore)
 }
 
 object ClubMember {
-  private val selectCols = SqlLiteral("club_id, player_id, since, last_seen, until, last_listed")
+  private val selectCols =
+    SqlLiteral("club_id, player_id, since, last_seen, until, last_listed, first_seen, last_absent")
 
-  /** The row of a member who joined at `since`, by Chess.com's account. */
+  /** The row of a member a read at `seenAt` listed as joined at `since`, by Chess.com's account: the club's roster, or
+    * a closed account's club list (ADR 0022). The club's roster before it, if any, read at `previousRosterOption`, did
+    * not list them, and bounds the start if it came first.
+    */
+  def listed(
+    clubId: ClubId,
+    playerId: PlayerId,
+    since: Instant,
+    seenAt: Instant,
+    previousRosterOption: Option[Instant]
+  ): ClubMember =
+    ClubMember(
+      clubId = clubId,
+      playerId = playerId,
+      since = since,
+      lastSeen = None,
+      until = None,
+      lastListed = None,
+      firstSeen = Some(seenAt),
+      lastAbsent = previousRosterOption.filter(_.isBefore(seenAt))
+    )
+
+  /** The row of a member who joined at `since`, by Chess.com's account, with no read to bound its start. */
+  @unused // tests' fixture: a row as rows recorded before ADR 0038 are, starting at its listed join
   def joined(clubId: ClubId, playerId: PlayerId, since: Instant): ClubMember =
     ClubMember(
       clubId = clubId,
@@ -88,7 +134,9 @@ object ClubMember {
       since = since,
       lastSeen = None,
       until = None,
-      lastListed = None
+      lastListed = None,
+      firstSeen = None,
+      lastAbsent = None
     )
 
   /** Fails with a pointer to the runbook when `btree_gist` is missing: see [[BtreeGist]]. */
@@ -102,15 +150,21 @@ object ClubMember {
               last_seen         TIMESTAMPTZ,
               until             TIMESTAMPTZ,
               last_listed       TIMESTAMPTZ,
+              first_seen        TIMESTAMPTZ,
+              last_absent       TIMESTAMPTZ,
               PRIMARY KEY (club_id, player_id, since),
               FOREIGN KEY (club_id) REFERENCES club (club_id) ON DELETE RESTRICT,
               FOREIGN KEY (player_id) REFERENCES player (player_id) ON DELETE RESTRICT,
               CONSTRAINT club_member_window
-                CHECK ((until IS NULL OR last_seen IS NOT NULL) AND since <= last_seen AND last_seen <= until),
+                CHECK ((until IS NULL OR last_seen IS NOT NULL) AND LEAST(since, first_seen) <= last_seen
+                       AND last_seen <= until),
               CONSTRAINT club_member_last_listed
-                CHECK (last_listed IS NULL OR (last_seen IS NULL AND until IS NULL AND since <= last_listed)),
+                CHECK (last_listed IS NULL
+                       OR (last_seen IS NULL AND until IS NULL AND LEAST(since, first_seen) <= last_listed)),
+              CONSTRAINT club_member_start_window
+                CHECK (last_absent IS NULL OR (first_seen IS NOT NULL AND last_absent < first_seen)),
               CONSTRAINT club_member_no_overlap
-                EXCLUDE USING gist (club_id WITH =, player_id WITH =, tstzrange(since, until) WITH &&)
+                EXCLUDE USING gist (club_id WITH =, player_id WITH =, tstzrange(LEAST(since, first_seen), until) WITH &&)
             )""".update.run()
       sql"""CREATE INDEX IF NOT EXISTS idx_club_member_player_id
             ON club_member (player_id)""".update.run()
@@ -124,7 +178,9 @@ object ClubMember {
   /** The rows the club's roster should list: every open one but those a closure hid while the account stays closed. */
   def selectClubListed(clubId: ClubId): ZIO[PostgresClient, SQLException, List[ClubMember]] =
     connectZIO(
-      sql"""SELECT cm.club_id, cm.player_id, cm.since, cm.last_seen, cm.until, cm.last_listed FROM club_member cm
+      sql"""SELECT cm.club_id, cm.player_id, cm.since, cm.last_seen, cm.until, cm.last_listed, cm.first_seen,
+                   cm.last_absent
+            FROM club_member cm
             JOIN player p ON p.player_id = cm.player_id
             WHERE cm.club_id = $clubId AND cm.until IS NULL
               AND (cm.last_seen IS NULL OR p.status = ${Active})""".query[ClubMember].run().toList
@@ -133,9 +189,9 @@ object ClubMember {
   def insertBatch(items: Iterable[ClubMember]): ZIO[PostgresClient, SQLException, BatchUpdateResult] =
     transactZIO {
       batchUpdate(items) { item =>
-        sql"""INSERT INTO club_member (club_id, player_id, since, last_seen, until, last_listed)
+        sql"""INSERT INTO club_member (club_id, player_id, since, last_seen, until, last_listed, first_seen, last_absent)
               VALUES (${item.clubId}, ${item.playerId}, ${item.since}, ${item.lastSeen}, ${item.until},
-                      ${item.lastListed})""".update
+                      ${item.lastListed}, ${item.firstSeen}, ${item.lastAbsent})""".update
       }
     }
 
@@ -159,22 +215,5 @@ object ClubMember {
         sql"""UPDATE club_member SET last_listed = NULL
               WHERE club_id = $clubId AND last_listed IS NOT NULL AND player_id = ANY($ids)""".update.run()
       }
-    }
-
-  def selectPlayerIdsCurrentAt(clubId: ClubId, at: Instant): ZIO[PostgresClient, SQLException, Set[PlayerId]] =
-    connectZIO {
-      sql"""SELECT player_id FROM club_member
-            WHERE club_id = $clubId AND since <= $at AND (until IS NULL OR until > $at)"""
-        .query[PlayerId].run().toSet
-    }
-
-  /** The members at `at`, by the rows alone: a hidden row counts until its `lastSeen`, when its closure is dated, so a
-    * count changes only where a row records why.
-    */
-  def countAt(clubId: ClubId, at: Instant): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"""SELECT COUNT(*)::INT FROM club_member
-            WHERE club_id = $clubId AND since <= $at
-              AND (COALESCE(until, last_seen) IS NULL OR COALESCE(until, last_seen) > $at)""".query[Int].run().head
     }
 }

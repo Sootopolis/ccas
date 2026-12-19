@@ -41,13 +41,10 @@ private[membership] object MembershipReport {
       names  <- PlayerName.selectPlayers((memberIds ++ inferred.map(_.playerId)).distinct)
       summaries   = classifyFromDb(club.clubId, members, inferred, states, names, range)
       overlapping = inferredOverlapping(inferred, names, range)
-      invitations  <- lookupJoinInvitations(club.clubId, summaries)
-      countAtStart <- ClubMember.countAt(club.clubId, range.since)
-      countAtEnd <- range.until match {
-        case Some(until) => ClubMember.countAt(club.clubId, until)
-        case None        => ZIO.succeed(members.count(_.countedUntil.isEmpty))
-      }
-      result = ReportResult(summaries, overlapping, countAtStart, countAtEnd, invitations)
+      invitations <- lookupJoinInvitations(club.clubId, summaries)
+      countAtStart = members.count(_.countedAt(range.since))
+      countAtEnd   = members.count(member => range.until.fold(member.countedUntil.isEmpty)(member.countedAt))
+      result       = ReportResult(summaries, overlapping, countAtStart, countAtEnd, invitations)
       now <- Clock.instant
       _   <- logReport(club, range.since, range.until.getOrElse(now), result)
     } yield result
@@ -231,8 +228,8 @@ private[membership] object MembershipReport {
     */
   private def inviteBehind(change: MemberChange, invites: List[Instant]): Option[Instant] = {
     val notBeforeOption = change match {
-      case Rejoined(_, previous) => Some(previous.lastKnownIn)
-      case _                     => None
+      case Rejoined(_, previous, _) => Some(previous.lastKnownIn)
+      case _                        => None
     }
     invites.filter(at => !at.isAfter(change.timestamp) && notBeforeOption.forall(!at.isBefore(_))).maxOption
   }
@@ -291,18 +288,23 @@ private[membership] object MembershipReport {
     val invited   = lastInvited.map(ts => s"invited at $ts").toList
     val noticedBy = noticed(change.timestamp, runStartOption)
     change match {
-      case NewMember(ts)                   => Section.Joins    -> (s"at $ts" :: invited)
-      case JoinedClub(ts)                  => Section.Joins    -> (s"at $ts" :: invited)
-      case Rejoined(ts, previous)          => Section.Rejoins  -> (s"at $ts" :: previousMembership(previous) :: invited)
-      case Reopened(since, was)            => reopening(since, was)
-      case _: LeftClub                     => Section.Leaves   -> noticedBy
-      case AccountClosed(lastSeen, status) => Section.Closures -> List(closure(status, lastSeen))
+      case NewMember(ts, listed)  => Section.Joins -> (joinedAt(ts, listed) :: invited)
+      case JoinedClub(ts, listed) => Section.Joins -> (joinedAt(ts, listed) :: invited)
+      case Rejoined(ts, previous, listed) =>
+        Section.Rejoins -> (joinedAt(ts, listed) :: previousMembership(previous) :: invited)
+      case Reopened(since, was)                  => reopening(since, was)
+      case _: LeftClub                           => Section.Leaves     -> noticedBy
+      case AccountClosed(lastSeen, status)       => Section.Closures   -> List(closure(status, lastSeen))
       case Unresolvable(_, oldUsername)          => Section.Unresolved -> (noticedBy :+ s"old username: $oldUsername")
       case Unchecked(_, lastSeen, reason)        => Section.Unchecked  -> uncheckedDetails(lastSeen, reason)
       case _: UsernameChange                     => Section.Renames    -> noticedBy
       case StatusChange(_, oldStatus, newStatus) => statusChangeLine(oldStatus, newStatus, noticedBy)
     }
   }
+
+  /** When a membership began: at Chess.com's join, or by the roster that listed it before then (ADR 0038). */
+  private def joinedAt(start: Instant, listedJoinOption: Option[Instant]): String =
+    listedJoinOption.fold(s"at $start")(listed => s"by $start, listed as joined at $listed")
 
   /** Why a member the roster left out is still one (ADR 0036). */
   private def uncheckedDetails(lastSeen: Instant, reason: String): List[String] =
@@ -414,12 +416,12 @@ private[membership] object MembershipReport {
     val sawPart = Option.when(seen.nonEmpty)(s"this run saw ${seen.mkString("; ")}; ").getOrElse("")
     val breaks = verdict.conflict match {
       case MemberRowConflict.Overlap(earlier, later) =>
-        s"overlap their memberships from ${earlier.since} and from ${later.since}"
+        s"overlap their memberships from ${earlier.start} and from ${later.start}"
       case MemberRowConflict.SameStart(row) => s"give them two memberships from ${row.since}"
       case MemberRowConflict.OutOfOrder(row) =>
         val lastSeen = row.lastSeen.fold("never")(_.toString)
         val until    = row.until.fold("not ended")(_.toString)
-        s"leave their membership from ${row.since} with its dates out of order: last seen $lastSeen, ended $until"
+        s"leave their membership from ${row.start} with its dates out of order: last seen $lastSeen, ended $until"
     }
     s"${verdict.username} — ${sawPart}recording it would $breaks"
   }
@@ -519,8 +521,8 @@ private[membership] object MembershipReport {
     /** The membership `playerId` had before the one starting at `start`, recorded or inferred, by when it started. */
     def previousTo(playerId: PlayerId, start: Instant): Option[PreviousMembership] = {
       val recorded = members
-        .filter(m => m.clubId == clubId && m.playerId == playerId && m.since.isBefore(start))
-        .flatMap(m => PreviousMembership.of(m).map(m.since -> _))
+        .filter(m => m.clubId == clubId && m.playerId == playerId && m.start.isBefore(start))
+        .flatMap(m => PreviousMembership.of(m).map(m.start -> _))
       val fromMatches = inferredByPlayer.getOrElse(playerId, Nil).collect {
         case membership if membership.lastMatch.isBefore(start) =>
           membership.firstMatch -> PreviousMembership.Inferred(membership.firstMatch, membership.lastMatch)
@@ -528,7 +530,7 @@ private[membership] object MembershipReport {
       (recorded ++ fromMatches).maxByOption((began, _) => began).map((_, previous) => previous)
     }
 
-    val inClub = members.filter(m => range.overlaps(m.since, m.countedUntil))
+    val inClub = members.filter(m => range.overlaps(m.start, m.countedUntil))
 
     inClub.groupBy(_.playerId).toList.map { case (playerId, cms) =>
       val playerStates = statesByPlayer.getOrElse(playerId, Nil).sortBy(_.since)
@@ -537,13 +539,14 @@ private[membership] object MembershipReport {
 
       cms.foreach { cm =>
         // New membership in range
-        if (range.contains(cm.since)) {
-          previousTo(playerId, cm.since) match {
-            case Some(previous) => changes += Rejoined(ts = cm.since, previous = previous)
+        if (range.contains(cm.start)) {
+          val listed = cm.listedJoinOption
+          previousTo(playerId, cm.start) match {
+            case Some(previous) => changes += Rejoined(ts = cm.start, previous = previous, listedJoinOption = listed)
             case None           =>
               // Check if player has states before this membership — existing player joining club
-              if (playerStates.exists(_.since.isBefore(cm.since))) { changes += JoinedClub(cm.since) }
-              else { changes += NewMember(cm.since) }
+              if (playerStates.exists(_.since.isBefore(cm.start))) { changes += JoinedClub(cm.start, listed) }
+              else { changes += NewMember(cm.start, listed) }
           }
         }
 

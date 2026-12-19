@@ -67,14 +67,15 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
   }
 
   /** One member, or two where a section reads differently with each, for every section of member changes. The reconcile
-    * starts at `t3`, so it noticed what is dated then, and another job noticed fred gone before it.
+    * starts at `t3`, so it noticed what is dated then, and another job noticed fred gone before it. Chess.com lists
+    * bob's join 8 hours after the roster that listed him (ADR 0038).
     */
   private val memberChanges = summariesOf(
-    "alice" -> NewMember(TestTimes.t2),
-    "bob"   -> JoinedClub(TestTimes.t2),
-    "carol" -> Rejoined(TestTimes.t2, PreviousMembership.Recorded(lastSeen = TestTimes.t0, until = TestTimes.t1)),
+    "alice" -> NewMember(TestTimes.t2, None),
+    "bob"   -> JoinedClub(TestTimes.t2, Some(TestTimes.t2.plusSeconds(8 * 3600))),
+    "carol" -> Rejoined(TestTimes.t2, PreviousMembership.Recorded(lastSeen = TestTimes.t0, until = TestTimes.t1), None),
     "dave" ->
-      Rejoined(TestTimes.t3, PreviousMembership.Inferred(firstMatch = TestTimes.t0, lastMatch = TestTimes.t1)),
+      Rejoined(TestTimes.t3, PreviousMembership.Inferred(firstMatch = TestTimes.t0, lastMatch = TestTimes.t1), None),
     "erin"  -> Reopened(TestTimes.t0, MembershipStanding.Ended(lastSeen = TestTimes.t1, until = TestTimes.t2)),
     "frank" -> LeftClub(TestTimes.t3),
     "fred"  -> LeftClub(TestTimes.t2),
@@ -158,14 +159,16 @@ object TestMembershipReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
       since = TestTimes.t1,
       lastSeen = Some(TestTimes.t0),
       until = Some(TestTimes.t0),
-      lastListed = None
+      lastListed = None,
+      firstSeen = None,
+      lastAbsent = None
     )
     Chunk(
       RefusedMembershipVerdict(
         playerId = Other.Tom.id,
         username = Other.Tom.username,
         conflict = MemberRowConflict.Overlap(first, second),
-        unreported = Chunk(JoinedClub(TestTimes.t2), AccountClosed(TestTimes.t2, Closed))
+        unreported = Chunk(JoinedClub(TestTimes.t2, None), AccountClosed(TestTimes.t2, Closed))
       ),
       RefusedMembershipVerdict(
         playerId = Other.Uma.id,

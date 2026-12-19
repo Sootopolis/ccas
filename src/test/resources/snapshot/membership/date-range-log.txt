@@ -3,7 +3,7 @@ Members: 40 → 42 (+2)
 
 [JOINED]
   alice — at 2025-07-01T00:00:00Z — invited at 2025-06-02T00:00:00Z
-  bob — at 2025-07-01T00:00:00Z
+  bob — by 2025-07-01T00:00:00Z, listed as joined at 2025-07-01T08:00:00Z
 
 [REJOINED]
   carol — at 2025-07-01T00:00:00Z — previous membership ended between 2025-06-01T00:00:00Z and 2025-06-02T00:00:00Z — invited at 2025-06-01T00:00:00Z

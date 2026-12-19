@@ -1,6 +1,7 @@
 package ccas.analysis.apps.membership
 
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 import zio.{Chunk, Clock, RIO, ZIO}
 
@@ -317,7 +318,8 @@ object MembershipApp {
     for {
       members <- ApiClubMembers.get(client, slug)
         .withClubSlugRenameRecovery(client, slug, Some(clubId))(fresh => ApiClubMembers.get(client, fresh))
-      observedAt <- Clock.instant
+      // At the precision Postgres stores, so a report run now names a join at the time a later report reads back.
+      observedAt <- Clock.instant.map(_.truncatedTo(ChronoUnit.MICROS))
     } yield (members, observedAt)
 
   // The roster names players by what they hold now, so it is matched against `player_name`: a player holding none is
@@ -352,11 +354,13 @@ object MembershipApp {
       }
     }
 
-  // Who was in `clubId` at `at` by the rows, with an active account then.
+  // Who was in `clubId` at `at` by the rows, with an active account then. Counted here rather than in SQL, so that when
+  // a membership began has one definition, `ClubMember.start` (ADR 0038).
   private def activeRosterAt(clubId: ClubId, at: Instant): RIO[PostgresClient, Set[PlayerId]] =
     for {
-      memberIds <- ClubMember.selectPlayerIdsCurrentAt(clubId, at)
-      states    <- PlayerSnapshot.selectHistory(memberIds)
+      rows <- ClubMember.selectClub(clubId)
+      memberIds = rows.filter(_.currentAt(at)).map(_.playerId).toSet
+      states <- PlayerSnapshot.selectHistory(memberIds)
     } yield RosterMovement.activeAt(memberIds, states, at)
 
   // --- Merge & Persist ---

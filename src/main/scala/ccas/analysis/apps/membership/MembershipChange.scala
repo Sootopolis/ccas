@@ -21,16 +21,19 @@ object MembershipChange {
   private[membership] def later(a: Instant, b: Instant): Instant   = if (a.isAfter(b)) a else b
   private[membership] def earlier(a: Instant, b: Instant): Instant = if (a.isBefore(b)) a else b
 
+  /** A join is dated by its membership's start; `listedJoinOption` is the later join Chess.com lists, where a roster
+    * listed the player before it (ADR 0038).
+    */
   enum MemberChange(val timestamp: Instant) {
-    case NewMember(ts: Instant)                                                    extends MemberChange(ts)
-    case JoinedClub(ts: Instant)                                                   extends MemberChange(ts)
-    case Rejoined(ts: Instant, previous: PreviousMembership)                       extends MemberChange(ts)
-    case Reopened(ts: Instant, was: MembershipStanding.OffRoster)                  extends MemberChange(ts)
-    case LeftClub(ts: Instant)                                                     extends MemberChange(ts)
-    case AccountClosed(ts: Instant, newStatus: PlayerStatusCategory)               extends MemberChange(ts)
-    case Unresolvable(ts: Instant, oldUsername: Username)                          extends MemberChange(ts)
-    case Unchecked(ts: Instant, lastSeen: Instant, reason: String)                 extends MemberChange(ts)
-    case UsernameChange(ts: Instant, oldUsername: Username, newUsername: Username) extends MemberChange(ts)
+    case NewMember(ts: Instant, listedJoinOption: Option[Instant])                              extends MemberChange(ts)
+    case JoinedClub(ts: Instant, listedJoinOption: Option[Instant])                             extends MemberChange(ts)
+    case Rejoined(ts: Instant, previous: PreviousMembership, listedJoinOption: Option[Instant]) extends MemberChange(ts)
+    case Reopened(ts: Instant, was: MembershipStanding.OffRoster)                               extends MemberChange(ts)
+    case LeftClub(ts: Instant)                                                                  extends MemberChange(ts)
+    case AccountClosed(ts: Instant, newStatus: PlayerStatusCategory)                            extends MemberChange(ts)
+    case Unresolvable(ts: Instant, oldUsername: Username)                                       extends MemberChange(ts)
+    case Unchecked(ts: Instant, lastSeen: Instant, reason: String)                              extends MemberChange(ts)
+    case UsernameChange(ts: Instant, oldUsername: Username, newUsername: Username)              extends MemberChange(ts)
     case StatusChange(ts: Instant, oldStatus: PlayerStatusCategory, newStatus: PlayerStatusCategory)
         extends MemberChange(ts)
 
@@ -57,9 +60,11 @@ object MembershipChange {
 
   object MemberChange {
 
-    /** A join at `ts` following the row `previousOption`: a rejoin if that row has ended. */
-    def join(ts: Instant, previousOption: Option[ClubMember]): MemberChange =
-      previousOption.flatMap(PreviousMembership.of).fold[MemberChange](JoinedClub(ts))(Rejoined(ts, _))
+    /** The join that began `row`, following the row `previousOption`: a rejoin if that row has ended. */
+    def join(row: ClubMember, previousOption: Option[ClubMember]): MemberChange =
+      previousOption.flatMap(PreviousMembership.of).fold[MemberChange](JoinedClub(row.start, row.listedJoinOption)) {
+        Rejoined(row.start, _, row.listedJoinOption)
+      }
 
     /** Each rename that one player's `names`, oldest first, show. */
     def renames(names: List[PlayerName]): List[UsernameChange] =
@@ -179,11 +184,11 @@ object MembershipChange {
 
     /** The last time `member` is known to have been in, before this roster: the last roster that listed it, which is
       * the club's previous one unless a run could not tell why a later one left it out, or its start if it began after
-      * that roster (ADRs 0021, 0036).
+      * that roster (ADRs 0021, 0036, 0038).
       */
     def lastKnownIn(member: ClubMember): Instant =
       member.lastSeen.orElse(member.lastListed)
-        .getOrElse(lastObservedAt.filterNot(_.isBefore(member.since)).getOrElse(member.since))
+        .getOrElse(lastObservedAt.filterNot(_.isBefore(member.start)).getOrElse(member.start))
 
     /** The name `state`'s player holds now. `membersByUsername` is keyed by exactly that, so a member absent from it
       * under the name its row stores holds none: the row keeps a name another player took as a display label.

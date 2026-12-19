@@ -65,7 +65,9 @@ object TestClubSql extends ZIOSpecDefault {
     since = Times.t1,
     lastSeen = Some(Times.t1),
     until = Some(Times.t2),
-    lastListed = None
+    lastListed = None,
+    firstSeen = None,
+    lastAbsent = None
   )
   private val memB0 = ClubMember.joined(clubId = clubB.clubId, playerId = player0.playerId, since = Times.t1)
 
@@ -357,9 +359,10 @@ object TestClubSql extends ZIOSpecDefault {
       val hidden = joined(player2, Times.t0).hidden(Times.t1)
       val open   = joined(player0, Times.t1)
       for {
-        _      <- connectZIO(sql"DELETE FROM club_member".update.run())
-        _      <- ClubMember.insertBatch(List(ended, hidden, open))
-        counts <- ZIO.foreach(List(Times.t0, Times.t1, Times.t2, Times.t3))(ClubMember.countAt(clubA.clubId, _))
+        _    <- connectZIO(sql"DELETE FROM club_member".update.run())
+        _    <- ClubMember.insertBatch(List(ended, hidden, open))
+        rows <- ClubMember.selectClub(clubA.clubId)
+        counts = List(Times.t0, Times.t1, Times.t2, Times.t3).map(at => rows.count(_.countedAt(at)))
       } yield assertTrue(counts == List(2, 2, 1, 1))
     }
 
@@ -413,6 +416,7 @@ object TestClubSql extends ZIOSpecDefault {
       )
       for {
         _     <- Player.writeBatch(inserted = List(player2), updated = Nil)
+        _     <- Club.upsert(clubA)
         _     <- Club.upsert(clubA.copy(slug = ClubSlug("club-a-renamed")))
         _     <- PlayerClubList.save(listAt(Times.t0))
         stale <- PlayerClubList.selectListings(clubA.clubId)
@@ -420,7 +424,7 @@ object TestClubSql extends ZIOSpecDefault {
         fresh <- PlayerClubList.selectListings(clubA.clubId)
       } yield assertTrue(
         stale.isEmpty,
-        fresh == List(PlayerClubList.Listing(player2.playerId, Times.t0, Times.t1, Closed))
+        fresh == List(PlayerClubList.Listing(player2.playerId, Times.t2, Times.t0, Times.t1, Closed))
       )
     }
 }

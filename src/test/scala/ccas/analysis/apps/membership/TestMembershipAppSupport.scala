@@ -182,6 +182,14 @@ object TestMembershipAppSupport {
       _ <- ZIO.foreachDiscard(matchRefs)(PlayerMatchRef.upsert)
     } yield ()
 
+  /** The club's rows as most tests compare them: without the window a roster gives a new row's start, which the live
+    * clock dates (ADR 0038). The tests of that window read it from [[ClubMember.selectClub]].
+    */
+  def storedRows: RIO[PostgresClient, List[ClubMember]] =
+    ClubMember.selectClub(clubId).map(_.map(withoutStartWindow))
+
+  def withoutStartWindow(row: ClubMember): ClubMember = row.copy(firstSeen = None, lastAbsent = None)
+
   def seedRecruitmentInvitation(
     forClubId: ClubId,
     playerId: PlayerId,

@@ -35,27 +35,40 @@ object MembershipGen {
       since = day(since),
       lastSeen = lastSeenDay.map(day),
       until = None,
-      lastListed = lastListedDay.map(day)
+      lastListed = lastListedDay.map(day),
+      firstSeen = None,
+      lastAbsent = None
     )
 
   /** From `minRows` to three of `playerId`'s rows in `clubId`, oldest first: each valid, and none overlapping another
-    * or sharing its start. All have ended but the latest, which may instead be open, unchecked or hidden.
+    * or sharing its listed join, some first listed before it. All have ended but the latest, which may instead be open,
+    * unchecked or hidden.
     */
   def history(clubId: ClubId, playerId: PlayerId, minRows: Int): Gen[Any, List[ClubMember]] = {
     val rows = for {
       count  <- Gen.int(minRows, 3)
       bounds <- Gen.listOfN(3 * count)(Gen.int(0, Days))
-      latest <- Gen.fromIterable(Latest.values.toList)
+      // Days the first listing came before the listed join, negative when after it; then the earlier read before it.
+      listedEarly <- Gen.listOfN(count)(Gen.option(Gen.int(-2, 3)))
+      absentFor   <- Gen.listOfN(count)(Gen.option(Gen.int(1, 3)))
+      latest      <- Gen.fromIterable(Latest.values.toList)
     } yield {
-      val ended = bounds.sorted.grouped(3).toList.collect { case List(since, lastSeen, until) =>
-        ClubMember(
-          clubId = clubId,
-          playerId = playerId,
-          since = day(since),
-          lastSeen = Some(day(lastSeen)),
-          until = Some(day(until)),
-          lastListed = None
-        )
+      val windows = bounds.sorted.grouped(3).toList
+      val floors  = 0 :: windows.map(_.last)
+      val ended = windows.zip(floors).zip(listedEarly.zip(absentFor)).collect {
+        case ((List(since, lastSeen, until), floor), (earlyOption, absentOption)) =>
+          // No earlier than the row before ends, so the start it gives overlaps nothing.
+          val firstSeenDay = earlyOption.map(since - _).filter(_ >= floor)
+          ClubMember(
+            clubId = clubId,
+            playerId = playerId,
+            since = day(since),
+            lastSeen = Some(day(lastSeen)),
+            until = Some(day(until)),
+            lastListed = None,
+            firstSeen = firstSeenDay.map(day),
+            lastAbsent = firstSeenDay.flatMap(firstSeen => absentOption.map(absent => day(firstSeen - absent)))
+          )
       }
       ended.dropRight(1) ++ ended.lastOption.map(latest.standing)
     }
@@ -83,13 +96,18 @@ object MembershipGen {
       lastSeen   <- Gen.option(nearby)
       until      <- Gen.option(nearby)
       lastListed <- Gen.option(nearby)
+      // A roster can list a join before it, or after; either bound may be missing, as on a row from before ADR 0038.
+      firstSeen  <- Gen.option(nearby)
+      lastAbsent <- Gen.option(nearby)
     } yield ClubMember(
       clubId = clubId,
       playerId = playerId,
       since = since,
       lastSeen = lastSeen,
       until = until,
-      lastListed = lastListed
+      lastListed = lastListed,
+      firstSeen = firstSeen,
+      lastAbsent = lastAbsent
     )
     // Two empty rows with one start break only the key, which rows drawn at random would all but never show.
     val empty = nearby.map { at =>
@@ -99,12 +117,11 @@ object MembershipGen {
         since = at,
         lastSeen = Some(at),
         until = Some(at),
-        lastListed = None
+        lastListed = None,
+        firstSeen = None,
+        lastAbsent = None
       )
     }
     Gen.listOfBounded(1, 3)(Gen.oneOf(row, empty))
   }
-
-  /** Whether `row`'s `[since, until)` holds `at`. */
-  def covers(row: ClubMember, at: Instant): Boolean = !row.since.isAfter(at) && row.until.forall(at.isBefore)
 }
