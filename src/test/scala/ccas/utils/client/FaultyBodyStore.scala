@@ -16,31 +16,45 @@ import zio.{Duration, Ref, Task, UIO, ZIO}
   * Stalls are deliberately `attemptBlocking` + `Thread.sleep` rather than `ZIO.sleep`: the failure being tested is a
   * store whose blocking call does not honour `Thread.interrupt` (a `UrlConnectionHttpClient` socket read, a hung
   * network mount). An interruptible `ZIO.sleep` would be cut short by a plain `.timeout` too, so it could not tell a
-  * correct `.disconnect`-based deadline from a broken one.
+  * correct `.disconnect`-based deadline from a broken one. It also counts the uploads that reach the store (#664).
   */
 final class FaultyBodyStore private (
   delegate: BodyStore,
   readsDown: Ref[Boolean],
   writesDown: Ref[Boolean],
   readStall: Ref[Duration],
-  writeStall: Ref[Duration]
+  writeStall: Ref[Duration],
+  listsDown: Ref[Boolean],
+  puts: Ref[Int]
 ) extends BodyStore {
 
   def get(hash: String): Task[Option[Array[Byte]]] = stall(readStall) *> gate(readsDown, "get")(delegate.get(hash))
 
   def put(hash: String, bytes: Array[Byte]): Task[Unit] =
-    stall(writeStall) *> gate(writesDown, "put")(delegate.put(hash, bytes))
+    stall(writeStall) *> gate(writesDown, "put")(puts.update(_ + 1) *> delegate.put(hash, bytes))
 
   // Deletes ride on the write flag: an outage takes the whole store down, not one verb.
   def delete(hash: String): Task[Unit] = stall(writeStall) *> gate(writesDown, "delete")(delegate.delete(hash))
 
-  val breakReads: UIO[Unit]  = readsDown.set(true)
-  val healReads: UIO[Unit]   = readsDown.set(false)
-  val breakWrites: UIO[Unit] = writesDown.set(true)
-  val healWrites: UIO[Unit]  = writesDown.set(false)
+  // Listing rides on the read flag, as a read of the store's index, and has its own, so a test can fail it alone.
+  def listPage(after: Option[String]): Task[BodyStore.ObjectPage] =
+    stall(readStall) *> gate(readsDown, "list")(gate(listsDown, "list")(delegate.listPage(after)))
+
+  def owner: Task[Option[String]] = stall(readStall) *> gate(readsDown, "owner read")(delegate.owner)
+
+  def claim(owner: String): Task[Unit] = stall(writeStall) *> gate(writesDown, "claim")(delegate.claim(owner))
+
+  val breakReads: UIO[Unit]   = readsDown.set(true)
+  val healReads: UIO[Unit]    = readsDown.set(false)
+  val breakWrites: UIO[Unit]  = writesDown.set(true)
+  val healWrites: UIO[Unit]   = writesDown.set(false)
+  val breakListing: UIO[Unit] = listsDown.set(true)
 
   def stallReads(duration: Duration): UIO[Unit]  = readStall.set(duration)
   def stallWrites(duration: Duration): UIO[Unit] = writeStall.set(duration)
+
+  /** How many uploads have reached the store so far. */
+  val uploads: UIO[Int] = puts.get
 
   private def stall(duration: Ref[Duration]): Task[Unit] =
     duration.get.flatMap { delay =>
@@ -65,5 +79,7 @@ object FaultyBodyStore {
       writesDown <- Ref.make(false)
       readStall  <- Ref.make(Duration.Zero)
       writeStall <- Ref.make(Duration.Zero)
-    } yield new FaultyBodyStore(delegate, readsDown, writesDown, readStall, writeStall)
+      listsDown  <- Ref.make(false)
+      puts       <- Ref.make(0)
+    } yield new FaultyBodyStore(delegate, readsDown, writesDown, readStall, writeStall, listsDown, puts)
 }

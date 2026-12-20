@@ -13,7 +13,7 @@ import ccas.api.clubmatch.ApiDailyMatch
 import ccas.api.misc.enums.{ClubMatchStatus, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug}
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{ApiResponseBody, ApiResponseCache, BodyStore, TestChessComClientSupport}
+import ccas.utils.client.{ApiResponseBody, ApiResponseCache, BodyStore, BodyUpload, TestChessComClientSupport}
 import ccas.utils.json.JsonDecodingException
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 import ccas.utils.sql.PostgresClient.connectZIO
@@ -103,7 +103,8 @@ object TestRefreshSingleMatch extends ZIOSpecDefault {
         lastModified = None,
         maxAgeSeconds = Some(cacheMaxAge),
         contentType = Some("application/json"),
-        fetchedAt = cacheFetchedAt
+        fetchedAt = cacheFetchedAt,
+        upload = BodyUpload.IfUnstored
       )
       hash     <- bodyId.fold[RIO[PostgresClient, Option[String]]](ZIO.none)(ApiResponseBody.hashById)
       _        <- ClubMatch.upsert(clubMatchRow(matchId.value, hash))
@@ -290,7 +291,8 @@ object TestRefreshSingleMatch extends ZIOSpecDefault {
           lastModified = None,
           maxAgeSeconds = Some(3600), // within max-age: would be `Fresh` and skip the network entirely
           contentType = Some("application/json"),
-          fetchedAt = Instant.now()
+          fetchedAt = Instant.now(),
+          upload = BodyUpload.IfUnstored
         )
         routes = Routes(
           Method.GET / "pub" / "match" / long("matchId") -> handler { (_: Long, _: Request) =>

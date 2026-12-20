@@ -1,13 +1,14 @@
 package ccas.utils.client
 
 import java.net.URI
+import java.time.Instant
 
 import software.amazon.awssdk.auth.credentials.{AwsBasicCredentials, StaticCredentialsProvider}
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
-import zio.{Duration, Ref, RIO, RLayer, Scope, Task, UIO, URIO, ZIO, ZLayer}
+import zio.{Chunk, Duration, Ref, RIO, RLayer, Scope, Task, UIO, URIO, ZIO, ZLayer}
 import zio.config.derivation.kebabCase
 import zio.config.magnolia.DeriveConfig
 
@@ -28,6 +29,19 @@ trait BodyStore {
   def get(hash: String): Task[Option[Array[Byte]]]
   def put(hash: String, bytes: Array[Byte]): Task[Unit]
   def delete(hash: String): Task[Unit]
+
+  /** Up to [[BodyStore.ListPageSize]] stored objects in hash order, starting after `after` (from the first when
+    * `None`). What the object sweep walks: `docs/adr/0039-a-body-is-uploaded-once.md`.
+    */
+  def listPage(after: Option[String]): Task[BodyStore.ObjectPage]
+
+  /** The database this store serves, as its owner marker names it; `None` while no sweep has claimed it. The marker
+    * sits outside every listed key, so the sweep never sees it as an object. Why a store has an owner: ADR 0039.
+    */
+  def owner: Task[Option[String]]
+
+  /** Write the owner marker, naming the database this store serves. */
+  def claim(owner: String): Task[Unit]
 }
 
 /** Outcome of a [[BodyStore]] read once the store's own failures have been absorbed.
@@ -95,9 +109,8 @@ object BodyStore {
     * `source` names what the body came from — a content-addressed store can otherwise report only a hash.
     * DEBUG-level per-failure logging, for the same reason as [[read]].
     *
-    * A write abandoned at its [[Deadlines]] budget may still land its object, stranding one no sweep can ever see.
-    * That leak, and the age-based bucket lifecycle rule that is its only sound mitigation:
-    * `docs/adr/0009-bound-every-body-store-operation.md`.
+    * A write abandoned at its [[Deadlines]] budget may still land its object with no pointer row to name it. The
+    * object sweep collects it a day later: `docs/adr/0039-a-body-is-uploaded-once.md`.
     */
   def putOrSkip(hash: String, bytes: Array[Byte], source: String): URIO[BodyStore, Boolean] =
     ZIO.serviceWithZIO[BodyStore](_.put(hash, bytes)).as(true).catchAll { e =>
@@ -108,11 +121,32 @@ object BodyStore {
         .as(false)
     }
 
-  /** Delete an object. Left in raw `Task` form because every callsite is already a best-effort `.ignore` — orphan
-    * cleanup failing just leaves a harmless content-addressed object behind.
+  /** Delete an object. Left in raw `Task` form because its one caller, the object sweep, is best-effort: an object it
+    * fails to delete is still unnamed on the next pass.
     */
   def delete(hash: String): ZIO[BodyStore, Throwable, Unit] =
     ZIO.serviceWithZIO[BodyStore](_.delete(hash))
+
+  /** List a page of objects. Raw, like [[delete]]: its only caller, the object sweep, stops its pass on a failure,
+    * which leaves every object it has not yet listed in place.
+    */
+  def listPage(after: Option[String]): ZIO[BodyStore, Throwable, ObjectPage] =
+    ZIO.serviceWithZIO[BodyStore](_.listPage(after))
+
+  /** Read the owner marker. Raw, for the same reason as [[listPage]]. */
+  val owner: ZIO[BodyStore, Throwable, Option[String]] = ZIO.serviceWithZIO[BodyStore](_.owner)
+
+  /** Write the owner marker. Raw, for the same reason as [[listPage]]. */
+  def claim(owner: String): ZIO[BodyStore, Throwable, Unit] = ZIO.serviceWithZIO[BodyStore](_.claim(owner))
+
+  /** A stored object as a listing reports it; `lastModified` is when it was last uploaded. */
+  final case class StoredObject(hash: String, lastModified: Instant)
+
+  /** `more`: the listing goes on past this page, and resumes after its last hash. */
+  final case class ObjectPage(objects: Chunk[StoredObject], more: Boolean)
+
+  /** S3's own ceiling on one `ListObjectsV2` page, which the fs backend follows so the two page alike. */
+  private[client] val ListPageSize = 1000
 
   /** Raised by [[Deadlines]] when an operation outruns its budget. Named rather than a bare `TimeoutException` so a
     * later latency breaker can match on it.
@@ -353,6 +387,15 @@ object BodyStore {
     def delete(hash: String): Task[Unit] =
       bounded(op = "delete", limit = limits.write, bytes = None, effect = underlying.delete(hash))
 
+    def listPage(after: Option[String]): Task[ObjectPage] =
+      bounded(op = "list", limit = limits.read, bytes = None, effect = underlying.listPage(after))
+
+    def owner: Task[Option[String]] =
+      bounded(op = "owner read", limit = limits.read, bytes = None, effect = underlying.owner)
+
+    def claim(owner: String): Task[Unit] =
+      bounded(op = "claim", limit = limits.write, bytes = None, effect = underlying.claim(owner))
+
     private def bounded[A](op: String, limit: Duration, bytes: Option[Int], effect: Task[A]): Task[A] =
       effect.disconnect.timeoutFail(new BodyStoreTimeoutException(op, limit, bytes))(limit)
   }
@@ -371,6 +414,12 @@ object BodyStore {
     def put(hash: String, bytes: Array[Byte]): Task[Unit] = track("write", underlying.put(hash, bytes))
 
     def delete(hash: String): Task[Unit] = track("delete", underlying.delete(hash))
+
+    def listPage(after: Option[String]): Task[ObjectPage] = track("list", underlying.listPage(after))
+
+    def owner: Task[Option[String]] = track("owner read", underlying.owner)
+
+    def claim(owner: String): Task[Unit] = track("claim", underlying.claim(owner))
 
     private def track[A](op: String, effect: Task[A]): Task[A] =
       effect.tapBoth(recordFailure(op, _), _ => recordSuccess)

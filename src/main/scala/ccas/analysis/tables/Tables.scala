@@ -4,7 +4,7 @@ import java.sql.SQLException
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
-import zio.{duration2DurationOps, Clock, RIO, Scope, ZIO, ZIOAppDefault}
+import zio.{duration2DurationOps, Clock, Duration, RIO, Scope, UIO, ZIO, ZIOAppDefault}
 
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, ApiResponseBody, ApiResponseCache, BodyStore, ClientConfig, ClientStats}
@@ -74,10 +74,11 @@ object Tables extends ZIOAppDefault {
       _ <- ClientStats.createTable
     } yield ()
 
-  /** Retention sweep for the two API-diagnostics tables, deliberately NOT part of [[ensureTables]]: it frees an
-    * unbounded number of body objects at one round trip each, so on the boot path it held the HTTP port closed for as
-    * long as the backlog took. `CcasServer` forks it alongside the HTTP server instead.
-    * See docs/adr/0007-response-caching-in-postgres.md.
+  /** Retention sweep for the two API-diagnostics tables, then the body objects no pointer row names any more,
+    * deliberately NOT part of [[ensureTables]]: it frees an unbounded number of body objects at one round trip each, so
+    * on the boot path it held the HTTP port closed for as long as the backlog took. `CcasServer` forks it alongside the
+    * HTTP server instead. See docs/adr/0007-response-caching-in-postgres.md and
+    * docs/adr/0039-a-body-is-uploaded-once.md.
     */
   private[ccas] def retentionSweep: RIO[PostgresClient & BodyStore, Unit] =
     ProgressDisplay.sourced("retention") {
@@ -93,15 +94,34 @@ object Tables extends ZIOAppDefault {
           s"Retention sweep: $cacheRows cache rows (>${days}d), $failureRows fetch-failure rows " +
             s"(>${failureDays}d) in ${elapsed.render}"
         )
+        // Last, so it collects the objects whose pointer rows the two deletes above just freed.
+        timedObjects <- ApiResponseBody.sweepUnreferencedObjects.timed
+        (objectsElapsed, objectSweep) = timedObjects
+        _ <- logObjectSweep(objectsElapsed, objectSweep)
       } yield ()
     }
 
-  // `ApiFetchFailure.deleteBefore` sweeps orphan bodies too (`ApiResponseBody.deleteRowsAndSweepOrphans`), so
-  // ordering it second catches bodies pinned only by a just-deleted failure row.
+  private[tables] def logObjectSweep(elapsed: Duration, sweep: ApiResponseBody.ObjectSweep): UIO[Unit] =
+    sweep match {
+      case ApiResponseBody.ObjectSweep.Swept(listed, unnamed, deleted) =>
+        ZIO.logInfo(
+          s"Object sweep: $unnamed of $listed body objects had no pointer row; $deleted deleted in ${elapsed.render}"
+        )
+      case ApiResponseBody.ObjectSweep.NotOwner(owner, database) =>
+        ZIO.logWarning(
+          s"Object sweep skipped: the body store belongs to database $owner, not to this one ($database), and its " +
+            "objects may be named by pointer rows only that database holds. If this database has replaced it, " +
+            "delete the store's owner marker (the object `owner` at the bucket root, or the file `owner` in the fs " +
+            "root) and the next pass claims the store."
+        )
+    }
+
+  // `ApiFetchFailure.deleteBefore` drops orphaned pointer rows too (`ApiResponseBody.deleteRowsAndSweepOrphans`), so
+  // ordering it second catches pointers pinned only by a just-deleted failure row.
   private def sweep(
     cacheCutoff: Instant,
     failureCutoff: Instant
-  ): ZIO[PostgresClient & BodyStore, SQLException, (Int, Int)] =
+  ): ZIO[PostgresClient, SQLException, (Int, Int)] =
     for {
       cacheRows   <- ApiResponseCache.deleteBefore(cacheCutoff)
       failureRows <- ApiFetchFailure.deleteBefore(failureCutoff)

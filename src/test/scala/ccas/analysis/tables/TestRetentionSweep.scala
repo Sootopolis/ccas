@@ -2,9 +2,10 @@ package ccas.analysis.tables
 
 import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
-import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
+import zio.durationInt
+import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
-import ccas.utils.client.ApiResponseCache
+import ccas.utils.client.{ApiResponseBody, ApiResponseCache, BodyUpload}
 import ccas.utils.sql.FreshSchemaLayer
 
 /** Retention lives in its own schema on purpose: `retentionSweep` deletes every row past the retention window, which
@@ -13,7 +14,9 @@ import ccas.utils.sql.FreshSchemaLayer
 object TestRetentionSweep extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestRetentionSweep")(
-    testEnsureTablesLeavesRetentionToTheSweep
+    testEnsureTablesLeavesRetentionToTheSweep,
+    testObjectSweepReport,
+    testSkippedObjectSweepReport
   ).provideShared(
     FreshSchemaLayer(schema = "test_retention_sweep", onInit = Tables.ensureTables)
   ) @@ TestAspect.sequential
@@ -35,7 +38,8 @@ object TestRetentionSweep extends ZIOSpecDefault {
           lastModified = None,
           maxAgeSeconds = None,
           contentType = None,
-          fetchedAt = staleAt
+          fetchedAt = staleAt,
+          upload = BodyUpload.IfUnstored
         )
         _           <- Tables.ensureTables
         afterEnsure <- ApiResponseCache.lookupMeta(url)
@@ -45,4 +49,31 @@ object TestRetentionSweep extends ZIOSpecDefault {
       // Live clock: `retentionSweep` derives its cutoff from `Clock.instant`, and the default TestClock sits at the
       // epoch, which makes every row look fresh.
     } @@ TestAspect.withLiveClock
+
+  private def testObjectSweepReport =
+    test("the object sweep's report tells what had no pointer row apart from what was deleted") {
+      // #664: a store refusing deletes must not read as a store with nothing to collect.
+      val swept = ApiResponseBody.ObjectSweep.Swept(listed = 37408, unnamed = 3150, deleted = 0)
+      for {
+        _      <- Tables.logObjectSweep(2.seconds, swept)
+        output <- ZTestLogger.logOutput
+        messages = output.map(_.message())
+      } yield assertTrue(
+        messages.exists(_.startsWith("Object sweep: 3150 of 37408 body objects had no pointer row; 0 deleted in "))
+      )
+    }
+
+  private def testSkippedObjectSweepReport =
+    test("a skipped object sweep names both databases and the marker to delete") {
+      val skipped = ApiResponseBody.ObjectSweep.NotOwner(owner = "1/production", database = "2/rehearsal")
+      for {
+        _      <- Tables.logObjectSweep(2.seconds, skipped)
+        output <- ZTestLogger.logOutput
+        message = output.map(_.message()).find(_.startsWith("Object sweep skipped")).getOrElse("")
+      } yield assertTrue(
+        message.contains("database 1/production"),
+        message.contains("(2/rehearsal)"),
+        message.contains("delete the store's owner marker")
+      )
+    }
 }

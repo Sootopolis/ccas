@@ -2,7 +2,10 @@ package ccas.utils.client
 
 import java.nio.file.{Files, NoSuchFileException, Path, StandardCopyOption}
 
-import zio.{Task, ZIO}
+import scala.jdk.CollectionConverters.*
+import scala.util.Using
+
+import zio.{Chunk, Task, ZIO}
 
 /** Local-filesystem [[BodyStore]] laid out as `root/<hash[:2]>/<hash>` (the two-char shard keeps directory fan-out
   * bounded). Zero infrastructure — the local-dev default and the test double, so no R2 credentials are needed in CI.
@@ -11,7 +14,7 @@ import zio.{Task, ZIO}
   */
 final class FsBodyStore(root: Path) extends BodyStore {
 
-  private def pathFor(hash: String): Path = root.resolve(hash.take(2)).resolve(hash)
+  private[client] def pathFor(hash: String): Path = root.resolve(hash.take(2)).resolve(hash)
 
   // Read directly and map an absent file to None, rather than exists-then-read: a concurrent delete between an
   // `exists` check and `readAllBytes` would otherwise surface as a `NoSuchFileException` failure instead of the
@@ -41,4 +44,46 @@ final class FsBodyStore(root: Path) extends BodyStore {
 
   def delete(hash: String): Task[Unit] =
     ZIO.attemptBlockingInterrupt(Files.deleteIfExists(pathFor(hash))).unit
+
+  // Walks every shard on each page, which a local store can afford; sorted, so a page resumes after its last hash as
+  // S3's does. Only files inside a shard are bodies (the owner marker sits in the root), dotfiles are a `put`'s temp
+  // files in flight, and a file deleted mid-walk is skipped rather than failing the page.
+  def listPage(after: Option[String]): Task[BodyStore.ObjectPage] =
+    ZIO.attemptBlockingInterrupt {
+      val stored =
+        if (!Files.isDirectory(root)) { Vector.empty }
+        else {
+          Using.resource(Files.walk(root, 2)) { paths =>
+            paths.iterator.asScala
+              .filter(path => path.getParent != root && Files.isRegularFile(path))
+              .filterNot(_.getFileName.toString.startsWith("."))
+              .flatMap(storedObject)
+              .toVector
+          }
+        }
+      val remaining = stored.sortBy(_.hash).filter(found => after.forall(found.hash > _))
+      BodyStore.ObjectPage(
+        Chunk.fromIterable(remaining.take(BodyStore.ListPageSize)),
+        more = remaining.sizeIs > BodyStore.ListPageSize
+      )
+    }
+
+  private def storedObject(path: Path): Option[BodyStore.StoredObject] =
+    try {
+      Some(BodyStore.StoredObject(path.getFileName.toString, Files.getLastModifiedTime(path).toInstant))
+    } catch { case _: NoSuchFileException => None }
+
+  // In the root, outside every shard, so the listing never meets it.
+  private def ownerPath: Path = root.resolve("owner")
+
+  def owner: Task[Option[String]] =
+    ZIO
+      .attemptBlockingInterrupt[Option[String]](Some(Files.readString(ownerPath)))
+      .catchSome { case _: NoSuchFileException => ZIO.none }
+
+  def claim(owner: String): Task[Unit] =
+    ZIO.attemptBlockingInterrupt {
+      Files.createDirectories(root)
+      Files.writeString(ownerPath, owner)
+    }.unit
 }

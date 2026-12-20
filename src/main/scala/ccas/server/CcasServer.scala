@@ -231,9 +231,8 @@ object CcasServer extends ZIOAppDefault {
   private val RetentionSweepInterval = 24.hours
 
   /** Forked so the boot finishes without waiting for a pass, and daily so no pass has more than a day of backlog to
-    * clear. See docs/adr/0007-response-caching-in-postgres.md. Shutdown interrupts whatever pass is in flight; for
-    * the table half that leaks objects, which the bucket lifecycle rule in ADR 0009 exists to collect (an interrupted
-    * file sweep leaks nothing — the files remain).
+    * clear. See docs/adr/0007-response-caching-in-postgres.md. Shutdown interrupts whatever pass is in flight, which
+    * leaks nothing: the rows, files and objects it had not reached are still there for the next pass.
     */
   private val retentionSweepForked: URIO[Scope & PostgresClient & BodyStore & JobRunner, Unit] =
     retentionPass.repeat(Schedule.fixed(RetentionSweepInterval)).forkScoped.unit

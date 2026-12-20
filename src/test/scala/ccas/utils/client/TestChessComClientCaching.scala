@@ -577,7 +577,7 @@ object TestChessComClientCaching extends ZIOSpecDefault {
       //
       // Deleting the object while leaving both the pointer row and the cache row is also the one production shape
       // that yields `NotStored`: the FK is ON DELETE RESTRICT, so in-app pruning can never strand a referenced row.
-      // It takes an out-of-band sweep — an R2 lifecycle rule, or someone clearing the fs root.
+      // It takes something outside the pointer table: the object sweep racing a fetch, or someone clearing the store.
       val url         = URL.decode("http://test.example.com/api/cacheable/uncached-body-missing").toOption.get
       val refetchBody = """{"value":"body-missing"}""" // unique, so its hash isn't shared with a sibling's row
       ZIO.scoped {
@@ -603,6 +603,44 @@ object TestChessComClientCaching extends ZIOSpecDefault {
           calls == 2,
           meta.isEmpty
         )
+      }
+    },
+    test("a cached body found missing is uploaded again, so other URLs sharing it read it from the cache") {
+      // #664: a body a pointer row names is not uploaded again, so once its object has gone, only the refetch that
+      // found it missing can put it back. Without that, the second URL's read would find it missing too, and refetch.
+      val first  = URL.decode("http://test.example.com/api/cacheable/shared-missing-1").toOption.get
+      val second = URL.decode("http://test.example.com/api/cacheable/shared-missing-2").toOption.get
+      val shared = """{"value":"shared-missing"}"""
+      ZIO.scoped {
+        for {
+          netCalls <- Ref.make(0)
+          (client, _, _) <- makeClient { _ =>
+            netCalls.update(_ + 1).as(cacheable200(shared, maxAge = Some(3600)))
+          }
+          _      <- client.getResult[Payload](first)  // network #1, uploads the body
+          _      <- client.getResult[Payload](second) // network #2, the body is already stored
+          meta   <- ApiResponseCache.lookupMeta(first.encode)
+          hash   <- ApiResponseBody.hashById(meta.get.bodyId).someOrFail(new IllegalStateException("no pointer"))
+          _      <- ZIO.serviceWithZIO[BodyStore](_.delete(hash))
+          viaOne <- client.get[Payload](first)        // Fresh → NotStored → refetch (network #3), uploading it again
+          viaTwo <- client.get[Payload](second)       // Fresh → Found: no network call
+          calls  <- netCalls.get
+        } yield assertTrue(viaOne.value == "shared-missing", viaTwo.value == "shared-missing", calls == 3)
+      }
+    },
+    test("a 200 whose body is already stored uploads nothing") {
+      // TestApiResponseCacheSql pins the skip itself; this pins that an ordinary fetch asks for it.
+      val first  = URL.decode("http://test.example.com/api/cacheable/shared-upload-1").toOption.get
+      val second = URL.decode("http://test.example.com/api/cacheable/shared-upload-2").toOption.get
+      ZIO.scoped {
+        for {
+          counting <- ZIO.serviceWithZIO[BodyStore](FaultyBodyStore.make)
+          (client, _, _) <- makeClient(_ => ZIO.succeed(cacheable200("""{"value":"shared-upload"}""")))
+            .provideSomeLayer[Scope & PostgresClient](ZLayer.succeed[BodyStore](counting))
+          _       <- client.getResult[Payload](first)
+          _       <- client.getResult[Payload](second)
+          uploads <- counting.uploads
+        } yield assertTrue(uploads == 1)
       }
     },
     test("getOptional yields None when the refetch behind a pruned body finds the resource gone") {

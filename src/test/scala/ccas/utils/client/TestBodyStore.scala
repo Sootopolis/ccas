@@ -1,8 +1,8 @@
 package ccas.utils.client
 
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path, Paths}
-import java.util.Comparator
+import java.nio.file.{Files, Paths}
+import java.time.Instant
 import java.util.concurrent.{ConcurrentHashMap, ConcurrentLinkedQueue}
 
 import scala.jdk.CollectionConverters.*
@@ -17,13 +17,17 @@ import software.amazon.awssdk.services.s3.model.{
   DeleteObjectResponse,
   GetObjectRequest,
   GetObjectResponse,
+  ListObjectsV2Request,
+  ListObjectsV2Response,
   NoSuchKeyException,
   PutObjectRequest,
-  PutObjectResponse
+  PutObjectResponse,
+  S3Object
 }
 import zio.*
 import zio.test.*
 
+import ccas.utils.client.TestBodyStoreSupport.freshStore
 import ccas.utils.config.Settings
 
 /** Unit coverage for [[FsBodyStore]] — the local-filesystem [[BodyStore]] that is the dev/test/CI double for the R2
@@ -37,6 +41,7 @@ object TestBodyStore extends ZIOSpecDefault {
     */
   private final class RecordingS3Client extends S3Client {
     private val objects   = new ConcurrentHashMap[String, Array[Byte]]()
+    private val modified  = new ConcurrentHashMap[String, Instant]()
     private val requested = new ConcurrentLinkedQueue[(String, String)]()
 
     def requests: Chunk[(String, String)] = Chunk.fromIterable(requested.asScala)
@@ -56,7 +61,22 @@ object TestBodyStore extends ZIOSpecDefault {
     override def putObject(request: PutObjectRequest, body: RequestBody): PutObjectResponse = {
       requested.add("put" -> request.key)
       objects.put(request.key, Using.resource(body.contentStreamProvider().newStream())(_.readAllBytes()))
+      modified.put(request.key, Instant.now())
       PutObjectResponse.builder().build()
+    }
+
+    // Honours what `S3BodyStore.listPage` sends: the prefix, `startAfter` and the page size, in key order.
+    override def listObjectsV2(request: ListObjectsV2Request): ListObjectsV2Response = {
+      requested.add("list" -> Option(request.startAfter).getOrElse(""))
+      val keys = objects.keySet.asScala.toVector.sorted
+        .filter(_.startsWith(Option(request.prefix).getOrElse("")))
+        .filter(key => Option(request.startAfter).forall(key > _))
+      val page = keys.take(request.maxKeys.intValue)
+      ListObjectsV2Response
+        .builder()
+        .contents(page.map(key => S3Object.builder().key(key).lastModified(modified.get(key)).build()).asJava)
+        .isTruncated(keys.sizeIs > page.size)
+        .build()
     }
 
     override def deleteObject(request: DeleteObjectRequest): DeleteObjectResponse = {
@@ -65,17 +85,6 @@ object TestBodyStore extends ZIOSpecDefault {
       DeleteObjectResponse.builder().build()
     }
   }
-
-  private def freshStore: ZIO[Scope, Throwable, (FsBodyStore, Path)] =
-    ZIO.acquireRelease(
-      ZIO.attemptBlocking(Files.createTempDirectory("ccas-bodystore-test"))
-    )(dir => ZIO.attemptBlocking(deleteRecursively(dir)).ignore)
-      .map(dir => (new FsBodyStore(dir), dir))
-
-  private def deleteRecursively(dir: Path): Unit =
-    if (Files.exists(dir)) {
-      Files.walk(dir).sorted(Comparator.reverseOrder()).forEach(p => { Files.deleteIfExists(p); () })
-    }
 
   private val hash   = "a" * 64
   private val bytes  = """{"value":"ok"}""".getBytes(StandardCharsets.UTF_8)
@@ -190,15 +199,33 @@ object TestBodyStore extends ZIOSpecDefault {
         a          <- store.get(hash)
         b          <- store.get(hashB)
       } yield assertTrue(a.exists(_.sameElements(bytes)), b.exists(_.sameElements(bytesB)))
+    },
+    test("listPage lists every stored body, skipping in-flight temp files and the owner marker") {
+      val hashB = "b" * 64
+      for {
+        (store, _) <- freshStore
+        _          <- store.put(hashB, bytes)
+        _          <- store.put(hash, bytes)
+        _          <- ZIO.attemptBlocking(Files.write(store.pathFor(hash).resolveSibling(s".$hash.tmp"), bytes))
+        _          <- store.claim("owner-of-test")
+        listed     <- store.listPage(None)
+        rest       <- store.listPage(Some(hash))
+        owner      <- store.owner
+      } yield assertTrue(
+        listed.objects.map(_.hash) == Chunk(hash, hashB),
+        !listed.more,
+        rest.objects.map(_.hash) == Chunk(hashB),
+        owner.contains("owner-of-test")
+      )
     }
   )
 
-  /** #242: R2's lifecycle rule is scoped to `bodies/`, outside the code, so the prefix is asserted as a literal — a
-    * change to it alone must fail here rather than leave every new object beyond the rule's reach.
+  /** #242, #664: the object sweep lists `bodies/`, and the owner marker sits outside it, so the prefix is asserted as
+    * a literal — a change to it alone must fail here rather than leave every new object beyond the sweep's reach.
     */
   private def suiteS3 = suite("S3BodyStore")(
     test(
-      "put, get and delete all address bodies/<hash>, so the lifecycle rule scoped to that prefix covers every object"
+      "put, get and delete all address bodies/<hash>, so the object sweep's listing covers every object"
     ) {
       val key = s"bodies/$hash"
       for {
@@ -223,6 +250,37 @@ object TestBodyStore extends ZIOSpecDefault {
         raw   <- store.get(hash)
         read  <- BodyStore.read(hash).provideEnvironment(ZEnvironment[BodyStore](store))
       } yield assertTrue(raw.isEmpty, read == BodyRead.NotStored)
+    },
+    test("listPage returns objects under bodies/ a page at a time, after the given hash") {
+      val hashes = (0 to BodyStore.ListPageSize).map(i => f"$i%064x")
+      for {
+        client <- ZIO.succeed(new RecordingS3Client)
+        store = new S3BodyStore(client, "ccas-test")
+        _     <- ZIO.foreachDiscard(hashes)(store.put(_, bytes))
+        _     <- store.claim("owner-of-test")
+        first <- store.listPage(None)
+        rest  <- store.listPage(first.objects.lastOption.map(_.hash))
+      } yield assertTrue(
+        first.objects.size == BodyStore.ListPageSize,
+        first.more,
+        !rest.more,
+        (first.objects ++ rest.objects).map(_.hash) == Chunk.fromIterable(hashes)
+      )
+    },
+    test("the owner marker sits at the bucket root, outside the listed prefix") {
+      for {
+        client <- ZIO.succeed(new RecordingS3Client)
+        store = new S3BodyStore(client, "ccas-test")
+        before <- store.owner
+        _      <- store.claim("owner-of-test")
+        after  <- store.owner
+        listed <- store.listPage(None)
+      } yield assertTrue(
+        before.isEmpty,
+        after.contains("owner-of-test"),
+        client.storedKeys == Set("owner"),
+        listed.objects.isEmpty
+      )
     }
   )
 
@@ -397,6 +455,9 @@ object TestBodyStore extends ZIOSpecDefault {
         (elapsed, exit) <- bounded.get(hash).exit.timed
         putExit         <- bounded.put(hash, bytes).exit
         deleteExit      <- bounded.delete(hash).exit
+        listExit        <- bounded.listPage(None).exit
+        ownerExit       <- bounded.owner.exit
+        claimExit       <- bounded.claim("owner-of-test").exit
       } yield assertTrue(
         exit.isFailure,
         elapsed.toMillis < 3000,
@@ -404,6 +465,10 @@ object TestBodyStore extends ZIOSpecDefault {
         breach(putExit).exists(t => t.op == "write" && t.limit.toMillis == 800L),
         // Deletes ride the write budget on purpose: an outage takes the whole store down, not one verb.
         breach(deleteExit).exists(t => t.op == "delete" && t.limit.toMillis == 800L),
+        // A listing and the owner marker's read are reads; claiming the store is a write.
+        breach(listExit).exists(t => t.op == "list" && t.limit.toMillis == 200L),
+        breach(ownerExit).exists(t => t.op == "owner read" && t.limit.toMillis == 200L),
+        breach(claimExit).exists(t => t.op == "claim" && t.limit.toMillis == 800L),
         // The size is asserted as a field, not only through the rendered message: it exists so a later latency
         // breaker can match on it, and a message reformat must not silently drop that contract.
         breach(putExit).exists(_.bytes.contains(bytes.length)),
