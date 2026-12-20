@@ -21,6 +21,7 @@ paths:
 - If long arguments push a call past the line, bind them to values where that reads better, or split the call, if need be before the method selection. Length alone is no reason for labels.
 - Prefer positional arguments where the method, values and order make the call clear. Label a role that would otherwise be ambiguous: a bare boolean, adjacent same-typed values, a record-like constructor. An identifier or lambda pattern (`ctx.clubId`, `unchanged => ...`) may already name it, and familiar calls (`require(condition, message)`, `foldZIO(error => ..., value => ...)`) read best positionally. Mix named and positional where only some labels help. Varargs have no parameter names.
 - Positions say nothing of what a part is, and two same-typed parts swap silently. So a case-class pattern of more than three fields, wildcards included, binds the value (`case recruit: CliCommand.Recruit =>`) and reads its fields by name, as may one with fewer that are easy to confuse. Likewise, prefer a case class to a tuple that a caller reads apart, the more so with more parts, same-typed parts or distance from where it is built; unpacking `<&>` / `zipPar` of independent effects stays a tuple, each name beside its source.
+- Pass a method its parts, not one tuple: destructure a tuple result (`.timed`) at the call.
 - Match each question once. When cases repeat an outer pattern — `Some(a)` / `Some(b)`, or one pattern with and without a guard — to answer a second question, match it once and branch inside. Rows that are peers of one decision, like `ClubResolver.multi`'s table, stay flat.
 - No default argument values unless a caller genuinely needs them: this is an application, not a library.
 
@@ -43,6 +44,7 @@ paths:
 - Prefer a for-comprehension to a chain of 3+ ZIO combinators, especially in a `catchAll` body.
 - Don't put large blocks inside `fold` / `foldZIO` / `mapBoth` bodies; extract a named method.
 - `ZIO.left(x)`, `ZIO.right(x)`, `ZIO.some(x)`, `ZIO.none` and `ZIO.unit`, not `ZIO.succeed` around the same value.
+- `someOrElseZIO` / `someOrFail`, not a `flatMap` whose `Some` arm only re-wraps the value.
 - `ZIO.whenDiscard` when the result is `Unit`, and `ZIO.whenZIODiscard(effect)(body)` rather than `effect.flatMap(b => ZIO.whenDiscard(b)(body))` when the bound value is only the predicate.
 - `when` rather than `unless`, negating the predicate (`.negate` on an effect), so the condition reads without inverting it.
 - `layer.build *> rest` when a layer is provided purely for its side effect (silences the `ZLayer` macro warning).
