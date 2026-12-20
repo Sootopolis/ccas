@@ -78,9 +78,10 @@ object ApiResponseCache {
     lastModified: Option[Instant],
     maxAgeSeconds: Option[Long],
     contentType: Option[String],
-    fetchedAt: Instant
+    fetchedAt: Instant,
+    upload: BodyUpload
   ): ZIO[PostgresClient & BodyStore, SQLException, Option[ApiResponseBodyId]] =
-    ApiResponseBody.putBody(source = url, body = body).flatMap {
+    ApiResponseBody.putBody(source = url, body = body, upload = upload).flatMap {
       case None => ZIO.none
       case Some(hash) =>
         upsertRow(
@@ -187,7 +188,7 @@ object ApiResponseCache {
     * `None` (the body was pruned out from under a `Fresh` / `Revalidated` result) falls through to a fresh network
     * fetch via `ChessComClient.loadAndDecode`'s recovery path.
     */
-  def deleteBefore(cutoff: Instant): ZIO[PostgresClient & BodyStore, SQLException, Int] =
+  def deleteBefore(cutoff: Instant): ZIO[PostgresClient, SQLException, Int] =
     ApiResponseBody.deleteRowsAndSweepOrphans(
       connectZIO(sql"DELETE FROM api_response_cache WHERE fetched_at < $cutoff".update.run())
     )

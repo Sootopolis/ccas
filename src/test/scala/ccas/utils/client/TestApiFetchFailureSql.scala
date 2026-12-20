@@ -1,5 +1,6 @@
 package ccas.utils.client
 
+import java.nio.charset.StandardCharsets
 import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
 import com.augustnagro.magnum.sql
@@ -19,7 +20,8 @@ object TestApiFetchFailureSql extends ZIOSpecDefault {
     testInsertDeduplicatesBody,
     testSelectRecent,
     testDeleteBeforeCleansOrphans,
-    testDeleteAllCleansOrphans
+    testDeleteAllCleansOrphans,
+    testFailurePutsBackMissingObject
   ).provideShared(
     FreshSchemaLayer(schema = "test_api_fetch_failure", onInit = Tables.ensureTables)
   ) @@ TestAspect.sequential
@@ -106,4 +108,23 @@ object TestApiFetchFailureSql extends ZIOSpecDefault {
       bodiesAfter == 0
     )
   }
+
+  private def testFailurePutsBackMissingObject =
+    test("a failure puts back its body's object though a pointer row names it, since no read repairs it") {
+      // #664: cache bodies are uploaded only when no pointer names them, and a read that finds one missing re-uploads
+      // it. Nothing reads a failure's body that way, so a skipped upload would leave every later failure without it.
+      val body = "challenge page"
+      val item = ApiFetchFailure(Times.t3, "https://example.com/challenged", "CloudflareChallenge", None, Some(body))
+      for {
+        _ <- ApiFetchFailure.insert(item)
+        hash <- connectZIO {
+          sql"""SELECT b.body_hash FROM api_response_body b
+                JOIN api_fetch_failure f ON f.response_body_id = b.body_id
+                WHERE f.url = ${item.url} LIMIT 1""".query[String].run().head
+        }
+        _      <- ZIO.serviceWithZIO[BodyStore](_.delete(hash))
+        _      <- ApiFetchFailure.insert(item.copy(occurredAt = Times.t3.plusSeconds(1)))
+        stored <- BodyStore.read(hash)
+      } yield assertTrue(stored.toOption.map(String(_, StandardCharsets.UTF_8)).contains(body))
+    }
 }

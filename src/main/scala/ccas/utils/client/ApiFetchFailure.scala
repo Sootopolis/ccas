@@ -82,7 +82,12 @@ object ApiFetchFailure {
   def insert(item: ApiFetchFailure): ZIO[PostgresClient & BodyStore, SQLException, Int] =
     for {
       // Store the body BEFORE opening the transaction so the object-store round-trip never holds a pooled connection.
-      hashOption <- ZIO.foreach(item.responseBody)(ApiResponseBody.putBody(item.url, _)).map(_.flatten)
+      // `Always`: no read repairs a failure's body, so each failure puts back an object that has gone (ADR 0039).
+      hashOption <- ZIO
+        .foreach(item.responseBody) { body =>
+          ApiResponseBody.putBody(source = item.url, body = body, upload = BodyUpload.Always)
+        }
+        .map(_.flatten)
       result <- withTransaction {
         for {
           bodyIdOption <- ZIO.foreach(hashOption)(ApiResponseBody.ensureBodyPointer)
@@ -95,7 +100,7 @@ object ApiFetchFailure {
       }
     } yield result
 
-  def deleteBefore(cutoff: Instant): ZIO[PostgresClient & BodyStore, SQLException, Int] =
+  def deleteBefore(cutoff: Instant): ZIO[PostgresClient, SQLException, Int] =
     ApiResponseBody.deleteRowsAndSweepOrphans(
       connectZIO(sql"DELETE FROM api_fetch_failure WHERE occurred_at < $cutoff".update.run())
     )

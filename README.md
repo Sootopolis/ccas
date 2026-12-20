@@ -267,7 +267,7 @@ Because waiting on a cache is never obligatory, the same applies to a store that
 | `CCAS_R2_CONNECT_TIMEOUT_MS` | `s3` transport connect timeout |
 | `CCAS_R2_SOCKET_TIMEOUT_MS` | `s3` transport socket timeout. Must not exceed the widest deadline above |
 
-On an `s3` bucket, set an **age-based** lifecycle rule on the `bodies/` prefix, where CCAS keeps every body, with a wide margin over the longest retention window, since a few objects escape the cleanup sweep; R2's default multipart-abort rule is not one. [ADR 0009](docs/adr/0009-bound-every-body-store-operation.md) says which objects, and why the margin must be wide.
+Set **no** expiry rule on the `bodies/` prefix, where CCAS keeps every body: the server's daily retention pass deletes each object no cache or failure row names once it is a day old, and an age rule would delete bodies still in use. R2's default multipart-abort rule can stay. The first pass claims the store for its database by writing an `owner` marker (at the bucket root, or in the fs root), and a server on any other database leaves that store alone, saying so in its log. So let production's own server be the first to sweep the production bucket, and check that its `Body store claimed` line names production's database. So after moving the database to a new cluster by dump and restore, delete the marker once, and the next pass claims the store for the new one. [ADR 0039](docs/adr/0039-a-body-is-uploaded-once.md) says why.
 
 ### Deployment model
 

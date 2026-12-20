@@ -26,7 +26,10 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
     testFkRestrictBlocksBodyDelete,
     testOrphanCleanupPreservesCacheReferencedBody,
     testNoStoreHeaderUpsertStillWorksWhenCallerPassesItExplicitly,
-    testDeleteBeforeRetainsFreshAndCleansOrphans
+    testDeleteBeforeRetainsFreshAndCleansOrphans,
+    testStoredBodyNotUploadedAgain,
+    testBodyWithoutPointerUploadedAgain,
+    testAlwaysUploadSendsStoredBody
   ).provideShared(
     FreshSchemaLayer(schema = "test_api_response_cache", onInit = Tables.ensureTables)
   ) @@ TestAspect.sequential
@@ -65,7 +68,8 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
         lastModified = Some(Times.t0),
         maxAgeSeconds = Some(3600L),
         contentType = Some("application/json"),
-        fetchedAt = Times.t0
+        fetchedAt = Times.t0,
+        upload = BodyUpload.IfUnstored
       )
       rawId = bodyId.map(ApiResponseBodyId.unwrap)
       cache  <- countCache
@@ -99,7 +103,8 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
         lastModified = Some(Times.t1),
         maxAgeSeconds = Some(7200L),
         contentType = Some("application/json"),
-        fetchedAt = Times.t1
+        fetchedAt = Times.t1,
+        upload = BodyUpload.IfUnstored
       )
       cache  <- countCache
       bodies <- countBodies
@@ -123,7 +128,8 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
           lastModified = Some(Times.t0),
           maxAgeSeconds = Some(3600L),
           contentType = Some("application/json"),
-          fetchedAt = Times.t0
+          fetchedAt = Times.t0,
+          upload = BodyUpload.IfUnstored
         )
         again <- ApiResponseCache.upsertWithBody(
           url = urlB,
@@ -132,7 +138,8 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
           lastModified = Some(Times.t0),
           maxAgeSeconds = Some(3600L),
           contentType = Some("application/json"),
-          fetchedAt = Times.t2
+          fetchedAt = Times.t2,
+          upload = BodyUpload.IfUnstored
         )
         cache  <- countCache
         bodies <- countBodies
@@ -215,7 +222,8 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
           lastModified = None,
           maxAgeSeconds = Some(300L),
           contentType = Some("application/json"),
-          fetchedAt = Times.t0
+          fetchedAt = Times.t0,
+          upload = BodyUpload.IfUnstored
         )
         failed <- connectZIO(sql"DELETE FROM api_response_body".update.run()).exit
       } yield assertTrue(failed.isFailure)
@@ -241,7 +249,8 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
           lastModified = None,
           maxAgeSeconds = None,
           contentType = None,
-          fetchedAt = Times.t0
+          fetchedAt = Times.t0,
+          upload = BodyUpload.IfUnstored
         )
         meta <- ApiResponseCache.lookupMeta(urlB)
       } yield assertTrue(
@@ -254,7 +263,7 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
     }
 
   private def testDeleteBeforeRetainsFreshAndCleansOrphans =
-    test("deleteBefore removes old cache rows and orphaned bodies, preserves fresh ones") {
+    test("deleteBefore removes old cache rows and orphaned pointer rows, preserves fresh ones") {
       val urlOld    = "https://api.chess.com/pub/club/old-test"
       val urlFresh  = "https://api.chess.com/pub/club/fresh-test"
       val bodyOld   = """{"name":"old-only-body"}"""
@@ -271,7 +280,8 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
           lastModified = None,
           maxAgeSeconds = None,
           contentType = None,
-          fetchedAt = Times.t0
+          fetchedAt = Times.t0,
+          upload = BodyUpload.IfUnstored
         )
         freshBodyId <- ApiResponseCache.upsertWithBody(
           url = urlFresh,
@@ -280,7 +290,8 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
           lastModified = None,
           maxAgeSeconds = None,
           contentType = None,
-          fetchedAt = freshAt
+          fetchedAt = freshAt,
+          upload = BodyUpload.IfUnstored
         )
         bodiesBefore <- countBodies
         cacheBefore  <- countCache
@@ -299,4 +310,51 @@ object TestApiResponseCacheSql extends ZIOSpecDefault {
         oldGone.isEmpty
       )
     }
+
+  // #664: R2 refuses a second write to one key within a second, and one shared body (an empty listing) can back
+  // thousands of URLs, so a body is uploaded only when no pointer row names it yet.
+
+  private val sharedBody = """{"finished":[],"in_progress":[],"registered":[]}"""
+
+  private def upsertThrough(
+    store: BodyStore,
+    url: String,
+    upload: BodyUpload
+  ): ZIO[PostgresClient, SQLException, Option[ApiResponseBodyId]] =
+    TestBodyStoreSupport.cacheThrough(store, url = url, body = sharedBody, upload = upload, fetchedAt = Times.t0)
+
+  private def countingStore: ZIO[BodyStore, Nothing, FaultyBodyStore] =
+    ZIO.serviceWithZIO[BodyStore](FaultyBodyStore.make)
+
+  private def testStoredBodyNotUploadedAgain = test("a body already stored is not uploaded again") {
+    for {
+      _       <- wipeCache
+      store   <- countingStore
+      first   <- upsertThrough(store, urlA, BodyUpload.IfUnstored)
+      second  <- upsertThrough(store, urlB, BodyUpload.IfUnstored)
+      uploads <- store.uploads
+    } yield assertTrue(uploads == 1, first.isDefined, second == first)
+  }
+
+  private def testBodyWithoutPointerUploadedAgain = test("a body whose pointer row is gone is uploaded again") {
+    for {
+      _       <- wipeCache
+      store   <- countingStore
+      _       <- upsertThrough(store, urlA, BodyUpload.IfUnstored)
+      _       <- ApiResponseCache.invalidate(urlA)
+      _       <- ApiResponseBody.deleteRowsAndSweepOrphans(ZIO.succeed(0))
+      again   <- upsertThrough(store, urlA, BodyUpload.IfUnstored)
+      uploads <- store.uploads
+    } yield assertTrue(uploads == 2, again.isDefined)
+  }
+
+  private def testAlwaysUploadSendsStoredBody = test("an Always upload sends a stored body again") {
+    for {
+      _       <- wipeCache
+      store   <- countingStore
+      _       <- upsertThrough(store, urlA, BodyUpload.IfUnstored)
+      _       <- upsertThrough(store, urlB, BodyUpload.Always)
+      uploads <- store.uploads
+    } yield assertTrue(uploads == 2)
+  }
 }

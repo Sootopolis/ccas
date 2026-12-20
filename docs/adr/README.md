@@ -46,11 +46,12 @@ Write one when the decision is hard to reverse, involves a real trade-off, or ha
 | [0036](0036-a-member-we-cannot-check-stays-a-member.md) | A member we cannot check stays a member, and their row holds when they were last listed | Accepted, 2026-12-10 |
 | [0037](0037-a-transaction-limits-its-own-idle-time.md) | A transaction limits its own idle time, to half the socket timeout | Accepted, 2026-12-15 |
 | [0038](0038-a-membership-start-is-a-window.md) | A membership's start is a window too, and Chess.com's join is kept as listed | Accepted, 2026-12-17 |
+| [0039](0039-a-body-is-uploaded-once.md) | A body is uploaded once, and its object lives as long as a pointer names it | Accepted, 2026-12-20 |
 
 ## By area
 
 - **`ChessComClient` and its HTTP layer:** 0012 (the throttle; supersedes 0001), 0004 (fan-out cap), 0005 (gzip, timeouts, pool), 0006 (what the pacing EMA measures), 0019 (a reported 404), 0032 (server errors, outages), 0034 (an outage as a defect).
-- **Response cache and body store:** 0007 (caching, conditional GETs, retention), 0008 (bodies outside Postgres), 0009 (deadlines, the S3 budget).
+- **Response cache and body store:** 0007 (caching, conditional GETs, retention), 0008 (bodies outside Postgres), 0009 (deadlines, the S3 budget), 0039 (upload once, the object sweep, the store's owner).
 - **Names, renames and identity:** 0010 (rename recovery; its tombstones superseded by 0016), 0016, 0017 (what earns a history table), 0020 (name claims, advisory locks).
 - **Club membership:** 0017 (a relationship's two ends), 0021 (the ends as windows, roster coverage), 0022 (closed accounts, their club lists), 0023 (memberships inferred from matches), 0026 (a join the rows cannot place), 0027 (a verdict the rows cannot hold), 0036 (a member we cannot check), 0038 (the start as a window, a join listed late).
 - **CLI:** 0011 (locality, `current_club`, config files).

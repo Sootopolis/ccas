@@ -25,7 +25,7 @@ import ccas.server.jobs.{JobEffect, JobKind, JobLogs, JobRun, JobRunner, JobRunS
 import ccas.server.routes.JobRoutes.JobStatusResponse
 import ccas.server.scheduler.{JobSchedule, JobScheduler}
 import ccas.utils.{JobLogSink, ProgressDisplay}
-import ccas.utils.client.{ApiResponseCache, BodyStore, FsBodyStore, TestChessComClientSupport}
+import ccas.utils.client.{ApiResponseCache, BodyStore, BodyUpload, FsBodyStore, TestChessComClientSupport}
 import ccas.utils.config.Settings
 import ccas.utils.sql.{DatabaseAddress, FreshSchemaLayer, PostgresClient, TestDatabases, TestDbCleanup}
 
@@ -745,7 +745,8 @@ object TestServerBoot extends ZIOSpecDefault {
         lastModified = None,
         maxAgeSeconds = None,
         contentType = None,
-        fetchedAt = longAgo
+        fetchedAt = longAgo,
+        upload = BodyUpload.IfUnstored
       ) *> bootTargets
   }
 

@@ -69,9 +69,12 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
     * which is exactly the contamination the test using this store exists to detect.
     */
   private final class SlowWriteBodyStore(delegate: BodyStore, delay: Duration) extends BodyStore {
-    def get(hash: String): Task[Option[Array[Byte]]]      = delegate.get(hash)
-    def put(hash: String, bytes: Array[Byte]): Task[Unit] = ZIO.sleep(delay) *> delegate.put(hash, bytes)
-    def delete(hash: String): Task[Unit]                  = delegate.delete(hash)
+    def get(hash: String): Task[Option[Array[Byte]]]                = delegate.get(hash)
+    def put(hash: String, bytes: Array[Byte]): Task[Unit]           = ZIO.sleep(delay) *> delegate.put(hash, bytes)
+    def delete(hash: String): Task[Unit]                            = delegate.delete(hash)
+    def listPage(after: Option[String]): Task[BodyStore.ObjectPage] = delegate.listPage(after)
+    def owner: Task[Option[String]]                                 = delegate.owner
+    def claim(owner: String): Task[Unit]                            = delegate.claim(owner)
   }
 
   override def spec: Spec[Any, Throwable] = suite("TestChessComClientThrottling")(
@@ -851,9 +854,10 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         for {
           fsStore <- ZIO.service[BodyStore]
           // 20 ms on the wire, 500 ms writing the body to the store. Before #216 the EMA sampled all of `rawGet`
-          // and would read 520 — pacing every subsequent Chess.com request off our own storage latency.
+          // and would read 520 — pacing every subsequent Chess.com request off our own storage latency. The body is
+          // this test's own: one a sibling already stored is not uploaded again (#664), so it would never be slow.
           (client, stateRef, statsRef) <- makeClient(
-            handler = _ => ZIO.sleep(20.millis).as(Response.json(jsonBody)),
+            handler = _ => ZIO.sleep(20.millis).as(Response.json("""{"value":"ema-window-unique"}""")),
             permits = 4,
             emaTauMs = 500L
           ).provideSomeLayer[Scope & PostgresClient](

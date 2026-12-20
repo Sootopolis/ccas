@@ -67,7 +67,7 @@ final class ChessComClient(
     * `response.body.asString` is an in-memory operation and everything below the exchange — the cache upsert, the
     * body-store put, the `tapError` failure row — is our own storage I/O.
     */
-  private def rawGet[T](url: URL, conditional: Option[ApiResponseCache], cacheWrites: Boolean)(using
+  private def rawGet[T](url: URL, conditional: Option[ApiResponseCache], cacheWrites: ChessComClient.CacheWrites)(using
     jsonDecoder: JsonDecoder[T]
   ): Task[ChessComClient.TimedFetch[T]] = {
     val request = buildRequest(url, conditional)
@@ -136,7 +136,7 @@ final class ChessComClient(
     conditional: Option[ApiResponseCache],
     response: Response,
     tier: Int,
-    cacheWrites: Boolean
+    cacheWrites: ChessComClient.CacheWrites
   )(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] = {
     if (response.status == Status.NotModified) {
       serverErrorStreakRef.set(ServerErrorStreak.answered) *> (conditional match {
@@ -207,7 +207,7 @@ final class ChessComClient(
     url: URL,
     meta: ApiResponseCache,
     response: Response,
-    cacheWrites: Boolean
+    cacheWrites: ChessComClient.CacheWrites
   )(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] = {
     val directives = parseCacheDirectives(response)
     val maxAgeUpdate: ApiResponseCache.MaxAgeUpdate =
@@ -219,7 +219,7 @@ final class ChessComClient(
         )
     val validators = extractValidators(response)
     val touchEffect =
-      ZIO.whenDiscard(cacheWrites) {
+      ZIO.whenDiscard(cacheWrites.uploadOption.isDefined) {
         Clock.instant.flatMap { fetchedAt =>
           ApiResponseCache
             .touch(
@@ -256,7 +256,7 @@ final class ChessComClient(
     conditional: Option[ApiResponseCache],
     response: Response,
     string: String,
-    cacheWrites: Boolean
+    cacheWrites: ChessComClient.CacheWrites
   )(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] = {
     val directives = parseCacheDirectives(response)
     val validators = extractValidators(response)
@@ -271,21 +271,24 @@ final class ChessComClient(
     // produces. Don't try to "fix" by SHA-256-ing the body to reconstruct the comparison — the stat is meant to
     // count Chess.com bytes downloaded, and an uncached caller has by definition just downloaded fresh bytes.
     val upsertEffect: Task[Option[ApiResponseBodyId]] =
-      if (!cacheWrites || directives.noStore) ZIO.none
-      else
-        Clock.instant.flatMap { fetchedAt =>
-          ApiResponseCache
-            .upsertWithBody(
-              url = url.encode,
-              body = string,
-              etag = validators.etag,
-              lastModified = validators.lastModified,
-              maxAgeSeconds = effectiveMaxAge,
-              contentType = validators.contentType,
-              fetchedAt = fetchedAt
-            )
-            .provideEnvironment(ZEnvironment(pgClient, bodyStore))
-        }
+      cacheWrites.uploadOption match {
+        case Some(upload) if !directives.noStore =>
+          Clock.instant.flatMap { fetchedAt =>
+            ApiResponseCache
+              .upsertWithBody(
+                url = url.encode,
+                body = string,
+                etag = validators.etag,
+                lastModified = validators.lastModified,
+                maxAgeSeconds = effectiveMaxAge,
+                contentType = validators.contentType,
+                fetchedAt = fetchedAt,
+                upload = upload
+              )
+              .provideEnvironment(ZEnvironment(pgClient, bodyStore))
+          }
+        case _ => ZIO.none
+      }
     val decodeLazy = ZIO.fromEither(jsonDecoder.decodeJson(string)).mapError(JsonDecodingException(_, Some(string)))
     for {
       _               <- logEtagParseMiss(response)
@@ -316,27 +319,27 @@ final class ChessComClient(
 
   /** Lazy body-load and decode for `Fresh` and `Revalidated` results.
     *
-    * Recovery always refetches unconditionally, inherits the caller's `cacheWrites` flag, and is bounded to one
-    * attempt — `catchSome` is scoped to the cached-body decode, so a fresh-body decode failure propagates instead
-    * of looping. Whether the cache row survives differs by failure: a decode failure or [[BodyRead.NotStored]] drops
-    * it, [[BodyRead.Unavailable]] keeps it. Why keeping it matters:
-    * `docs/adr/0008-body-store-outside-postgres.md` (#215).
+    * Recovery always refetches unconditionally, inherits the caller's `cacheWrites` (raised to `Rewrite` after
+    * [[BodyRead.NotStored]], see [[ChessComClient.CacheWrites.afterMissingObject]]), and is bounded to one attempt —
+    * `catchSome` is scoped to the cached-body decode, so a fresh-body decode failure propagates instead of looping.
+    * Whether the cache row survives differs by failure: a decode failure or `NotStored` drops it,
+    * [[BodyRead.Unavailable]] keeps it. Why keeping it matters: `docs/adr/0008-body-store-outside-postgres.md` (#215).
     *
     * Every path records `cacheUnserved` — see [[ClientStatsAccumulator.cacheUnserved]].
     */
-  private def loadAndDecode[T](url: URL, bodyId: ApiResponseBodyId, cacheWrites: Boolean)(using
+  private def loadAndDecode[T](url: URL, bodyId: ApiResponseBodyId, cacheWrites: ChessComClient.CacheWrites)(using
     jsonDecoder: JsonDecoder[T]
   ): Task[T] = {
     // No `lookupMeta` round-trip on the way back in: the row was either just deleted or is deliberately being
     // preserved, and in both cases the next step is the same unconditional GET the miss arm of `getResultImpl`
     // would have dispatched.
-    val refetch =
+    def refetch(writes: ChessComClient.CacheWrites) =
       statsRef.update(_.incCacheUnserved.incRequests) *>
-        withRetries(gatedRawGet[T](url, conditional = None, cacheWrites = cacheWrites)).flatMap(_.getValue)
-    val invalidateAndRefetch = ApiResponseCache
+        withRetries(gatedRawGet[T](url, conditional = None, cacheWrites = writes)).flatMap(_.getValue)
+    def invalidateAndRefetch(writes: ChessComClient.CacheWrites) = ApiResponseCache
       .invalidate(url.encode)
       .provideEnvironment(ZEnvironment(pgClient))
-      .ignore *> refetch
+      .ignore *> refetch(writes)
     for {
       _    <- refuseInsideTransaction(url)
       read <- ApiResponseBody.loadById(bodyId).provideEnvironment(ZEnvironment(pgClient, bodyStore))
@@ -344,15 +347,16 @@ final class ChessComClient(
         case BodyRead.Found(body) =>
           ZIO.fromEither(jsonDecoder.decodeJson(body))
             .mapError(JsonDecodingException(_, Some(body)))
-            .catchSome { case _: JsonDecodingException => invalidateAndRefetch }
+            .catchSome { case _: JsonDecodingException => invalidateAndRefetch(cacheWrites) }
         // The BodyStore is content-addressed and so URL-agnostic; its own logs can only name a hash. This is the
         // nearest frame that knows which endpoint lost its cached body, so it is where the URL gets recorded.
         case BodyRead.NotStored =>
-          ZIO.logDebug(s"Cached body missing for ${url.encode}; invalidating and refetching") *> invalidateAndRefetch
+          ZIO.logDebug(s"Cached body missing for ${url.encode}; invalidating and refetching") *>
+            invalidateAndRefetch(cacheWrites.afterMissingObject)
         case BodyRead.Unavailable =>
           ZIO.logDebug(
             s"Body store could not serve the cached body for ${url.encode}; refetching and keeping the cache entry"
-          ) *> refetch
+          ) *> refetch(cacheWrites)
       }
     } yield value
   }
@@ -380,8 +384,8 @@ final class ChessComClient(
     * Why they must not be the same, and why a 404 feeds neither:
     * `docs/adr/0006-pacing-ema-measures-the-http-exchange-only.md` (#216).
     */
-  private def gatedRawGet[T](url: URL, conditional: Option[ApiResponseCache], cacheWrites: Boolean)(using
-    jsonDecoder: JsonDecoder[T]
+  private def gatedRawGet[T](url: URL, conditional: Option[ApiResponseCache], cacheWrites: ChessComClient.CacheWrites)(
+    using jsonDecoder: JsonDecoder[T]
   ): Task[FetchResult[T]] =
     ZIO.scoped {
       for {
@@ -413,14 +417,14 @@ final class ChessComClient(
     * [[FetchResult.Missing]].
     */
   def getResult[T](url: URL)(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] =
-    getResultImpl[T](url, cacheWrites = true)
+    getResultImpl[T](url, ChessComClient.CacheWrites.Write)
 
-  /** Shared implementation behind `getResult` (cacheWrites = true) and `getUncached` (cacheWrites = false). When
-    * `cacheWrites` is false, a successful 200 response is decoded but never written to `api_response_cache` /
+  /** Shared implementation behind `getResult` (`CacheWrites.Write`) and `getUncached` (`CacheWrites.Off`). Under
+    * `Off`, a successful 200 response is decoded but never written to `api_response_cache` /
     * `api_response_body`, and a 304 does not bump `fetched_at` on any pre-existing cache row. The read path is
     * unchanged: a `Fresh` row from another caller is still served without a network call.
     */
-  private def getResultImpl[T](url: URL, cacheWrites: Boolean)(using
+  private def getResultImpl[T](url: URL, cacheWrites: ChessComClient.CacheWrites)(using
     jsonDecoder: JsonDecoder[T]
   ): Task[FetchResult[T]] =
     for {
@@ -442,15 +446,15 @@ final class ChessComClient(
 
   /** Like `get` but skips cache writes (and 304 `touch`). Reads still hit the cache. */
   def getUncached[T](url: URL)(using jsonDecoder: JsonDecoder[T]): Task[T] =
-    getResultImpl[T](url, cacheWrites = false).flatMap(_.getValue)
+    getResultImpl[T](url, ChessComClient.CacheWrites.Off).flatMap(_.getValue)
 
   /** `get` for a resource the caller knows may not exist: absence yields `None` instead of failing. */
   def getOptional[T](url: URL)(using jsonDecoder: JsonDecoder[T]): Task[Option[T]] =
-    optional(getResultImpl[T](url, cacheWrites = true))
+    optional(getResultImpl[T](url, ChessComClient.CacheWrites.Write))
 
   /** [[getOptional]] with `getUncached`'s cache-write suppression. */
   def getUncachedOptional[T](url: URL)(using jsonDecoder: JsonDecoder[T]): Task[Option[T]] =
-    optional(getResultImpl[T](url, cacheWrites = false))
+    optional(getResultImpl[T](url, ChessComClient.CacheWrites.Off))
 
   /** The `catchSome` is not redundant with the `Missing` arm: a cache hit whose body has been pruned refetches
     * inside `getValue` (see [[loadAndDecode]]), and that refetch is where a since-deleted resource reports absent.
@@ -736,6 +740,27 @@ final class ChessComClient(
 }
 
 object ChessComClient {
+
+  /** Whether a fetch writes to the cache, and how it uploads the body when it does. */
+  private[client] enum CacheWrites(val uploadOption: Option[BodyUpload]) {
+
+    /** `getUncached`: the cache is read, never written. */
+    case Off extends CacheWrites(None)
+
+    /** Every cache-writing fetch: a body already stored is not uploaded again. */
+    case Write extends CacheWrites(Some(BodyUpload.IfUnstored))
+
+    /** The refetch after a read found its object missing, so the pointer row names nothing until this uploads it. */
+    case Rewrite extends CacheWrites(Some(BodyUpload.Always))
+
+    /** The writes a refetch makes when the cached body's object has gone: a caller that writes must upload it again,
+      * or every row sharing that body stays unreadable (`docs/adr/0039-a-body-is-uploaded-once.md`).
+      */
+    def afterMissingObject: CacheWrites = this match {
+      case Off             => Off
+      case Write | Rewrite => Rewrite
+    }
+  }
 
   /** Parsed subset of `Cache-Control` directives that influence our caching decisions. Anything outside these three
     * (e.g. `must-revalidate`, `immutable`, `public`, `private`) is ignored.
