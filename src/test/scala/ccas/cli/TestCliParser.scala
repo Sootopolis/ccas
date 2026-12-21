@@ -143,7 +143,7 @@ object TestCliParser extends ZIOSpecDefault {
         list.contains(CliCommand.BlacklistList(DefaultServer, None, Some(621L))),
         remove.contains(CliCommand.BlacklistRemove(DefaultServer, None, Some(621L), "alice")),
         schedule.exists {
-          case s: CliCommand.ScheduleAdd => s.clubIdOption.contains(621L) && s.club.isEmpty
+          case s: CliCommand.ScheduleAdd => s.clubIdOption.contains(621L) && s.clubOption.isEmpty
           case _                         => false
         },
         add.contains(CliCommand.ClubsAdd(DefaultServer, None, Some(621L))),
@@ -204,7 +204,7 @@ object TestCliParser extends ZIOSpecDefault {
         full.contains(
           CliCommand.Stats(
             server = DefaultServer,
-            club = None,
+            clubOption = None,
             clubIdOption = None,
             since = Some("2026-11-01"),
             until = Some("2026-12-01"),
@@ -227,7 +227,7 @@ object TestCliParser extends ZIOSpecDefault {
           c.contains(
             CliCommand.Recruit(
               server = DefaultServer,
-              club = Some("team-alpha"),
+              clubOption = Some("team-alpha"),
               clubIdOption = None,
               criteriaNameOption = None,
               target = Some(5),
@@ -237,7 +237,7 @@ object TestCliParser extends ZIOSpecDefault {
               explore = Some(false),
               stdout = false,
               report = false,
-              runId = None,
+              runIdOption = None,
               noProgress = false
             )
           )
@@ -290,7 +290,7 @@ object TestCliParser extends ZIOSpecDefault {
         n.contains(
           CliCommand.Recruit(
             server = DefaultServer,
-            club = None,
+            clubOption = None,
             clubIdOption = None,
             criteriaNameOption = None,
             target = None,
@@ -300,7 +300,7 @@ object TestCliParser extends ZIOSpecDefault {
             explore = None,
             stdout = false,
             report = true,
-            runId = Some(42),
+            runIdOption = Some(42),
             noProgress = false
           )
         )
@@ -321,7 +321,7 @@ object TestCliParser extends ZIOSpecDefault {
           c.contains(
             CliCommand.BlacklistAdd(
               server = DefaultServer,
-              club = Some("team-alpha"),
+              clubOption = Some("team-alpha"),
               clubIdOption = None,
               usernames = List("u1", "u2"),
               reason = Some("spam"),
@@ -360,7 +360,7 @@ object TestCliParser extends ZIOSpecDefault {
               cron = None,
               tz = None,
               misfire = None,
-              club = Some("team-alpha"),
+              clubOption = Some("team-alpha"),
               clubIdOption = None,
               params = None
             )
@@ -390,7 +390,7 @@ object TestCliParser extends ZIOSpecDefault {
               cron = Some("0 9 * * MON"),
               tz = Some("Europe/London"),
               misfire = Some("catch_up"),
-              club = None,
+              clubOption = None,
               clubIdOption = None,
               params = None
             )
@@ -446,7 +446,7 @@ object TestCliParser extends ZIOSpecDefault {
         negative <- parse("recruit", "--report", "--", "-4294967295").flip
       } yield assertTrue(
         largest.exists {
-          case recruit: CliCommand.Recruit => recruit.runId.contains(Int.MaxValue)
+          case recruit: CliCommand.Recruit => recruit.runIdOption.contains(Int.MaxValue)
           case _                           => false
         },
         wrapping.getMessage.contains("run-id must fit in a 32-bit integer (got 4294967297)"),

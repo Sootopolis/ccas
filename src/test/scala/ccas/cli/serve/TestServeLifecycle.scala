@@ -360,14 +360,14 @@ object TestServeLifecycle extends ZIOSpecDefault {
       test("a refused boot exits 1 and logs no crash, since it has already said why") {
         for {
           code <- Main.serverExit(Cause.fail(BootGuard.Refused))
-          logs <- ZTestLogger.logOutput
+          logs <- ZTestLogger.logOutput.map(_.map(_.message()))
         } yield assertTrue(code == ExitCode(1), logs.isEmpty)
       }.provide(ZTestLogger.default),
       test("any other failure logs the crash") {
         for {
           code <- Main.serverExit(Cause.fail(new IllegalStateException("boom")))
-          logs <- ZTestLogger.logOutput
-        } yield assertTrue(code == ExitCode.failure, logs.map(_.message()).contains("ccas server exited abnormally"))
+          logs <- ZTestLogger.logOutput.map(_.map(_.message()))
+        } yield assertTrue(code == ExitCode.failure, logs.contains("ccas server exited abnormally"))
       }.provide(ZTestLogger.default)
     ),
     suite("Main.applyServerEnv")(

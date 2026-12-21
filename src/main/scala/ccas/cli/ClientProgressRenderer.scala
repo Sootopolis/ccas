@@ -33,9 +33,10 @@ final class ClientProgressRenderer private[cli] (
   // only one changed, so skip the print (and its whole-display redraw) when the raw fields are identical to last time.
   private def upsert(current: Map[Int, Tracked], snap: BarSnapshot): UIO[Unit] =
     current.get(snap.id) match {
-      case Some(t) if t.last == snap => ZIO.unit
       case Some(t) =>
-        t.bar.print(snap.current, snap.total, snap.text) *> bars.update(_.updated(snap.id, Tracked(t.bar, snap)))
+        ZIO.whenDiscard(t.last != snap) {
+          t.bar.print(snap.current, snap.total, snap.text) *> bars.update(_.updated(snap.id, Tracked(t.bar, snap)))
+        }
       case None =>
         for {
           bar <- display.addBar

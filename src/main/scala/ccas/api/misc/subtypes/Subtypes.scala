@@ -21,7 +21,7 @@ object PlayerId extends LongCompanion {
 type Username = Username.Type
 
 object Username extends StringKeyCompanion {
-  override protected def normalize(raw: String): String = raw.toLowerCase
+  override protected def normalise(raw: String): String = raw.toLowerCase
   override protected def validateRaw(raw: String): Either[String, String] =
     Either.cond(raw.nonEmpty, raw, s"$name must not be empty")
 }
@@ -36,7 +36,7 @@ object ClubId extends LongCompanion {
 type ClubSlug = ClubSlug.Type
 
 object ClubSlug extends StringKeyCompanion {
-  override protected def normalize(raw: String): String = raw.toLowerCase
+  override protected def normalise(raw: String): String = raw.toLowerCase
   override protected def validateRaw(raw: String): Either[String, String] =
     Either.cond(raw.nonEmpty, raw, s"$name must not be empty")
 
@@ -69,7 +69,7 @@ object ClubMatchId extends LongCompanion {
 type TournamentSlug = TournamentSlug.Type
 
 object TournamentSlug extends StringCompanion {
-  override protected def normalize(raw: String): String = raw.toLowerCase
+  override protected def normalise(raw: String): String = raw.toLowerCase
   override protected def validateRaw(raw: String): Either[String, String] =
     Either.cond(raw.nonEmpty, raw, s"$name must not be empty")
 

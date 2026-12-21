@@ -8,6 +8,7 @@ import ccas.analysis.apps.recruitment.CriteriaSpec
 import ccas.analysis.tables.RecruitmentCriteria
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.jobs.JobOptions.RecruitmentOptions
+import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
 import ccas.server.routes.JobRoutes.*
 import ccas.server.routes.ManagedClubRoutes.ManagedClubResponse
 import ccas.server.routes.RecruitmentCriteriaRoutes.CriteriaView
@@ -74,9 +75,31 @@ object TestWireFieldNames extends ZIOSpecDefault {
         club = ClubQuery.ById(ClubId(42L)),
         options = RecruitmentOptions.Default,
         autoConfirm = None,
-        confirmedCriteriaId = None
+        confirmedCriteriaIdOption = None
       )
       assertTrue(request.toJson.contains("\"kind\":\"by_id\""), request.toJson.contains("\"clubId\":42"))
+    },
+    test("a recruit request names the criteria the operator confirmed as `confirmedCriteriaId`") {
+      val request = RecruitmentRequest(
+        club = ClubQuery.ById(ClubId(42L)),
+        options = RecruitmentOptions.Default,
+        autoConfirm = None,
+        confirmedCriteriaIdOption = Some(7L)
+      )
+      assertTrue(
+        request.toJson.contains("\"confirmedCriteriaId\":7"),
+        request.toJson.fromJson[RecruitmentRequest] == Right(request)
+      )
+    },
+    test("a blacklist entry answers with `username`") {
+      val entry = BlacklistEntryResponse(
+        playerId = 1L,
+        usernameOption = Some("alice"),
+        addedAt = "2026-01-01T00:00:00Z",
+        expiresAt = None,
+        reason = None
+      )
+      assertTrue(entry.toJson.contains("\"username\":\"alice\""))
     },
     test("a criteria view answers its version as `criteriaId`, and one from an older server without it still reads") {
       val view   = CriteriaView(Some(7L), CriteriaSpec.fromCriteria(RecruitmentCriteria.defaultDaily), Nil)

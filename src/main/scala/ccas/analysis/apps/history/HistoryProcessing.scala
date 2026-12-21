@@ -450,7 +450,7 @@ private[history] object HistoryProcessing {
 
   // === Board Row Construction ===
 
-  /** Constructs ClubMatchBoard and ClubMatchGame rows by resolving player IDs, normalizing game outcomes, and
+  /** Constructs ClubMatchBoard and ClubMatchGame rows by resolving player IDs, normalising game outcomes, and
     * optionally fetching board-level API data for game IDs, times, and ratings. Players that can't be resolved are
     * recorded in `unresolved_board_player` and the board row gets a None player ID.
     */
@@ -497,12 +497,12 @@ private[history] object HistoryProcessing {
             boardData <- ctx.client.get[ApiMatchBoard](ApiMatchBoard.dailyUrl(matchId, boardNum))
               .option
           } yield {
-            val g1 = HistoryBoardBuilder.normalizeGameOutcome(
+            val g1 = HistoryBoardBuilder.normaliseGameOutcome(
               whiteResult = t1Player.playedAsWhite,
               blackResult = t2Player.playedAsBlack,
               whiteTeamIsTeam1 = true
             )
-            val g2 = HistoryBoardBuilder.normalizeGameOutcome(
+            val g2 = HistoryBoardBuilder.normaliseGameOutcome(
               whiteResult = t2Player.playedAsWhite,
               blackResult = t1Player.playedAsBlack,
               whiteTeamIsTeam1 = false
@@ -621,7 +621,7 @@ private[history] object HistoryProcessing {
 
   /** Caches the resolved value, not `FetchResult[ApiDailyMatch]`: neither consumer below ever branches on the
     * fetch's shape (both want "fail loudly on absence"), and `FetchResult`'s `Unchanged` variants carry an
-    * unmemoized `Task[T]` — caching that instead of the decoded value would make every waiter re-run the DB-read-
+    * unmemoised `Task[T]` — caching that instead of the decoded value would make every waiter re-run the DB-read-
     * and-decode independently rather than once. `client.get` already forces it exactly once, here.
     */
   private def fetchMatch(ctx: ProcessingContext, matchId: ClubMatchId): Task[ApiDailyMatch] =

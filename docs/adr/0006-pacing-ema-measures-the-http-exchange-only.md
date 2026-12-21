@@ -14,7 +14,7 @@ Time `batchedClient(request)` alone. `client.batched` materialises the body befo
 
 Thread the duration out of `rawGet` on `ChessComClient.TimedFetch` rather than measuring around the call, because `rawGet`'s own span still includes the storage writes.
 
-Do **not** "simplify" this by moving the EMA update next to the exchange it now measures. That would start sampling error responses, and cheap 404s are routine on the history crawl, so they would pull the EMA down and speed us up toward the 429 threshold. `.timed` short-circuits on failure, so only an attempt whose whole `rawGet` succeeded is recorded; a 404 or 429 feeds neither series.
+Do **not** "simplify" this by moving the EMA update next to the exchange it now measures. That would start sampling error responses, and cheap 404s are routine on the history crawl, so they would pull the EMA down and speed us up towards the 429 threshold. `.timed` short-circuits on failure, so only an attempt whose whole `rawGet` succeeded is recorded; a 404 or 429 feeds neither series.
 
 ## Consequences
 

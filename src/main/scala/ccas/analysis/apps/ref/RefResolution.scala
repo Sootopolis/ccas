@@ -408,7 +408,7 @@ private[ref] object RefResolution {
 
   // --- Match fetching ---
 
-  /** Caches the decoded outcome, not `FetchResult[TeamMatchTeams]`: `Unchanged`'s `getValue` is an unmemoized
+  /** Caches the decoded outcome, not `FetchResult[TeamMatchTeams]`: `Unchanged`'s `getValue` is an unmemoised
     * `Task`, so caching it directly would make every waiter on a shared match re-run the DB-read-and-decode
     * instead of once. `Either` still keeps absence out of the error channel (a `Left` completes the `Promise`
     * successfully, same as every other outcome) — it just holds the already-resolved value instead of a

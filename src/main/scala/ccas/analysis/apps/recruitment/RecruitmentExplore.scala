@@ -52,7 +52,7 @@ private[recruitment] object RecruitmentExplore {
     for {
       evaluated   <- ctx.evaluatedRef.get
       replenished <- replenish(ctx, evaluated, staticStrategies)
-      _ <- ZIO.unlessDiscard(replenished.newSources.isEmpty && replenished.remainingStrategies.isEmpty) {
+      _ <- ZIO.whenDiscard(replenished.newSources.nonEmpty || replenished.remainingStrategies.nonEmpty) {
         exploreLoop(
           ctx,
           activePool = activePool,

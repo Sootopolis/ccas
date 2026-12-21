@@ -34,7 +34,7 @@ object HistoryApp {
     runId: HistoryRunId
   )
 
-  private def initialize(
+  private def initialise(
     clubSlug: ClubSlug,
     expectedClubIdOption: Option[ClubId],
     full: Boolean,
@@ -43,7 +43,7 @@ object HistoryApp {
   ): RIO[ProgressDisplay & ChessComClient & PostgresClient, InitResult] =
     for {
       _ <- ZIO.logInfo(s"=== HistoryApp: $clubSlug ===")
-      _ <- ZIO.logInfo("Phase 1: Initializing...")
+      _ <- ZIO.logInfo("Phase 1: Initialising...")
       reconciled <- MembershipApp.reconcile(
         clubSlug = clubSlug,
         expectedClubIdOption = expectedClubIdOption,
@@ -92,24 +92,24 @@ object HistoryApp {
       pgClient <- ZIO.service[PostgresClient]
       display  <- ZIO.service[ProgressDisplay]
 
-      // === Phase 1: Initialize ===
-      InitResult(memberIds, memberNames, queriedIds, ctx, startedAt, runId) <-
-        initialize(clubSlug, expectedClubIdOption, full, trigger, jobRunIdOption)
+      // === Phase 1: Initialise ===
+      init <- initialise(clubSlug, expectedClubIdOption, full, trigger, jobRunIdOption)
+      ctx = init.ctx
 
       seedClubRef   <- Ref.make(0)
       memberSeedRef <- Ref.make(MemberSeedResult.empty)
       seedStaleRef  <- Ref.make(0)
       refreshedRef  <- Ref.make(0)
-      // Flipped once the success-path finalizer commits, so the onInterrupt finalizer below skips a second
-      // (partial-stats) finalize on a late interrupt — see #137.
-      finalizedRef <- Ref.make(false)
+      // Flipped once the success-path finaliser commits, so the onInterrupt finaliser below skips a second
+      // (partial-stats) finalise on a late interrupt — see #137.
+      finalisedRef <- Ref.make(false)
 
-      // === Phases 2-4: Seed + Process + Finalize (interrupt-safe as a whole) ===
-      // The guard spans Phase 4 too, so an interrupt landing in finalization no longer escapes between the old
-      // Phases-2-3-only guard and the finalize step, stranding a non-terminal history_run (#137). The success-path
-      // finalizer (HistoryRun.complete + logSummary + finalizedRef) and the onInterrupt finalizer are mutually
-      // exclusive: success runs atomically (uninterruptible) and flips finalizedRef, so a late interrupt skips the
-      // interrupt path; an interrupt anywhere earlier finds finalizedRef false and completes the run with partial stats.
+      // === Phases 2-4: Seed + Process + Finalise (interrupt-safe as a whole) ===
+      // The guard spans Phase 4 too, so an interrupt landing in finalisation no longer escapes between the old
+      // Phases-2-3-only guard and the finalise step, stranding a non-terminal history_run (#137). The success-path
+      // finaliser (HistoryRun.complete + logSummary + finalisedRef) and the onInterrupt finaliser are mutually
+      // exclusive: success runs atomically (uninterruptible) and flips finalisedRef, so a late interrupt skips the
+      // interrupt path; an interrupt anywhere earlier finds finalisedRef false and completes the run with partial stats.
       _ <- {
         for {
           // Phase 2: Seed match IDs
@@ -150,9 +150,9 @@ object HistoryApp {
               client = ctx.client,
               clubId = ctx.clubId,
               clubSlug = ctx.clubSlug,
-              memberIds = memberIds,
-              queriedIds = queriedIds,
-              memberNames = memberNames,
+              memberIds = init.memberIds,
+              queriedIds = init.queriedIds,
+              memberNames = init.memberNames,
               excludeMatchIds = excludeMatchIds,
               unchangedPlayerCounter = ctx.seedPlayerMatchesUnchanged,
               progress = memberSeedRef
@@ -182,15 +182,15 @@ object HistoryApp {
           _ <- refreshedRef.set(refreshed)
           waveStats = ws.copy(matchesRefreshed = refreshed)
 
-          // === Phase 4: Finalize ===
+          // === Phase 4: Finalise ===
           stats = waveStats.withSeeding(memberSeed, seedClub, seedStale)
           // Complete + summary + flag commit atomically: an interrupt can't split them (leaving the run marked complete
-          // but unlogged, or finalizedRef unset). logSummary lands the completion summary in the per-job log for HTTP-
+          // but unlogged, or finalisedRef unset). logSummary lands the completion summary in the per-job log for HTTP-
           // and scheduler-submitted jobs too — the silent-tail gap membership #130 closed for reconcile.
-          _ <- (completeRun("Complete", runId, startedAt, stats) *> finalizedRef.set(true)).uninterruptible
+          _ <- (completeRun("Complete", init.runId, init.startedAt, stats) *> finalisedRef.set(true)).uninterruptible
         } yield ()
       }.onInterrupt {
-        ZIO.whenZIODiscard(finalizedRef.get.negate) {
+        ZIO.whenZIODiscard(finalisedRef.get.negate) {
           for {
             seedClub         <- seedClubRef.get
             memberSeed       <- memberSeedRef.get
@@ -201,7 +201,7 @@ object HistoryApp {
             stats = partialStats
               .copy(matchesRefreshed = refreshed, pendingRemaining = pendingRemaining.toInt)
               .withSeeding(memberSeed, seedClub, seedStale)
-            _ <- completeRun("Interrupted", runId, startedAt, stats)
+            _ <- completeRun("Interrupted", init.runId, init.startedAt, stats)
           } yield ()
         }.provideEnvironment(ZEnvironment(display, pgClient)).orDie
       }

@@ -365,48 +365,52 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       def key(row: ClubMember) = (row.clubId, row.playerId, row.since)
       (seedDb(players = List(listedAlice)) *> fakeChessComClient(Map(profileOf(pid0, "alice")))).flatMap { client =>
         check(listedAgain) { listed =>
-          val ListedAgain(rows, join, documented, lastObservedAt, seenAt) = listed
-          val storedRoster                                                = storedRosterOfAlice(rows, lastObservedAt)
-          val apiMap = Map(listedAlice.username -> join.getEpochSecond)
+          val storedRoster = storedRosterOfAlice(listed.rows, listed.lastObservedAt)
+          val apiMap       = Map(listedAlice.username -> listed.join.getEpochSecond)
           MembershipClassify.classifyApiMembers(
             client,
             clubId,
             apiMap,
             storedRoster,
-            seenAt
+            listed.seenAt
           ).map { result =>
-            val changed  = result.closedMemberships ++ result.reopenedMemberships
-            val after    = rows.map(row => changed.find(key(_) == key(row)).getOrElse(row)) ++ result.newMemberships
+            val changed = result.closedMemberships ++ result.reopenedMemberships
+            val after = listed.rows.map(row => changed.find(key(_) == key(row)).getOrElse(row)) ++ result.newMemberships
             val reported = result.unsettledJoins
             // The save lets go of a held date for whoever the roster lists, which classifying leaves to it (ADR 0036).
             // A new row holds the reads around its start (ADR 0038); a reopened one keeps what it held.
             val opened = reported.isEmpty &&
               after.filter(_.until.isEmpty).map(row => withoutStartWindow(row.copy(lastListed = None))) ==
-              List(ClubMember.joined(clubId = clubId, playerId = pid0, since = join)) &&
+              List(ClubMember.joined(clubId = clubId, playerId = pid0, since = listed.join)) &&
               result.newMemberships.forall {
                 _ == ClubMember.listed(
                   clubId,
                   pid0,
-                  since = join,
-                  seenAt = seenAt,
-                  previousRosterOption = lastObservedAt
+                  since = listed.join,
+                  seenAt = listed.seenAt,
+                  previousRosterOption = listed.lastObservedAt
                 )
               }
-            val untouched = after == rows && reported == Chunk(
-              UnsettledJoin(playerId = pid0, username = listedAlice.username, joinedAt = join, latest = rows.last)
+            val untouched = after == listed.rows && reported == Chunk(
+              UnsettledJoin(
+                playerId = pid0,
+                username = listedAlice.username,
+                joinedAt = listed.join,
+                latest = listed.rows.last
+              )
             )
             val closedRunning = result.closedMemberships.forall { closed =>
-              rows.exists(row => key(row) == key(closed) && row.until.forall(_.isAfter(join)))
+              listed.rows.exists(row => key(row) == key(closed) && row.until.forall(_.isAfter(listed.join)))
             }
             assertTrue(
-              changed.forall(row => rows.exists(key(_) == key(row))),
+              changed.forall(row => listed.rows.exists(key(_) == key(row))),
               closedRunning,
               MemberRows(after).conflict.isEmpty,
               result.resolvedIds == Set(pid0),
               opened || untouched,
-              !documented || opened,
+              !listed.documented || opened,
               // Which joins inside an ended row can be placed is left to the examples, so as not to restate the rule.
-              !join.isBefore(rows.last.since) || untouched
+              !listed.join.isBefore(listed.rows.last.since) || untouched
             )
           }
         }
@@ -3220,8 +3224,9 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         _      <- seedDb(players = List(rita), members = List(open))
         _      <- reconcileWith(ritaListedAt(Times.t1), RunTrigger.Dependency)
         logged <- ZTestLogger.logOutput
+        warnings = logged.filter(_.logLevel == LogLevel.Warning).map(_.message())
       } yield assertTrue(
-        logged.filter(_.logLevel == LogLevel.Warning).map(_.message()) == List(
+        warnings == List(
           s"[JOIN DATE CONFLICT] rita — Chess.com lists them as joined at ${Times.t1}; we hold their membership from " +
             s"${Times.t2} — our record is kept; this repeats each run until the roster changes or the record is " +
             "corrected by hand"
@@ -3581,8 +3586,9 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         _      <- seedRitasOverlap(rita)
         _      <- reconcileWith(ritaListedAt(Times.t2), RunTrigger.Dependency)
         logged <- ZTestLogger.logOutput
+        warnings = logged.filter(_.logLevel == LogLevel.Warning).map(_.message())
       } yield assertTrue(
-        logged.filter(_.logLevel == LogLevel.Warning).map(_.message()) == List(
+        warnings == List(
           s"[MEMBERSHIP NOT RECORDED] rita — this run saw [REJOINED] at ${Times.t2} — previous membership last seen " +
             s"at ${Times.t1}; recording it would overlap their memberships from ${Times.t0} and from ${Times.t2} — " +
             "our record is kept and the rest of the club saved; this repeats each run until the roster changes or " +

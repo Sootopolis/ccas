@@ -17,7 +17,7 @@ object TestJobScheduleIsDue extends ZIOSpecDefault {
   private def at(year: Int, month: Int, day: Int, hour: Int, minute: Int): Instant =
     ZonedDateTime.of(year, month, day, hour, minute, 0, 0, ZoneOffset.UTC).toInstant
 
-  // A cron that fires daily at 09:00 UTC (stored in normalized 6-field form).
+  // A cron that fires daily at 09:00 UTC (stored in normalised 6-field form).
   private def daily9(lastRunAt: Option[Instant], misfire: MisfirePolicy): JobSchedule =
     JobSchedule.cron(
       id = 1L,

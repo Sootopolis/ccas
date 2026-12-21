@@ -140,9 +140,8 @@ object MembershipApp {
     runId: MembershipRunId,
     attempt: Int
   ): RIO[ProgressDisplay & PostgresClient, SavedRoster] =
-    attemptSave(client, slug, clubId, runId).flatMap {
-      case Some(saved) => ZIO.succeed(saved)
-      case None if attempt < MaxSaveAttempts =>
+    attemptSave(client, slug, clubId, runId).someOrElseZIO {
+      if (attempt < MaxSaveAttempts) {
         ZIO.logInfo("Another reconcile saved this club's roster while this one ran; fetching the roster again") *>
           saveRoster(
             client,
@@ -151,12 +150,13 @@ object MembershipApp {
             runId = runId,
             attempt = attempt + 1
           )
-      case None =>
+      } else {
         ZIO.fail(
           IllegalStateException(
             s"Another reconcile of club #${ClubId.unwrap(clubId)} saved during each of $MaxSaveAttempts attempts"
           )
         )
+      }
     }
 
   private def attemptSave(

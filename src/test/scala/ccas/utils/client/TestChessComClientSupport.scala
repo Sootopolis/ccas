@@ -208,7 +208,7 @@ object TestChessComClientSupport {
       rateLimitGate <- Semaphore.make(1)
       lastReqRef    <- Ref.make(0L)
       streakRef     <- Ref.make(ServerErrorStreak.answered)
-      // No scope finalizer for this ref (unlike `makeClient`/`ChessComClient.live`): `fakeClient` isn't scoped. Safe
+      // No scope finaliser for this ref (unlike `makeClient`/`ChessComClient.live`): `fakeClient` isn't scoped. Safe
       // because it never drives a throttle-down — default `permits = 1` keeps `currentMax` at 1 (throttle-down needs
       // `currentMax > 1`) and route fakes return no 429s, so no recovery fiber is ever forked. Use `makeClient` for
       // tests that need throttling with cleanup.

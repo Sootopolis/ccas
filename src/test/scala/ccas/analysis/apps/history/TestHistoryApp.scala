@@ -22,7 +22,7 @@ object TestHistoryApp extends ZIOSpecDefault {
     testIsClubDailyMatchRejectsOtherClub,
     testIsClubDailyMatchRejectsLiveMatch,
     testIsClubDailyMatchCaseInsensitive,
-    suiteNormalizeGameOutcome,
+    suiteNormaliseGameOutcome,
     suiteComputeScoreX2
   )
 
@@ -156,10 +156,10 @@ object TestHistoryApp extends ZIOSpecDefault {
   }
 
   // ==========================================================================
-  // Suite: normalizeGameOutcome
+  // Suite: normaliseGameOutcome
   // ==========================================================================
 
-  private def suiteNormalizeGameOutcome = suite("normalizeGameOutcome")(
+  private def suiteNormaliseGameOutcome = suite("normaliseGameOutcome")(
     testWhiteWinsWinnerIsWhitesTeam,
     testBlackWinsWinnerIsBlacksTeam,
     testDrawWinnerIsDraw,
@@ -170,7 +170,7 @@ object TestHistoryApp extends ZIOSpecDefault {
   )
 
   private def testWhiteWinsWinnerIsWhitesTeam = test("white wins → winner is white's team, detail is loss reason") {
-    val outcome = HistoryBoardBuilder.normalizeGameOutcome(
+    val outcome = HistoryBoardBuilder.normaliseGameOutcome(
       whiteResult = Some(GameResultDetail.Win),
       blackResult = Some(GameResultDetail.Checkmated),
       whiteTeamIsTeam1 = true
@@ -182,7 +182,7 @@ object TestHistoryApp extends ZIOSpecDefault {
   }
 
   private def testBlackWinsWinnerIsBlacksTeam = test("black wins → winner is black's team, detail is loss reason") {
-    val outcome = HistoryBoardBuilder.normalizeGameOutcome(
+    val outcome = HistoryBoardBuilder.normaliseGameOutcome(
       whiteResult = Some(GameResultDetail.Resigned),
       blackResult = Some(GameResultDetail.Win),
       whiteTeamIsTeam1 = true
@@ -201,13 +201,13 @@ object TestHistoryApp extends ZIOSpecDefault {
         GameResultDetail.Aborted -> GameResultDetail.Agreed
       )
       val outcomes = pairs.map { (white, black) =>
-        HistoryBoardBuilder.normalizeGameOutcome(Some(white), Some(black), whiteTeamIsTeam1 = true)
+        HistoryBoardBuilder.normaliseGameOutcome(Some(white), Some(black), whiteTeamIsTeam1 = true)
       }
       assertTrue(outcomes.forall(_ == HistoryBoardBuilder.GameOutcome(None, Some(GameResultDetail.Aborted))))
     }
 
   private def testDrawWinnerIsDraw = test("draw → winner is Draw, detail is draw reason") {
-    val outcome = HistoryBoardBuilder.normalizeGameOutcome(
+    val outcome = HistoryBoardBuilder.normaliseGameOutcome(
       whiteResult = Some(GameResultDetail.Stalemate),
       blackResult = Some(GameResultDetail.Stalemate),
       whiteTeamIsTeam1 = true
@@ -220,12 +220,12 @@ object TestHistoryApp extends ZIOSpecDefault {
 
   private def testNotPlayedBothNone = test("not played → both None") {
     val outcome =
-      HistoryBoardBuilder.normalizeGameOutcome(whiteResult = None, blackResult = None, whiteTeamIsTeam1 = true)
+      HistoryBoardBuilder.normaliseGameOutcome(whiteResult = None, blackResult = None, whiteTeamIsTeam1 = true)
     assertTrue(outcome.winner.isEmpty, outcome.detail.isEmpty)
   }
 
   private def testFalseFlipsWinnerMapping = test("whiteTeamIsTeam1=false flips winner mapping") {
-    val outcome = HistoryBoardBuilder.normalizeGameOutcome(
+    val outcome = HistoryBoardBuilder.normaliseGameOutcome(
       whiteResult = Some(GameResultDetail.Win),
       blackResult = Some(GameResultDetail.Timeout),
       whiteTeamIsTeam1 = false
@@ -237,7 +237,7 @@ object TestHistoryApp extends ZIOSpecDefault {
   }
 
   private def testFalseBlackWinsTeam1 = test("whiteTeamIsTeam1=false black wins → Team1") {
-    val outcome = HistoryBoardBuilder.normalizeGameOutcome(
+    val outcome = HistoryBoardBuilder.normaliseGameOutcome(
       whiteResult = Some(GameResultDetail.Resigned),
       blackResult = Some(GameResultDetail.Win),
       whiteTeamIsTeam1 = false

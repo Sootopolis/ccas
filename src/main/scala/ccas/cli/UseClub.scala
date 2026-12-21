@@ -62,7 +62,7 @@ object UseClub {
     }
 
   private def setCurrent(wiring: CliWiring, slug: String, server: String): UIO[ExitCode] = {
-    // Trim before storing: a slug never has surrounding whitespace, and `ClubSlug.normalize` only lowercases (no trim),
+    // Trim before storing: a slug never has surrounding whitespace, and `ClubSlug.normalise` only lowercases (no trim),
     // so a padded value would otherwise persist and later reach the API path verbatim.
     val s = slug.trim
     if (s.isEmpty) { usageError("club slug must not be blank") }
@@ -187,7 +187,7 @@ object UseClub {
   private[cli] def matchedId(slug: String, managed: Option[List[ManagedClubResponse]]): Option[ClubId] =
     managed.map(_.filter(namedAs(slug))).collect { case List(club) => ClubId.wrap(club.clubId) }
 
-  // Case-insensitive, since `ClubSlug.normalize` only lowercases: `Team-Alpha` reaches the server as `team-alpha`.
+  // Case-insensitive, since `ClubSlug.normalise` only lowercases: `Team-Alpha` reaches the server as `team-alpha`.
   private def namedAs(slug: String)(club: ManagedClubResponse): Boolean =
     club.slugOption.exists(_.equalsIgnoreCase(slug))
 
@@ -241,7 +241,7 @@ object UseClub {
   private def cleared(previous: String): UIO[ExitCode] =
     Console.printLine(s"current club cleared (was $previous)").orDie.as(ExitCode.success)
 
-  // An empty cache knows nothing, so it never warns. Case-insensitive because `ClubSlug.normalize` lowercases: a
+  // An empty cache knows nothing, so it never warns. Case-insensitive because `ClubSlug.normalise` lowercases: a
   // hand-typed `Team-Alpha` reaches the API as `team-alpha` and is not a typo.
   private[cli] def isUnknown(slug: String, known: List[String]): Boolean =
     known.nonEmpty && !known.exists(_.equalsIgnoreCase(slug))

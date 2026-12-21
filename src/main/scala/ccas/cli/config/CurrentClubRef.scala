@@ -83,6 +83,6 @@ object CurrentClubRef {
       case _ => None
     }
 
-  /** Slugs compare case-insensitively and trimmed: `ClubSlug.normalize` lowercases but does not trim. */
+  /** Slugs compare case-insensitively and trimmed: `ClubSlug.normalise` lowercases but does not trim. */
   private[cli] def sameSlug(a: String, b: String): Boolean = a.trim.equalsIgnoreCase(b.trim)
 }

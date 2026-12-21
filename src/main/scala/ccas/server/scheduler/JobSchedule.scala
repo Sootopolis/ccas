@@ -22,7 +22,7 @@ import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO}
 /** A scheduled job. The trigger is a tagged union over flat columns (see [[trigger]]):
   *   - `Interval`: `interval_hours` set, cron columns NULL — fire at the tick nearest `interval_hours` after
   *     `last_run_at`.
-  *   - `Cron`: `cron_expr` (normalized 6-field) + `timezone` (IANA) + `misfire_policy` set, `interval_hours`
+  *   - `Cron`: `cron_expr` (normalised 6-field) + `timezone` (IANA) + `misfire_policy` set, `interval_hours`
   *     NULL — fire at wall-clock boundaries.
   *
   * A DB CHECK (`job_schedule_trigger_shape`) enforces that exactly one trigger's columns are populated; the
@@ -178,7 +178,7 @@ object JobSchedule {
     )
 
   /** Smart constructor for a cron-triggered schedule (`interval_hours` NULL). `cronExpr` must be the
-    * NORMALIZED 6-field string from [[ScheduleTrigger.validateCron]].
+    * NORMALISED 6-field string from [[ScheduleTrigger.validateCron]].
     */
   def cron(
     id: Long,

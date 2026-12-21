@@ -210,17 +210,17 @@ object Dispatcher {
       } yield code
 
     case recruit: CliCommand.Recruit =>
-      recruitUsageError(recruit.report, recruit.runId, recruit.club, recruit.clubIdOption) match {
+      recruitUsageError(recruit.report, recruit.runIdOption, recruit.clubOption, recruit.clubIdOption) match {
         case Some(message) => ZIO.fail(CliError(message, 2))
         case None =>
           if (recruit.report) {
             reportRun(
               wiring = wiring,
               api = api,
-              club = recruit.club,
+              clubOption = recruit.clubOption,
               clubIdOption = recruit.clubIdOption,
               currentClubOption = currentClubOption,
-              runId = recruit.runId,
+              runIdOption = recruit.runIdOption,
               stdout = recruit.stdout
             )
           } else {
@@ -240,7 +240,7 @@ object Dispatcher {
 
     case stats: CliCommand.Stats =>
       for {
-        target <- resolveClub(stats.club, stats.clubIdOption, currentClubOption)
+        target <- resolveClub(stats.clubOption, stats.clubIdOption, currentClubOption)
         (club, contributions) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.getJson[ClubResult[List[MemberContribution]]](StatsRoutes.path(chosen.query, stats.since, stats.until))
         }
@@ -261,7 +261,7 @@ object Dispatcher {
 
     case add: CliCommand.BlacklistAdd =>
       for {
-        target <- resolveClub(add.club, add.clubIdOption, currentClubOption)
+        target <- resolveClub(add.clubOption, add.clubIdOption, currentClubOption)
         (resolved, blacklisted) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.postJson[CreateBlacklistRequest, ClubResult[List[String]]](
             path = "/api/blacklist",
@@ -271,9 +271,9 @@ object Dispatcher {
         _ <- Console.printLine(s"blacklisted ${blacklisted.mkString(", ")} for ${ClubSlug.unwrap(resolved.slug)}").orDie
       } yield 0
 
-    case CliCommand.BlacklistList(_, club, clubIdOption) =>
+    case CliCommand.BlacklistList(_, clubOption, clubIdOption) =>
       for {
-        target <- resolveClub(club, clubIdOption, currentClubOption)
+        target <- resolveClub(clubOption, clubIdOption, currentClubOption)
         (_, entries) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.getJson[ClubResult[List[BlacklistEntryResponse]]](
             s"/api/blacklist?${ClubRequest.queryString(chosen.query)}"
@@ -285,7 +285,7 @@ object Dispatcher {
     case remove: CliCommand.BlacklistRemove =>
       val username = remove.username
       for {
-        target <- resolveClub(remove.club, remove.clubIdOption, currentClubOption)
+        target <- resolveClub(remove.clubOption, remove.clubIdOption, currentClubOption)
         (resolved, removed) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.deleteJson[ClubResult[Boolean]](s"/api/blacklist/$username?${ClubRequest.queryString(chosen.query)}")
         }
@@ -305,7 +305,7 @@ object Dispatcher {
       for {
         mp <- ZIO.foreach(add.misfire)(parseMisfire)
         triggerType = if (add.cron.isDefined) TriggerType.Cron else TriggerType.Interval
-        targetOption <- ClubResolver.optional(add.club, add.clubIdOption)
+        targetOption <- ClubResolver.optional(add.clubOption, add.clubIdOption)
         s <- createSchedule(wiring, currentClubOption, targetOption) { clubOption =>
           api.postJson[CreateScheduleRequest, CreateScheduleResponse](
             path = "/api/schedules",
@@ -467,7 +467,7 @@ object Dispatcher {
   // (the batch routes accept a one-element list) whose result `handleBatch` follows. With `--detach` (#170) the
   // follow is skipped but the same loop is reused, so error handling and scoring stay identical.
   //
-  // Why serialized rather than concurrent, and why each club is best-effort:
+  // Why serialised rather than concurrent, and why each club is best-effort:
   // docs/adr/0011-cli-locality-and-the-current-club-pointer.md.
   private def followEachClub(
     wiring: CliWiring,
@@ -830,7 +830,7 @@ object Dispatcher {
       )
     for {
       _          <- ClubResolver.refuseBlank("--source-clubs", recruit.sourceClubs)
-      clubTarget <- resolveClub(recruit.club, recruit.clubIdOption, currentClubOption)
+      clubTarget <- resolveClub(recruit.clubOption, recruit.clubIdOption, currentClubOption)
       code <-
         if (interactiveConfirm) {
           // An older server answers no criteria id; the run then logs its full recap, as one that confirmed nothing.
@@ -887,7 +887,7 @@ object Dispatcher {
               explore = recruit.explore
             ),
             autoConfirm = Option.when(!recruit.stdout)(false),
-            confirmedCriteriaId = confirmedCriteriaIdOption
+            confirmedCriteriaIdOption = confirmedCriteriaIdOption
           )
         )
       }
@@ -968,7 +968,7 @@ object Dispatcher {
   private def reportConfirmed(r: ConfirmResult): Task[Unit] =
     if (r.usernames.isEmpty) { Console.printLine(s"Marked ${r.marked} as invited.").orDie }
     else {
-      // Canonicalize once and share it between the printed line and the copied block so they can't diverge. The prompt
+      // Canonicalise once and share it between the printed line and the copied block so they can't diverge. The prompt
       // already listed the players with URLs; here print just the paste-ready space-separated line and copy the full
       // review block (space list + profile URLs) so a paste carries both.
       val names = r.usernames.map(Username.wrap)
@@ -1007,12 +1007,12 @@ object Dispatcher {
   // silently ignored. Both are refused before anything is sent.
   private[cli] def recruitUsageError(
     report: Boolean,
-    runId: Option[Int],
-    club: Option[String],
+    runIdOption: Option[Int],
+    clubOption: Option[String],
     clubIdOption: Option[Long]
   ): Option[String] =
-    if (runId.isDefined && !report) { Some("a run id can only be given with --report") }
-    else if (runId.isDefined && (club.isDefined || clubIdOption.isDefined)) {
+    if (runIdOption.isDefined && !report) { Some("a run id can only be given with --report") }
+    else if (runIdOption.isDefined && (clubOption.isDefined || clubIdOption.isDefined)) {
       Some("a run id already names the run; pass it without --club or --club-id")
     } else { None }
 
@@ -1020,18 +1020,18 @@ object Dispatcher {
   private def reportRun(
     wiring: CliWiring,
     api: CcasApiClient,
-    club: Option[String],
+    clubOption: Option[String],
     clubIdOption: Option[Long],
     currentClubOption: Option[String],
-    runId: Option[Int],
+    runIdOption: Option[Int],
     stdout: Boolean
   ): Task[Int] =
     for {
-      report <- runId match {
+      report <- runIdOption match {
         case Some(id) => api.getJson[RecruitmentReport](s"/api/recruitment/runs/$id/report")
         case None =>
           for {
-            target <- resolveClub(club, clubIdOption, currentClubOption)
+            target <- resolveClub(clubOption, clubIdOption, currentClubOption)
             (_, latest) <- actOnClub(wiring, currentClubOption, target) { chosen =>
               api.getJson[ClubResult[RecruitmentReport]](
                 s"/api/recruitment/latest/report?${ClubRequest.queryString(chosen.query)}"
@@ -1194,7 +1194,7 @@ object Dispatcher {
       ZIO.foreachDiscard(entries) { e =>
         Console
           .printLine(
-            s"${e.username.getOrElse(s"player#${e.playerId}")}  added=${e.addedAt}" +
+            s"${e.usernameOption.getOrElse(s"player#${e.playerId}")}  added=${e.addedAt}" +
               s"${e.expiresAt.fold("")(x => s"  expires=$x")}${e.reason.fold("")(r => s"  reason=$r")}"
           )
           .orDie

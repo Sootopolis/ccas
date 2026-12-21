@@ -201,7 +201,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     ZIO.attemptBlocking(Option.when(Files.exists(file))(Files.readAllLines(file).asScala.toList))
 
   private def listBlacklist(clubOption: Option[String]): CliCommand.BlacklistList =
-    CliCommand.BlacklistList(server = FakeCcasServer.Url, club = clubOption, clubIdOption = None)
+    CliCommand.BlacklistList(server = FakeCcasServer.Url, clubOption = clubOption, clubIdOption = None)
 
   private def addClub(slug: String): CliCommand.ClubsAdd =
     CliCommand.ClubsAdd(server = FakeCcasServer.Url, slugOption = Some(slug), clubIdOption = None)
@@ -212,7 +212,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
   private val allTimeStats: CliCommand.Stats =
     CliCommand.Stats(
       server = FakeCcasServer.Url,
-      club = Some("team-alpha"),
+      clubOption = Some("team-alpha"),
       clubIdOption = None,
       since = None,
       until = None,

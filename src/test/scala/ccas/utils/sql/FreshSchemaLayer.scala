@@ -42,8 +42,8 @@ object FreshSchemaLayer {
             _    <- ZIO.attempt(require(isTestDatabase(catalog), refusal(schema, catalog)))
             stmt <- ZIO.fromAutoCloseable(ZIO.attemptBlocking(conn.createStatement()))
             _ <- ZIO.attemptBlocking {
-              stmt.execute(s"DROP SCHEMA IF EXISTS $schema CASCADE"): Unit
-              stmt.execute(s"CREATE SCHEMA $schema"): Unit
+              stmt.execute(s"DROP SCHEMA IF EXISTS $schema CASCADE")
+              stmt.execute(s"CREATE SCHEMA $schema")
             }
           } yield ()
         }

@@ -11,7 +11,7 @@ import ccas.api.misc.subtypes.{ClubId, ClubMatchId, PlayerId}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.connectZIO
 
-/** A single board from our club's perspective, with the team1/team2 orientation normalized so that "team1" = our player.
+/** A single board from our club's perspective, with the team1/team2 orientation normalised so that "team1" = our player.
   *
   * For matches where the club was team2, game winners are flipped (`Team1<->Team2`) and score/fairplay columns are
   * swapped, so consumers can always treat `Team1` as "us" regardless of the original match orientation.
@@ -30,7 +30,7 @@ object ClubBoard {
 
   private val Finished = SqlLiteral("'Finished'")
 
-  /** All finished boards for a club, normalized to our-team perspective. */
+  /** All finished boards for a club, normalised to our-team perspective. */
   def selectClubBoards(clubId: ClubId): ZIO[PostgresClient, SQLException, List[ClubBoard]] =
     connectZIO {
       sql"""SELECT b.match_id, cm.end_time, b.team1_player_id, b.team1_fair_play, b.team2_fair_play,
@@ -54,7 +54,7 @@ object ClubBoard {
         .query[ClubBoard].run().toList
     }
 
-  /** Finished boards for a club within a date range, normalized to our-team perspective. */
+  /** Finished boards for a club within a date range, normalised to our-team perspective. */
   def selectClubBoardsInPeriod(
     clubId: ClubId,
     since: Instant,

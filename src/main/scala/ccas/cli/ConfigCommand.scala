@@ -91,7 +91,7 @@ object ConfigCommand {
     }
 
   /** Surface an unusable `DATABASE_URL` here rather than at the next `ccas server up`. Both the JDBC and libpq forms are
-    * accepted at boot ([[ccas.utils.sql.PostgresClient.normalizeJdbcUrl]]); anything else only fails once the pool is
+    * accepted at boot ([[ccas.utils.sql.PostgresClient.normaliseJdbcUrl]]); anything else only fails once the pool is
     * built, so warn at write time. Writes anyway — same reasoning as `warnIfUnknown`: this is a bootstrap file, and
     * refusing a value the operator meant to stage would be worse than a warning. The message comes from the normaliser
     * and never echoes the URL, so a mistyped password cannot land in the terminal scrollback.
@@ -100,7 +100,7 @@ object ConfigCommand {
     if (key != "DATABASE_URL") { ZIO.unit }
     else {
       PostgresClient
-        .normalizeJdbcUrl(value)
+        .normaliseJdbcUrl(value)
         .fold(msg => Console.printLineError(s"warning: $msg (writing anyway)").orDie, _ => ZIO.unit)
     }
 

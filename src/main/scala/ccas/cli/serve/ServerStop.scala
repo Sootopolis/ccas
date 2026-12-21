@@ -11,7 +11,7 @@ import ccas.utils.errors.safeMessage
 import ccas.utils.sql.DatabaseAddress
 
 /** `ccas server down`: read the pid file written by a detached server, send SIGTERM, wait for a clean exit. The
-  * server's own shutdown finalizer removes the pid file (and runs the ZIO scope finalizers — Hikari pool close,
+  * server's own shutdown finaliser removes the pid file (and runs the ZIO scope finalisers — Hikari pool close,
   * in-flight job interrupt); `down` removes the file as a backstop. Exits non-zero with a clear message when there's
   * nothing to stop (no pid file, or the recorded pid is dead). Recycled-pid risk is accepted (single-user local
   * model, #40). Before signalling a server whose database isn't loopback it asks, as a boot does ([[stopQuestion]]).
@@ -134,10 +134,9 @@ object ServerStop {
     serverAnswering: UIO[Boolean]
   ): ZIO[Any, Throwable, ExitCode] =
     for {
-      _         <- Console.printLineError(message).orDie
-      _         <- ZIO.whenDiscard(removeFile)(ZIO.attemptBlocking(PidFile.remove(pidPath)).ignore)
-      answering <- serverAnswering
-      _         <- ZIO.whenDiscard(answering)(Console.printLineError(foregroundHint(port)).orDie)
+      _ <- Console.printLineError(message).orDie
+      _ <- ZIO.whenDiscard(removeFile)(ZIO.attemptBlocking(PidFile.remove(pidPath)).ignore)
+      _ <- ZIO.whenZIODiscard(serverAnswering)(Console.printLineError(foregroundHint(port)).orDie)
     } yield ExitCode(1)
 
   private def terminate(

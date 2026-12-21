@@ -37,9 +37,10 @@ private[history] object HistoryBoardBuilder {
       // team1 is white when team1IsWhite=true, so white=team1, black=team2
       // team1 is black when team1IsWhite=false, so white=team2, black=team1
       val (t1Rating, t2Rating) = boardGame match {
-        case Some(g) if team1IsWhite => (finishedRating(g.white), finishedRating(g.black))
-        case Some(g)                 => (finishedRating(g.black), finishedRating(g.white))
-        case None                    => (None, None)
+        case Some(g) =>
+          if (team1IsWhite) { (finishedRating(g.white), finishedRating(g.black)) }
+          else { (finishedRating(g.black), finishedRating(g.white)) }
+        case None => (None, None)
       }
 
       ClubMatchGame(
@@ -61,7 +62,7 @@ private[history] object HistoryBoardBuilder {
 
   private[history] case class GameOutcome(winner: Option[BoardGameWinner], detail: Option[GameResultDetail])
 
-  private[history] def normalizeGameOutcome(
+  private[history] def normaliseGameOutcome(
     whiteResult: Option[GameResultDetail],
     blackResult: Option[GameResultDetail],
     whiteTeamIsTeam1: Boolean
@@ -140,12 +141,12 @@ private[history] object HistoryBoardBuilder {
           } yield {
             val t1FairPlay = team1Fp.contains(t1.username.value)
             val t2FairPlay = team2Fp.contains(t2.username.value)
-            val g1 = normalizeGameOutcome(
+            val g1 = normaliseGameOutcome(
               whiteResult = t1.playedAsWhite,
               blackResult = t2.playedAsBlack,
               whiteTeamIsTeam1 = true
             )
-            val g2 = normalizeGameOutcome(
+            val g2 = normaliseGameOutcome(
               whiteResult = t2.playedAsWhite,
               blackResult = t1.playedAsBlack,
               whiteTeamIsTeam1 = false

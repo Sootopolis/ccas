@@ -71,9 +71,8 @@ object ScheduleParams {
 
   /** Decode `params` into `A`, falling back to `default` when absent or blank. */
   private[scheduler] def decode[A](params: Option[String], default: A)(using codec: JsonCodec[A]): Task[A] =
-    params match {
-      case None                      => ZIO.succeed(default)
-      case Some(s) if s.trim.isEmpty => ZIO.succeed(default)
+    params.filter(_.trim.nonEmpty) match {
+      case None    => ZIO.succeed(default)
       case Some(s) => ZIO.fromEither(codec.decoder.decodeJson(s)).mapError(IllegalArgumentException(_))
     }
 }

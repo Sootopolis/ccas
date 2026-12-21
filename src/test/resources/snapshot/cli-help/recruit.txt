@@ -13,7 +13,7 @@ Options:
   --criteria <name>         Which of the club's named criteria to use (default:
                             "default")
   --target <n>              Stop once N candidates have been found (at most 40)
-  --cumulative              Count candidates already found earlier today toward
+  --cumulative              Count candidates already found earlier today towards
                             the target
   --source-clubs <slugs>    Comma-separated club slugs to scout for candidates
   --time-limit-minutes <n>  Stop scouting after roughly N minutes (at most, and

@@ -2,7 +2,7 @@ package ccas.server.routes
 
 import zio.Clock
 import zio.http.*
-import zio.json.{DeriveJsonCodec, JsonCodec}
+import zio.json.{jsonField, DeriveJsonCodec, JsonCodec}
 
 import ccas.analysis.apps.ClubQuery
 import ccas.analysis.apps.recruitment.BlacklistApp
@@ -28,7 +28,7 @@ object BlacklistRoutes {
 
   private[ccas] case class BlacklistEntryResponse(
     playerId: Long,
-    username: Option[String],
+    @jsonField("username") usernameOption: Option[String],
     addedAt: String,
     expiresAt: Option[String],
     reason: Option[String]
@@ -39,7 +39,7 @@ object BlacklistRoutes {
     def fromEntry(entry: BlacklistEntry): BlacklistEntryResponse =
       BlacklistEntryResponse(
         playerId = PlayerId.unwrap(entry.playerId),
-        username = entry.username.map(Username.unwrap),
+        usernameOption = entry.usernameOption.map(Username.unwrap),
         addedAt = entry.addedAt.toString,
         expiresAt = entry.expiresAt.map(_.toString),
         reason = entry.reason

@@ -246,7 +246,7 @@ object ClubSlugRenameResolver {
   ): RIO[Any, Option[ResolvedClub]] =
     ApiClub.getOptional(client, candidate).map(_.flatMap { apiClub =>
       val matches = clubIdHint.forall(_ == apiClub.clubId)
-      // Read the slug from `@id`'s last path segment so we get whatever Chess.com normalized to (the candidate slug
+      // Read the slug from `@id`'s last path segment so we get whatever Chess.com normalised to (the candidate slug
       // might differ from the canonical one returned in the response).
       Option.when(matches)(ResolvedClub.fromApi(apiClub))
     }).onNotFound(_ => ZIO.none)

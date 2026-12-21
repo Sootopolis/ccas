@@ -550,7 +550,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         logged <- ZTestLogger.logOutput.map(_.map(_.message()))
         todaysTotal = logged.dropWhile(!_.startsWith("=== Today's Total"))
       } yield assertTrue(
-        // Run A's find counts toward the target, leaving run B two to find.
+        // Run A's find counts towards the target, leaving run B two to find.
         runB.target.contains(2),
         todaysTotal.headOption.contains("=== Today's Total: 2 ==="),
         todaysTotal.drop(1).takeWhile(_.startsWith("  ")) == List("  candidate-a", "  candidate-b")

@@ -126,16 +126,16 @@ object TestServerBoot extends ZIOSpecDefault {
       val pool = ZLayer.scoped(ZIO.acquireRelease(ZIO.unit)(_ => ZIO.logInfo("pool closed")))
       for {
         _    <- ZIO.scoped(ShutdownLog.layer("the pool")(pool).build)
-        logs <- ZTestLogger.logOutput
-      } yield assertTrue(logs.map(_.message()) == Chunk("Stopping the pool", "pool closed", "Stopped the pool in 0 ms"))
+        logs <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(logs == Chunk("Stopping the pool", "pool closed", "Stopped the pool in 0 ms"))
     }.provide(ZTestLogger.default),
     test("a step's release is logged as it starts and as it ends, with how long it took") {
       for {
         closing <- ZIO.scoped(ShutdownLog.step("the pool")(ZIO.addFinalizer(ZIO.sleep(2.seconds)))).fork
         _       <- TestClock.adjust(2.seconds)
         _       <- closing.join
-        logs    <- ZTestLogger.logOutput
-      } yield assertTrue(logs.map(_.message()) == Chunk("Stopping the pool", "Stopped the pool in 2000 ms"))
+        logs    <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(logs == Chunk("Stopping the pool", "Stopped the pool in 2000 ms"))
     }.provide(ZTestLogger.default),
     test("a step whose release hasn't ended has logged that it is stopping but not that it stopped") {
       for {
@@ -144,10 +144,10 @@ object TestServerBoot extends ZIOSpecDefault {
         release = releasing.succeed(()) *> released.await
         closing <- ZIO.scoped(ShutdownLog.step("the pool")(ZIO.addFinalizer(release))).fork
         _       <- releasing.await
-        during  <- ZTestLogger.logOutput
+        during  <- ZTestLogger.logOutput.map(_.map(_.message()))
         _       <- released.succeed(())
         _       <- closing.join
-      } yield assertTrue(during.map(_.message()) == Chunk("Stopping the pool"))
+      } yield assertTrue(during == Chunk("Stopping the pool"))
     }.provide(ZTestLogger.default),
     test("a detached server's pid file outlives the services it owns") {
       for {
@@ -831,7 +831,7 @@ object TestServerBoot extends ZIOSpecDefault {
     )
   }
 
-  // The server `CcasServer` boots, on a free port. The marker is built first, so its finalizer runs once the server's own
+  // The server `CcasServer` boots, on a free port. The marker is built first, so its finaliser runs once the server's own
   // release has finished.
   private def markedServer(
     events: Ref[Vector[String]],

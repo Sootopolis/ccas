@@ -12,10 +12,10 @@ import ccas.utils.sql.ArrayElement
 trait StringCompanion {
   opaque type Type = String
 
-  protected def normalize(raw: String): String = raw
+  protected def normalise(raw: String): String = raw
 
-  def apply(value: String): Type  = normalize(value)
-  def wrap(value: String): Type   = if (value == null) value else normalize(value)
+  def apply(value: String): Type  = normalise(value)
+  def wrap(value: String): Type   = if (value == null) value else normalise(value)
   def unwrap(value: Type): String = value
 
   protected val name: String = getClass.getSimpleName.stripSuffix("$")
@@ -23,7 +23,7 @@ trait StringCompanion {
   protected def validateRaw(raw: String): Either[String, String] = Right(raw)
 
   protected def validated(raw: String): Either[String, Type] = {
-    val n = normalize(raw)
+    val n = normalise(raw)
     validateRaw(n).map(_ => n)
   }
 

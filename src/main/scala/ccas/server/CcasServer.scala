@@ -131,7 +131,7 @@ object CcasServer extends ZIOAppDefault {
     // See docs/adr/0015-server-read-idle-reaper.md before changing the duration.
     val config = Server.Config.default.binding(host, port).idleTimeout(60.seconds)
     // Netty's default makes every stop wait out a 2 s quiet period (#366). The drain of in-flight requests is
-    // zio-http's own finalizer, bounded by `config`'s `gracefulShutdownTimeout`, and runs before Netty's shutdown.
+    // zio-http's own finaliser, bounded by `config`'s `gracefulShutdownTimeout`, and runs before Netty's shutdown.
     (ZLayer.succeed(config) ++ ZLayer.succeed(NettyConfig.defaultWithFastShutdown)) >>> Server.customized
   }
 

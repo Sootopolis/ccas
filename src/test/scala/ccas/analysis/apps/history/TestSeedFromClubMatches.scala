@@ -34,7 +34,7 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
       status = status,
       timeClass = TimeClass.Daily,
       startTime = Some(Times.t0),
-      endTime = if (status == ClubMatchStatus.Finished) Some(Times.t1) else None,
+      endTime = Option.when(status == ClubMatchStatus.Finished)(Times.t1),
       boards = 10,
       team1ClubIdOption = Some(clubId),
       team1ScoreX2 = 10,
