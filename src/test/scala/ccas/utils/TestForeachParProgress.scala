@@ -50,7 +50,7 @@ object TestForeachParProgress extends ZIOSpecDefault {
   private def testActionFailurePropagated = test("propagates action failure") {
     val effect = ZIO.scoped {
       ProgressDisplay.foreachParProgress(List(1, 2, 3), 4)((n, total) => s"$n/$total") { i =>
-        ZIO.when(i == 2)(ZIO.fail(new RuntimeException("boom")))
+        ZIO.whenDiscard(i == 2)(ZIO.fail(new RuntimeException("boom")))
       }
     }
     effect.exit.map(exit => assertTrue(exit.isFailure))

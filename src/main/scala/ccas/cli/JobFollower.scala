@@ -94,7 +94,7 @@ final class JobFollower(
 
   // Best-effort cancel of the followed job when the follow is interrupted (Ctrl-C). The notice routes through the
   // follow's `notice` sink — the render-lock-safe `renderer.logLine` in bars mode, stderr otherwise — so it can't tear a
-  // live bar line (this finalizer runs BEFORE `withBars`' `renderer.clear`, which is the outer `.onExit`). It emits
+  // live bar line (this finaliser runs BEFORE `withBars`' `renderer.clear`, which is the outer `.onExit`). It emits
   // first so the operator sees it even if the POST is slow or fails; the POST itself is `.ignore`d — a 404 (the job
   // already reached a terminal state before the interrupt landed) or a transport error during teardown must not turn a
   // clean Ctrl-C into a stack trace. Cancellation is best-effort/asynchronous server-side (an in-flight blocking
@@ -154,7 +154,7 @@ final class JobFollower(
   ): String => UIO[Unit] =
     line =>
       seen.updateAndGet(_ + 1).flatMap { n =>
-        ZIO.unlessDiscard(n <= startPrinted)(onLine(line) *> printed.update(_ + 1))
+        ZIO.whenDiscard(n > startPrinted)(onLine(line) *> printed.update(_ + 1))
       }
 
   // A drop while following: the detached job is still running (or just finished with its tail not yet drained to us).

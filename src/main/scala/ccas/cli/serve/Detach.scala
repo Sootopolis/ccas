@@ -297,15 +297,16 @@ object Detach {
 
   private def readPid(pidPath: Path, attempts: Int): UIO[Option[Long]] =
     ZIO.attemptBlocking(PidFile.read(pidPath)).orElseSucceed(None).flatMap {
-      case some @ Some(_)       => ZIO.succeed(some)
       case None if attempts > 0 => ZIO.sleep(100.millis) *> readPid(pidPath, attempts - 1)
-      case None                 => ZIO.none
+      case pidOption            => ZIO.succeed(pidOption)
     }
 
-  private def tailLog(logFile: Path, lines: Int = 20): UIO[String] =
+  private val TailLines = 20
+
+  private def tailLog(logFile: Path): UIO[String] =
     ZIO
       .attemptBlocking {
-        if (Files.exists(logFile)) { Files.readAllLines(logFile).asScala.toList.takeRight(lines).mkString("\n") }
+        if (Files.exists(logFile)) { Files.readAllLines(logFile).asScala.toList.takeRight(TailLines).mkString("\n") }
         else { "" }
       }
       .orElseSucceed("")

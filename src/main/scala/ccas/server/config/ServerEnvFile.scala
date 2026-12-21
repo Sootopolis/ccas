@@ -121,7 +121,7 @@ object ServerEnvFile {
   def unset(file: Path, key: String): Task[Boolean] =
     read(file).flatMap { lines =>
       val (kept, removed) = unsetValue(lines, key)
-      ZIO.when(removed)(writeAtomic(file, render(kept))).as(removed)
+      ZIO.whenDiscard(removed)(writeAtomic(file, render(kept))).as(removed)
     }
 
   /** Merge `pairs` into the file in one atomic write (used by the `init` wizard so it doesn't write N times). */

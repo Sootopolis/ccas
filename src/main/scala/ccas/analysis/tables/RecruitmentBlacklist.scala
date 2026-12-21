@@ -15,7 +15,7 @@ import ccas.utils.sql.PostgresClient.connectZIO
 final case class BlacklistEntry(
   clubId: ClubId,
   playerId: PlayerId,
-  username: Option[Username],
+  usernameOption: Option[Username],
   addedAt: Instant,
   expiresAt: Option[Instant],
   reason: Option[String]

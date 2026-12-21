@@ -24,7 +24,7 @@ object RecruitmentCriteriaRoutes {
   }
 
   /** An alias's criteria, and the recap a run under them would print. `criteriaId` names this version, for a recruit
-    * the operator confirms to send back (`RecruitmentRequest.confirmedCriteriaId`); a server from before #485's
+    * the operator confirms to send back (`RecruitmentRequest.confirmedCriteriaIdOption`); a server from before #485's
     * follow-up omits it, so a newer CLI still reads its answer.
     */
   private[ccas] case class CriteriaView(

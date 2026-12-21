@@ -10,7 +10,7 @@ pgjdbc accepts neither half of that. It requires the `jdbc:` subprotocol, and it
 
 ## Decision
 
-`PostgresClient.normalizeJdbcUrl` accepts both forms and converts, returning a JDBC URL plus separately-carried credentials.
+`PostgresClient.normaliseJdbcUrl` accepts both forms and converts, returning a JDBC URL plus separately-carried credentials.
 
 **Credentials are always lifted out of the URL, for both forms.** Hikari echoes the `jdbcUrl` into that failure message, so a password embedded in the URL reaches the log on any driver-level failure. `hikariConfig.setUsername` / `setPassword` are equivalent as far as pgjdbc is concerned and keep the secret out of the string.
 

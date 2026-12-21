@@ -470,7 +470,7 @@ object RecruitmentTestSupport {
       rateLimitGate <- Semaphore.make(1)
       lastReqRef    <- Ref.make(0L)
       streakRef     <- Ref.make(ServerErrorStreak.answered)
-      // No scope finalizer for this ref (this factory isn't scoped): the block/JSON route fakes return no 429s, so the
+      // No scope finaliser for this ref (this factory isn't scoped): the block/JSON route fakes return no 429s, so the
       // failure window never triggers a throttle-down and no recovery fiber is ever forked. See `fakeClient`.
       recoveryFiberRef <- Ref.make(Option.empty[Fiber.Runtime[Throwable, Unit]])
       bar              <- ProgressDisplay.make(enabled = false).addBar

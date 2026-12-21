@@ -87,7 +87,7 @@ object CliCommand {
   ) extends FollowingCommand
   final case class Recruit(
     server: String,
-    club: Option[String],
+    clubOption: Option[String],
     clubIdOption: Option[Long],
     criteriaNameOption: Option[String],
     target: Option[Int],
@@ -97,27 +97,28 @@ object CliCommand {
     explore: Option[Boolean],
     stdout: Boolean,
     report: Boolean,
-    runId: Option[Int],
+    runIdOption: Option[Int],
     noProgress: Boolean
   ) extends FollowingCommand
-  final case class CriteriaList(server: String, club: Option[String], clubIdOption: Option[Long]) extends ServerCommand
+  final case class CriteriaList(server: String, clubOption: Option[String], clubIdOption: Option[Long])
+      extends ServerCommand
   final case class CriteriaShow(
     server: String,
-    club: Option[String],
+    clubOption: Option[String],
     clubIdOption: Option[Long],
     json: Boolean,
     nameOption: Option[String]
   ) extends ServerCommand
   final case class CriteriaSet(
     server: String,
-    club: Option[String],
+    clubOption: Option[String],
     clubIdOption: Option[Long],
     fileOption: Option[String],
     nameOption: Option[String]
   ) extends ServerCommand
   final case class Stats(
     server: String,
-    club: Option[String],
+    clubOption: Option[String],
     clubIdOption: Option[Long],
     since: Option[String],
     until: Option[String],
@@ -130,16 +131,17 @@ object CliCommand {
   final case class Cancel(server: String, jobId: String)                    extends ServerCommand
   final case class BlacklistAdd(
     server: String,
-    club: Option[String],
+    clubOption: Option[String],
     clubIdOption: Option[Long],
     usernames: List[String],
     reason: Option[String],
     months: Option[Int]
   ) extends ServerCommand
-  final case class BlacklistList(server: String, club: Option[String], clubIdOption: Option[Long]) extends ServerCommand
+  final case class BlacklistList(server: String, clubOption: Option[String], clubIdOption: Option[Long])
+      extends ServerCommand
   final case class BlacklistRemove(
     server: String,
-    club: Option[String],
+    clubOption: Option[String],
     clubIdOption: Option[Long],
     username: String
   ) extends ServerCommand
@@ -151,7 +153,7 @@ object CliCommand {
     cron: Option[String],
     tz: Option[String],
     misfire: Option[String],
-    club: Option[String],
+    clubOption: Option[String],
     clubIdOption: Option[Long],
     params: Option[String]
   ) extends ServerCommand
@@ -185,7 +187,7 @@ object CliCommand {
 
   // --- Shared options ---
 
-  // Parameterized by the resolved default (config `api_url`, else `DefaultServer`) so an absent `--server` falls back to
+  // Parameterised by the resolved default (config `api_url`, else `DefaultServer`) so an absent `--server` falls back to
   // it — zio-cli then expresses the issue's resolution order natively: explicit `--server` > config > built-in default.
   private def serverOpt(default: String): Options[String] =
     Options.text("server").withDefault(default).withPseudoName(
@@ -437,7 +439,7 @@ object CliCommand {
         (Options.text("criteria").withPseudoName("name").optional ??
           s"Which of the club's named criteria to use (default: \"${RecruitmentAlias.Default}\")") ++
         (intOptAtLeast("target", 1) ?? s"Stop once N candidates have been found (at most ${JobCaps.MaxTarget})") ++
-        (Options.boolean("cumulative") ?? "Count candidates already found earlier today toward the target") ++
+        (Options.boolean("cumulative") ?? "Count candidates already found earlier today towards the target") ++
         sourceClubsOpt ++
         (intOptAtLeast("time-limit-minutes", 1) ??
           s"Stop scouting after roughly N minutes (at most, and by default, ${JobCaps.MaxTimeLimitMinutes})") ++
@@ -468,17 +470,17 @@ object CliCommand {
                 sourceClubs,
                 timeLimitMinutes,
                 explore,
-                club,
+                clubOption,
                 clubIdOption,
                 stdout,
                 report,
                 noProgress
               ),
-              runId
+              runIdOption
             ) =>
           Recruit(
             server = server,
-            club = club,
+            clubOption = clubOption,
             clubIdOption = clubIdOption,
             criteriaNameOption = criteriaNameOption,
             target = target,
@@ -488,7 +490,7 @@ object CliCommand {
             explore = explore,
             stdout = stdout,
             report = report,
-            runId = runId,
+            runIdOption = runIdOption,
             noProgress = noProgress
           )
       }
@@ -504,8 +506,8 @@ object CliCommand {
         (Options.boolean("json") ?? "Print the criteria as JSON, a file 'recruitment-criteria set --file' reads"),
       args = criteriaNameArg
     ).withHelp("Show a club's recruitment criteria, one setting per line")
-      .map { case ((server, club, clubIdOption, json), nameOption) =>
-        CriteriaShow(server, club, clubIdOption, json, nameOption)
+      .map { case ((server, clubOption, clubIdOption, json), nameOption) =>
+        CriteriaShow(server, clubOption, clubIdOption, json, nameOption)
       }
 
   private def criteriaSet(default: String): Command[CliCommand] =
@@ -517,14 +519,14 @@ object CliCommand {
         ).optional ?? "Read the criteria from a JSON file, as 'show --json' prints, not prompts"),
       args = criteriaNameArg
     ).withHelp("Set a club's recruitment criteria, asking for each setting; a save makes a new version")
-      .map { case ((server, club, clubIdOption, fileOption), nameOption) =>
-        CriteriaSet(server, club, clubIdOption, fileOption, nameOption)
+      .map { case ((server, clubOption, clubIdOption, fileOption), nameOption) =>
+        CriteriaSet(server, clubOption, clubIdOption, fileOption, nameOption)
       }
 
   private def criteriaList(default: String): Command[CliCommand] =
     Command("list", serverOpt(default) ++ clubOpt ++ clubIdOpt)
       .withHelp("List a club's named recruitment criteria, each with its version")
-      .map { case (server, club, clubIdOption) => CriteriaList(server, club, clubIdOption) }
+      .map { case (server, clubOption, clubIdOption) => CriteriaList(server, clubOption, clubIdOption) }
 
   private def recruitmentCriteria(default: String): Command[CliCommand] =
     Command("recruitment-criteria")
@@ -547,10 +549,10 @@ object CliCommand {
         (Options.boolean("csv") ?? "Print CSV instead of a table") ++
         clubOpt ++ clubIdOpt
     ).withHelp("Show each player's results for the club, all-time or over a date window, best first")
-      .map { case (server, since, until, minGames, limit, csv, club, clubIdOption) =>
+      .map { case (server, since, until, minGames, limit, csv, clubOption, clubIdOption) =>
         Stats(
           server = server,
-          club = club,
+          clubOption = clubOption,
           clubIdOption = clubIdOption,
           since = since,
           until = until,
@@ -587,10 +589,10 @@ object CliCommand {
         (intOptAtLeast("months", 1) ?? "Auto-expire the entry after N months") ++ clubOpt ++ clubIdOpt,
       args = Args.text("username").repeat1 ?? "Username(s) to blacklist"
     ).withHelp("Blacklist one or more usernames for a club")
-      .map { case ((server, reason, months, club, clubIdOption), usernames) =>
+      .map { case ((server, reason, months, clubOption, clubIdOption), usernames) =>
         BlacklistAdd(
           server = server,
-          club = club,
+          clubOption = clubOption,
           clubIdOption = clubIdOption,
           usernames = usernames,
           reason = reason,
@@ -601,7 +603,7 @@ object CliCommand {
   private def blacklistList(default: String): Command[CliCommand] =
     Command("list", serverOpt(default) ++ clubOpt ++ clubIdOpt)
       .withHelp("List a club's blacklist entries")
-      .map { case (server, club, clubIdOption) => BlacklistList(server, club, clubIdOption) }
+      .map { case (server, clubOption, clubIdOption) => BlacklistList(server, clubOption, clubIdOption) }
 
   private def blacklistRemove(default: String): Command[CliCommand] =
     Command(
@@ -609,8 +611,8 @@ object CliCommand {
       options = serverOpt(default) ++ clubOpt ++ clubIdOpt,
       args = Args.text("username") ?? "Username to remove"
     ).withHelp("Remove a username from a club's blacklist")
-      .map { case ((server, club, clubIdOption), username) =>
-        BlacklistRemove(server, club, clubIdOption, username)
+      .map { case ((server, clubOption, clubIdOption), username) =>
+        BlacklistRemove(server, clubOption, clubIdOption, username)
       }
 
   private def blacklist(default: String): Command[CliCommand] =
@@ -648,7 +650,7 @@ object CliCommand {
         (Options.text("params").withPseudoName("json").optional ??
           "Options as JSON, e.g. '{\"refresh\":true}' (History)")
     ).withHelp("Create a scheduled job (interval via --interval-hours, or wall-clock via --cron)")
-      .map { case (server, kind, intervalHours, cron, tz, misfire, club, clubIdOption, params) =>
+      .map { case (server, kind, intervalHours, cron, tz, misfire, clubOption, clubIdOption, params) =>
         ScheduleAdd(
           server = server,
           kind = kind,
@@ -656,7 +658,7 @@ object CliCommand {
           cron = cron,
           tz = tz,
           misfire = misfire,
-          club = club,
+          clubOption = clubOption,
           clubIdOption = clubIdOption,
           params = params
         )

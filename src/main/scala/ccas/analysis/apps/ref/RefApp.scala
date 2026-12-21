@@ -217,9 +217,7 @@ object RefApp {
             case true =>
               PlayerTournamentRef.deleteId(trp.playerId) *> matchUpgraded.update(_ + 1)
             case false =>
-              RefResolution.tryUpgradeTournamentRef(ctx, trp).flatMap { success =>
-                ZIO.whenDiscard(success)(tournUpgraded.update(_ + 1))
-              }
+              ZIO.whenZIODiscard(RefResolution.tryUpgradeTournamentRef(ctx, trp))(tournUpgraded.update(_ + 1))
           }
         }
       }.onInterrupt {

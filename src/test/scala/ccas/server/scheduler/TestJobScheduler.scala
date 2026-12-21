@@ -50,7 +50,7 @@ object TestJobScheduler extends ZIOSpecDefault {
   )
 
   // Virtual poll interval driven by TestClock; no wall-clock dependency. Each test advances by
-  // `advanceWindow` in one go, relying on `Schedule.fixed`'s catch-up behavior to fire overdue
+  // `advanceWindow` in one go, relying on `Schedule.fixed`'s catch-up behaviour to fire overdue
   // iterations back-to-back. A single `pollInterval` advance would suffice now that tests run
   // sequentially against a clean `job_schedule`; the 5× window stays as defensive headroom (it lets
   // `testErrorDoesNotCrashScheduler` watch `callCount` cross 2 across distinct iterations).
@@ -214,7 +214,7 @@ object TestJobScheduler extends ZIOSpecDefault {
 
       now <- Clock.instant
       _   <- manageClub(Club(cronClubId, now, ClubSlug("cron-test"), "Cron Test", None, None, None))
-      // Fires every minute (normalized 6-field, dow blanked to `?`); CatchUp sidesteps grace timing under the
+      // Fires every minute (normalised 6-field, dow blanked to `?`); CatchUp sidesteps grace timing under the
       // virtual clock. lastRunAt = now ⇒ the first boundary crossed by advancing the clock is due.
       _ <- JobSchedule.insert(
         JobSchedule.cron(
@@ -400,7 +400,7 @@ object TestJobScheduler extends ZIOSpecDefault {
             effect: JobEffect
           ): RIO[PostgresClient, JobRunId] =
             submitted.update(clubIdOption :: _) *>
-              ZIO.when(clubIdOption.contains(failClubId))(ZIO.fail(new RuntimeException("boom"))).as(
+              ZIO.whenDiscard(clubIdOption.contains(failClubId))(ZIO.fail(new RuntimeException("boom"))).as(
                 JobRunId.generate()
               )
 

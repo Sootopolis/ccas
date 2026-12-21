@@ -1,5 +1,7 @@
 package ccas.api
 
+import scala.util.Try
+
 import zio.http.URL
 import zio.json.{DecoderOps, EncoderOps}
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
@@ -50,16 +52,16 @@ object TestSubtypes extends ZIOSpecDefault {
     }
   )
 
-  // --- Username (StringKeyCompanion, normalizes to lowercase) ---
+  // --- Username (StringKeyCompanion, normalises to lowercase) ---
 
   private def suiteUsername = suite("Username")(
-    test("normalizes to lowercase") {
+    test("normalises to lowercase") {
       assertTrue(Username("AlIcE") == Username("alice"))
     },
     test("rejects empty string") {
       assertTrue("\"\"".fromJson[Username].isLeft)
     },
-    test("JSON decode normalizes") {
+    test("JSON decode normalises") {
       assertTrue("\"BOB\"".fromJson[Username] == Right(Username("bob")))
     },
     test("JSON roundtrip") {
@@ -79,10 +81,10 @@ object TestSubtypes extends ZIOSpecDefault {
     }
   )
 
-  // --- ClubSlug (StringKeyCompanion, normalizes to lowercase) ---
+  // --- ClubSlug (StringKeyCompanion, normalises to lowercase) ---
 
   private def suiteClubSlug = suite("ClubSlug")(
-    test("normalizes to lowercase") {
+    test("normalises to lowercase") {
       assertTrue(ClubSlug("My-Club") == ClubSlug("my-club"))
     },
     test("rejects empty string") {
@@ -97,7 +99,7 @@ object TestSubtypes extends ZIOSpecDefault {
       val unnamed = URL.decode("https://api.chess.com").toOption.get
       assertTrue(
         ClubSlug.fromUrl(named) == ClubSlug("devon-chess"),
-        scala.util.Try(ClubSlug.fromUrl(unnamed)).isFailure
+        Try(ClubSlug.fromUrl(unnamed)).isFailure
       )
     },
     test("fromUrlOption answers None for a URL that names no club, rather than an empty slug") {
@@ -121,10 +123,10 @@ object TestSubtypes extends ZIOSpecDefault {
     }
   )
 
-  // --- TournamentSlug (StringCompanion + fromUrl, normalizes to lowercase) ---
+  // --- TournamentSlug (StringCompanion + fromUrl, normalises to lowercase) ---
 
   private def suiteTournamentSlug = suite("TournamentSlug")(
-    test("normalizes to lowercase") {
+    test("normalises to lowercase") {
       assertTrue(TournamentSlug("My-Tourney") == TournamentSlug("my-tourney"))
     },
     test("rejects empty string") {

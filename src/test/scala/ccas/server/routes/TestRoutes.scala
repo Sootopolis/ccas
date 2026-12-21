@@ -838,10 +838,7 @@ object TestRoutes extends ZIOSpecDefault {
         )
         body <- response.body.asString
         logs <- ZTestLogger.logOutput
-      } yield assertTrue(
-        response.status == Status.InternalServerError,
-        body == """{"error":"Internal server error"}""",
-        logs.exists { entry =>
+        logged = logs.exists { entry =>
           entry.logLevel == LogLevel.Error &&
           entry.message() == "Unhandled error in route POST /api/jobs/recruitment" &&
           entry.cause.failures.exists {
@@ -849,6 +846,10 @@ object TestRoutes extends ZIOSpecDefault {
             case _            => false
           }
         }
+      } yield assertTrue(
+        response.status == Status.InternalServerError,
+        body == """{"error":"Internal server error"}""",
+        logged
       )
     }
 
@@ -906,14 +907,15 @@ object TestRoutes extends ZIOSpecDefault {
         response <- runFailing(ZIO.die(new RuntimeException(msg)))
         body     <- response.body.asString
         logs     <- ZTestLogger.logOutput
-      } yield assertTrue(
-        response.status == Status.InternalServerError,
-        body == """{"error":"Internal server error"}""",
-        logs.exists { entry =>
+        logged = logs.exists { entry =>
           entry.logLevel == LogLevel.Error &&
           entry.message() == "Unhandled error in route GET /failing" &&
           entry.cause.defects.exists(_.getMessage == msg)
         }
+      } yield assertTrue(
+        response.status == Status.InternalServerError,
+        body == """{"error":"Internal server error"}""",
+        logged
       )
     }
 
@@ -1641,7 +1643,7 @@ object TestRoutes extends ZIOSpecDefault {
       body.contains("\"triggerType\":\"cron\""),
       body.contains("Europe/London"),
       body.contains("catch_up"),
-      body.contains("0 9 * * MON") // de-normalized back to the 5-field input the user typed (seconds dropped, ? -> *)
+      body.contains("0 9 * * MON") // de-normalised back to the 5-field input the user typed (seconds dropped, ? -> *)
     )
   }
 

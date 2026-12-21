@@ -35,17 +35,18 @@ object ServerStatus {
         (s"running (ready)  $server  db ok (${named(databaseOption)})", ExitCode.success)
       case Readiness.Unready(databaseOption) =>
         (s"running (db unavailable)  $server  db down (${named(databaseOption)})", ExitCode(1))
-      case Readiness.NoAnswer if up => (s"running (db unavailable)  $server", ExitCode(1))
       case Readiness.NoAnswer =>
-        livePidOption match {
-          case Some(p) => (s"starting or unhealthy (pid $p, no response on :$port)", ExitCode(1))
-          case None =>
-            (
-              if (stalePid) { "not running (stale pid file)" }
-              else { "not running" },
-              ExitCode(1)
-            )
-        }
+        val line =
+          if (up) { s"running (db unavailable)  $server" }
+          else {
+            livePidOption match {
+              case Some(p) => s"starting or unhealthy (pid $p, no response on :$port)"
+              case None =>
+                if (stalePid) { "not running (stale pid file)" }
+                else { "not running" }
+            }
+          }
+        (line, ExitCode(1))
     }
   }
 

@@ -78,7 +78,7 @@ object ScheduleRoutes {
         params = s.params,
         triggerType = SnakeCase(s.triggerType.toString),
         intervalHours = s.intervalHours.map(_.toInt),
-        cron = s.cronExpr.map(denormalizeCron),
+        cron = s.cronExpr.map(denormaliseCron),
         timezone = s.timezone,
         misfire = s.misfirePolicy.map(_.wireName),
         enabled = s.enabled,
@@ -103,11 +103,11 @@ object ScheduleRoutes {
       s"Invalid job kind: $s. Valid: ${JobKind.values.mkString(", ")}"
     }
 
-  /** Render the stored 6-field cron back toward the user's 5-field input: drop the leading seconds field and map the
+  /** Render the stored 6-field cron back towards the user's 5-field input: drop the leading seconds field and map the
     * injected `?` day-field back to `*` (the form they typed). `?` and `*` are equivalent once the other day field
     * carries the constraint, so this round-trips through [[ScheduleTrigger.validateCron]].
     */
-  private def denormalizeCron(stored: String): String =
+  private def denormaliseCron(stored: String): String =
     stored.trim.split("\\s+").toList match {
       case _ :: rest => rest.map(f => if (f == "?") "*" else f).mkString(" ")
       case Nil       => stored

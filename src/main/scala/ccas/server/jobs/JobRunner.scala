@@ -159,7 +159,7 @@ object JobRunner {
         // Built from these services alone, not taken whole: the layer's own environment holds its Scope too.
         env = ZEnvironment(display, client, pgClient)
         completions <- Ref.make(Map.empty[JobRunId, Promise[Nothing, Unit]])
-        // Per-job progress channels, registered on submit and dropped on completion — the in-memory analog of
+        // Per-job progress channels, registered on submit and dropped on completion — the in-memory analogue of
         // `completions`, read by `progressStream` to serve `GET /api/jobs/{id}/progress`.
         jobChannels <- Ref.make(Map.empty[JobRunId, ProgressDisplay.BarChannel])
         // Per-job handles, read by `cancel` and `interruptAll`. Like `completions`/`jobChannels` an entry is registered

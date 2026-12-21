@@ -197,7 +197,7 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
     } yield assertTrue(
       entries.size == 1,
       entries.head.playerId == pid0,
-      entries.head.username.contains(Username("alice")),
+      entries.head.usernameOption.contains(Username("alice")),
       entries.head.reason.contains("indefinite")
     )
   }

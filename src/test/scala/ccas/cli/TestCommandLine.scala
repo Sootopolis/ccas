@@ -133,7 +133,7 @@ object TestCommandLine extends ZIOSpecDefault {
         switch.contains("--club needs a value"),
         joined.exists {
           case add: CliCommand.BlacklistAdd =>
-            add.reason.contains("--club") && add.club.contains("team-beta") && add.usernames == List("alice")
+            add.reason.contains("--club") && add.clubOption.contains("team-beta") && add.usernames == List("alice")
           case _ => false
         }
       )
@@ -190,7 +190,7 @@ object TestCommandLine extends ZIOSpecDefault {
         one.contains(CliCommand.Use(Some("--clear"), clear = false)),
         two.exists {
           case add: CliCommand.BlacklistAdd =>
-            add.club.contains("team-alpha") && add.usernames == List("-alice-", "--reason") && add.reason.isEmpty
+            add.clubOption.contains("team-alpha") && add.usernames == List("-alice-", "--reason") && add.reason.isEmpty
           case _ => false
         },
         mixed.exists {

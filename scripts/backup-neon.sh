@@ -150,7 +150,7 @@ reject_url() {
 # expose it to other local users).
 if [[ -n "${DATABASE_URL:-}" ]]; then
   # DATABASE_URL may be in either accepted form (the app normalises both — see
-  # PostgresClient.normalizeJdbcUrl):
+  # PostgresClient.normaliseJdbcUrl):
   #   jdbc:postgresql://host/db?user=...&password=...&sslmode=require
   #   postgresql://user:pass@host/db?sslmode=require       (what providers hand out)
   # Without "jdbc:", either is a libpq URI once its password is lifted out and

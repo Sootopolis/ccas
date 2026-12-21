@@ -21,15 +21,16 @@ import ccas.utils.sql.PostgresClient
   *
   * Wraps a zio-http `Client` from [[HttpClientLayer]] and adds, in layers: a single-permit gate admitting requests
   * against `currentMax`, so a throttle-down takes effect at once; EMA-based pacing with a `min-request-delay-ms`
-  * floor that refusals raise; a rolling failure window that drops `currentMax` to 1, an immediate hard throttle on a Cloudflare 403, and
-  * a generation-gated ladder walking permits back up; separate retry schedules for 429, Cloudflare 403, connection
-  * errors and gateway 5xx, with non-Cloudflare 403, 404 and other 5xx never retried; a [[ServerErrorStreak]] that
-  * turns 5xx across many URLs into an outage; response caching via [[getResult]], which returns a [[FetchResult]]
-  * and defers body load and decode; and a daemon fiber flushing cumulative `client_stats` whenever they change, with
-  * a final flush in the scope finaliser.
+  * floor that refusals raise; a rolling failure window that drops `currentMax` to 1, an immediate hard throttle on a
+  * Cloudflare 403, and a generation-gated ladder walking permits back up; separate retry schedules for 429, Cloudflare
+  * 403, connection errors and gateway 5xx, with non-Cloudflare 403, 404 and other 5xx never retried; a
+  * [[ServerErrorStreak]] that turns 5xx across many URLs into an outage; response caching via [[getResult]], which
+  * returns a [[FetchResult]] and defers body load and decode; and a daemon fiber flushing cumulative `client_stats`
+  * whenever they change, with a final flush in the scope finaliser.
   *
-  * Rationale: ADRs 0012 (throttle), 0006 (what the EMA measures), 0007 (caching), 0032 (server errors) and 0040 (request spacing), in
-  * `docs/adr/`. Configured from the `chess-com-client` section of [[Settings]] by [[ChessComClient.live]].
+  * Rationale: ADRs 0012 (throttle), 0006 (what the EMA measures), 0007 (caching), 0032 (server errors) and 0040
+  * (request spacing), in `docs/adr/`. Configured from the `chess-com-client` section of [[Settings]] by
+  * [[ChessComClient.live]].
   */
 final class ChessComClient(
   client: Client,
@@ -517,7 +518,7 @@ final class ChessComClient(
   private def releaseSlot(): UIO[Unit] =
     activeRef.updateAndGet(_ - 1).flatMap(updateBar).ignore
 
-  /** Poll until an active slot is available. Runs inside the serializing admission gate; the slot increment happens
+  /** Poll until an active slot is available. Runs inside the serialising admission gate; the slot increment happens
     * inside the same gate-protected region (via `ZIO.acquireRelease` in `get`) so that the capacity check and
     * increment are atomic with respect to other admitting fibers. The polling itself is interruptible so that
     * pending requests can be cancelled promptly on shutdown.
@@ -575,8 +576,8 @@ final class ChessComClient(
     * called for HTTP responses, not connection errors — transient network failures are retried but do not feed the
     * failure window. Skipped while cooling down to prevent cascading reductions from a single burst of failures.
     */
-  private def recordOutcome(success: Boolean): Task[Unit] =
-    stateRef.modify { state =>
+  private def recordOutcome(success: Boolean): Task[Unit] = {
+    val refusedTooOften = stateRef.modify { state =>
       val newOutcomes =
         if (state.outcomes.size >= config.failureWindowSize) { state.outcomes.tail :+ success }
         else { state.outcomes :+ success }
@@ -586,9 +587,9 @@ final class ChessComClient(
         state.currentMax > 1 &&
         failureRate(newOutcomes) > config.failureThreshold
       (shouldThrottle, state.copy(outcomes = newOutcomes))
-    }.flatMap { shouldThrottle =>
-      ZIO.whenDiscard(shouldThrottle)(throttleDown(config.cooldown, lengthenSpacing = true))
     }
+    ZIO.whenZIODiscard(refusedTooOften)(throttleDown(config.cooldown, lengthenSpacing = true))
+  }
 
   /** Drop the effective concurrency limit to 1 and schedule drain-then-recover. Clears the outcome window and sets
     * coolingDown to prevent cascading reductions.
@@ -642,7 +643,7 @@ final class ChessComClient(
       fiber <- restore(scheduleRecovery(gen, cooldown)).forkDaemon
       // Interrupt-and-replace so at most one recovery fiber is ever retained: a fresh throttle-down supersedes any
       // in-flight recovery (the older one is already a generation-stale no-op — see the `generation` guard in
-      // `scheduleRecovery`). A single scope finalizer (in `live`) interrupts whatever fiber remains at shutdown.
+      // `scheduleRecovery`). A single scope finaliser (in `live`) interrupts whatever fiber remains at shutdown.
       // `interruptFork` so this response-path effect never blocks awaiting the superseded fiber's teardown.
       prev <- recoveryFiberRef.getAndSet(Some(fiber))
       _    <- ZIO.foreachDiscard(prev)(_.interruptFork)
@@ -688,7 +689,7 @@ final class ChessComClient(
             coolingDown = !fullyRecovered,
             outcomes = Vector.empty,
             throttledSince = if (fullyRecovered) None else state.throttledSince,
-            tierEnteredAt = if (fullyRecovered) None else Some(now),
+            tierEnteredAt = Option.when(!fullyRecovered)(now),
             responseTimeEma = if (fullyRecovered) 0.0 else state.responseTimeEma,
             lastEmaSampleAt = if (fullyRecovered) 0L else state.lastEmaSampleAt
           )
@@ -1059,7 +1060,7 @@ object ChessComClient {
         lastReqRef    <- Ref.make(0L)
         streakRef     <- Ref.make(ServerErrorStreak.answered)
         // Holds the single in-flight rate-limit recovery fiber (interrupt-and-replaced per throttle in `applyThrottle`);
-        // the finalizer below interrupts whatever remains at shutdown.
+        // the finaliser below interrupts whatever remains at shutdown.
         recoveryFiberRef <- Ref.make(Option.empty[Fiber.Runtime[Throwable, Unit]])
         startedAt        <- Clock.instant
         sessionId = startedAt.toString.replace(":", "").replace("-", "")

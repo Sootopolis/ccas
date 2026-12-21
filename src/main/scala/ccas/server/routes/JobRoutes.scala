@@ -44,7 +44,7 @@ object JobRoutes {
     autoConfirm: Option[Boolean],
     // The criteria the operator read and confirmed (`CriteriaView.criteriaId`): the run refuses any other, and names
     // these in one line instead of logging them again. Absent for everything but an interactive `ccas recruit`.
-    confirmedCriteriaId: Option[Long]
+    @jsonField("confirmedCriteriaId") confirmedCriteriaIdOption: Option[Long]
   )
   object RecruitmentRequest {
     given JsonCodec[RecruitmentRequest] = DeriveJsonCodec.gen
@@ -195,7 +195,7 @@ object JobRoutes {
     for {
       body   <- parseJsonBody[RecruitmentRequest](req)
       runner <- ZIO.service[JobRunner]
-      effect <- body.options.effect(RunTrigger.Api, body.autoConfirm.getOrElse(true), body.confirmedCriteriaId)
+      effect <- body.options.effect(RunTrigger.Api, body.autoConfirm.getOrElse(true), body.confirmedCriteriaIdOption)
       result <- submitClubJob(runner, JobKind.Recruitment, body.club, Some(body.toJson))(effect)
     } yield jsonResponse(Status.Ok, result)
 

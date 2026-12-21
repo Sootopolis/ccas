@@ -185,7 +185,7 @@ object PostgresClient {
     * unifying the two would silently change the password of an existing working config. That, and what passes
     * through untouched: `docs/adr/0014-accept-both-database-url-forms.md`.
     */
-  private[ccas] def normalizeJdbcUrl(raw: String): Either[String, ResolvedJdbcUrl] = {
+  private[ccas] def normaliseJdbcUrl(raw: String): Either[String, ResolvedJdbcUrl] = {
     val url     = raw.trim
     val lowered = url.toLowerCase
     val shapeHint =
@@ -321,7 +321,7 @@ object PostgresClient {
     */
   private[ccas] def resolveConnection(config: DatabaseConfig): Either[String, ResolvedJdbcUrl] =
     config.url match {
-      case Some(url) => normalizeJdbcUrl(url)
+      case Some(url) => normaliseJdbcUrl(url)
       case None =>
         val source = config.dataSource
         for {
@@ -344,7 +344,7 @@ object PostgresClient {
 
   // One host, or a bracketed IPv6 literal, with an optional numeric port. Anything else in that position is a URL this
   // cannot read, and showing it might show part of a password that was never percent-encoded. One such password still
-  // passes: `u:12/34?x@host/db` has an unescaped `/` before its `?`, so `normalizeJdbcUrl` reads host `u`, port `12`.
+  // passes: `u:12/34?x@host/db` has an unescaped `/` before its `?`, so `normaliseJdbcUrl` reads host `u`, port `12`.
   private val HostPort = """(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:\d+)?""".r
 
   /** The address of a resolved `jdbc:postgresql://` URL, without its query string or any userinfo. `None` for a
@@ -409,7 +409,7 @@ object PostgresClient {
   private def hikariConfig(config: DatabaseConfig, resolved: ResolvedJdbcUrl, schema: Option[String]): HikariConfig = {
     val hikari = new HikariConfig()
     // Accepts both the JDBC and libpq URL forms, and carries any embedded credentials separately so they never reach
-    // Hikari's `jdbcUrl` (which it echoes into driver-level failure messages). See `normalizeJdbcUrl`.
+    // Hikari's `jdbcUrl` (which it echoes into driver-level failure messages). See `normaliseJdbcUrl`.
     hikari.setJdbcUrl(resolved.jdbcUrl)
     resolved.user.foreach(hikari.setUsername)
     resolved.password.foreach(hikari.setPassword)
@@ -438,7 +438,7 @@ object PostgresClient {
     */
   @unused // test seam: a client over a DataSource a test controls, such as a failing one
   def fromDataSource(
-    dataSource: javax.sql.DataSource,
+    dataSource: DataSource,
     retryBaseDelay: Duration,
     retryMaxRetries: Int
   ): PostgresClient =

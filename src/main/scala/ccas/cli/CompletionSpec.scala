@@ -116,7 +116,7 @@ object CompletionSpec {
       valueFlags =
         List(server, "--criteria", "--target", "--source-clubs", "--time-limit-minutes", clubFlag, clubIdFlag),
       // `--report`'s optional `[run-id]` is a bare numeric positional with nothing to complete, so NoArgs (suggest
-      // nothing) is the right shell behavior.
+      // nothing) is the right shell behaviour.
       positional = NoArgs
     ),
     Leaf(

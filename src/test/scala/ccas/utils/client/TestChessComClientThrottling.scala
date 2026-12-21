@@ -2085,10 +2085,10 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         s.errors429ByTier == Map(8 -> 2L, 4 -> 1L)
       )
     },
-    test("serializeTierMap produces sorted pipe-delimited string") {
+    test("serialiseTierMap produces sorted pipe-delimited string") {
       assertTrue(
-        ClientStatsAccumulator.serializeTierMap(Map(8 -> 5L, 2 -> 3L, 4 -> 1L)) == "2:3|4:1|8:5",
-        ClientStatsAccumulator.serializeTierMap(Map.empty) == ""
+        ClientStatsAccumulator.serialiseTierMap(Map(8 -> 5L, 2 -> 3L, 4 -> 1L)) == "2:3|4:1|8:5",
+        ClientStatsAccumulator.serialiseTierMap(Map.empty) == ""
       )
     }
   )

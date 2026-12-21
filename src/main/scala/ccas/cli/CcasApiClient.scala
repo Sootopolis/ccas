@@ -82,7 +82,7 @@ object CcasApiClient {
       }
 
     private def ensureSuccess(resp: Response): Task[Unit] =
-      ZIO.unlessDiscard(resp.status.isSuccess) {
+      ZIO.whenDiscard(!resp.status.isSuccess) {
         resp.body.asString.flatMap(s => ZIO.fail(CliError(errorMessage(s, resp.status), 1)))
       }
 

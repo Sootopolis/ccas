@@ -251,7 +251,7 @@ object ClubDataApp {
 
   /** Refreshes `club.latest_match_at` using a tiered strategy to minimise API calls:
     *   1. If the cached value on `club` is fresher than [[ClubAdmin.ApiSkipThreshold]], trust it and do nothing.
-    *   2. Otherwise scan our `club_match` table — it's biased toward matches against our home clubs but cheap. If it
+    *   2. Otherwise scan our `club_match` table — it's biased towards matches against our home clubs but cheap. If it
     *      shows a match within the skip threshold, store that and stop.
     *   3. Otherwise fall back to the Chess.com `ApiClubMatches` endpoint and store whichever value (cached / DB / API)
     *      is most recent. The API call is what catches active clubs that don't play our home clubs.
@@ -338,7 +338,7 @@ object ClubDataApp {
     slug: ClubSlug,
     matches: ApiClubMatches
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
-    ZIO.unlessDiscard(matches.finished.isEmpty) {
+    ZIO.whenDiscard(matches.finished.nonEmpty) {
       ClubMatchRef.selectId(clubId).flatMap {
         case Some(_) => ZIO.unit
         case None =>

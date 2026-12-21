@@ -135,9 +135,8 @@ final class FileSink private[jobs] (
         if (!closed) {
           closed = true
           writer match {
-            case Some(w)                  => closeWithSummary(w)
-            case None if droppedLines > 0 => recordSummaryWhileSuppressed()
-            case None                     => ()
+            case Some(w) => closeWithSummary(w)
+            case None    => if (droppedLines > 0) { recordSummaryWhileSuppressed() }
           }
           writer = None
         }

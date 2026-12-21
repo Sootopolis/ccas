@@ -25,7 +25,7 @@ object RecruitmentApp {
   private val DefaultExploreConcurrency = 1
   private val DefaultEvalChunkSize      = 32 // candidates per checkpoint (source-switch interval)
 
-  // --- Phase 1: Initialize ---
+  // --- Phase 1: Initialise ---
 
   /** `expectedClubIdOption` guards against `clubSlug` now answering as another club: see
     * [[ClubSlugRenameResolver.fetchExpecting]].
@@ -157,13 +157,14 @@ object RecruitmentApp {
       finalRun <-
         if (effectiveTarget == 0) {
           ZIO.logInfo("Target already met, skipping explore") *>
-            finalizeRun(
+            finaliseRun(
               ctx,
               trigger = trigger,
               startedAt = now,
               cumulative = cumulative,
               alreadyFound = alreadyFound,
               label = "Recruitment Complete (target already met)",
+              interrupted = false,
               autoConfirm = autoConfirm,
               jobRunIdOption = jobRunIdOption
             )
@@ -244,7 +245,7 @@ object RecruitmentApp {
         case Some(minutes) => loopEffect.timeout(minutes.toLong.minutes).unit
         case None          => loopEffect.unit
       }).onInterrupt(
-        finalizeRun(
+        finaliseRun(
           ctx,
           trigger = trigger,
           startedAt = startedAt,
@@ -259,27 +260,28 @@ object RecruitmentApp {
           .orDie
       )
 
-      // --- Finalize ---
-      finalRun <- finalizeRun(
+      // --- Finalise ---
+      finalRun <- finaliseRun(
         ctx,
         trigger = trigger,
         startedAt = startedAt,
         cumulative = cumulative,
         alreadyFound = alreadyFound,
         label = "Recruitment Complete",
+        interrupted = false,
         autoConfirm = autoConfirm,
         jobRunIdOption = jobRunIdOption
       )
     } yield finalRun
 
-  private def finalizeRun(
+  private def finaliseRun(
     ctx: ExploreContext,
     trigger: RunTrigger,
     startedAt: Instant,
     cumulative: Boolean,
     alreadyFound: Int,
     label: String,
-    interrupted: Boolean = false,
+    interrupted: Boolean,
     autoConfirm: Boolean,
     jobRunIdOption: Option[JobRunId]
   ): RIO[PostgresClient, RecruitmentRun] =

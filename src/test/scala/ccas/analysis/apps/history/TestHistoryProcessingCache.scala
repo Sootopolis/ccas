@@ -19,7 +19,7 @@ import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
   * cached `ReportedNotFound` failure, replayed to the second waiter without a second network call — rather than
   * re-hitting the network. Considered moving this cache to carry `FetchResult[T]` during #258 and reverted:
   * `fetchMatch` has one consumer that always wants "fail on absence," so there was nothing to fold differently,
-  * and caching `FetchResult`'s unmemoized `Unchanged#getValue` would have made every waiter redo the decode.
+  * and caching `FetchResult`'s unmemoised `Unchanged#getValue` would have made every waiter redo the decode.
   */
 object TestHistoryProcessingCache extends ZIOSpecDefault {
 

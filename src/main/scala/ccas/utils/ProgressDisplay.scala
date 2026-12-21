@@ -172,11 +172,11 @@ final class ProgressDisplay private[utils] (
     }
   }
 
-  /** Print a log line above the bars on this display's own `out` stream — the CLI-follow analog of [[logAboveBarsSync]]
-    * (which routes through a [[JobLogSink]]). The CLI `JobFollower` uses this to interleave each streamed job-log line
-    * above the bars it renders from `/api/jobs/{id}/progress`. Clears the bar block, prints the line, redraws — all under
-    * the render lock, so it can't tear against a concurrent bar [[render]] on the same display. When `enabled` is false
-    * (bars suppressed / non-TTY), it degrades to a plain `out.println(line)`.
+  /** Print a log line above the bars on this display's own `out` stream — the CLI-follow analogue of
+    * [[logAboveBarsSync]] (which routes through a [[JobLogSink]]). The CLI `JobFollower` uses this to interleave each
+    * streamed job-log line above the bars it renders from `/api/jobs/{id}/progress`. Clears the bar block, prints the
+    * line, redraws — all under the render lock, so it can't tear against a concurrent bar [[render]] on the same
+    * display. When `enabled` is false (bars suppressed / non-TTY), it degrades to a plain `out.println(line)`.
     */
   private[ccas] def logLineAboveBars(line: String): UIO[Unit] =
     ZIO.succeed {
@@ -509,7 +509,7 @@ object ProgressDisplay {
   private val Yellow = "\u001b[33m"
   private val Red    = "\u001b[31m"
 
-  private def colorFor(level: LogLevel): String = level match {
+  private def colourFor(level: LogLevel): String = level match {
     case LogLevel.Debug   => Cyan
     case LogLevel.Info    => Green
     case LogLevel.Warning => Yellow
@@ -563,7 +563,7 @@ object ProgressDisplay {
     annotations: Map[String, String]
   ): String = {
     val srcTag = annotations.get(LogSource).fold("")(s => s" [$s]")
-    val base   = s"${colorFor(level)}[${level.label} ${formatTime(when)}]$Reset$srcTag $msg"
+    val base   = s"${colourFor(level)}[${level.label} ${formatTime(when)}]$Reset$srcTag $msg"
     val sb     = new StringBuilder(base)
     if (!cause.isEmpty) {
       sb.append('\n')

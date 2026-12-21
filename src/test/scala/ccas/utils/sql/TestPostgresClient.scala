@@ -27,7 +27,7 @@ object TestPostgresClient extends ZIOSpecDefault {
     testChannelBindingReachesDriver,
     testResolveSchema,
     testIdleLimit,
-    testNormalizeJdbcUrl,
+    testNormaliseJdbcUrl,
     testDatabaseAddress,
     testExportedDatabaseUrlIgnored,
     testUrlIgnoresDbPort,
@@ -73,7 +73,7 @@ object TestPostgresClient extends ZIOSpecDefault {
       val url = s"postgresql://${ds.getString("serverName")}:${ds.getInt("portNumber")}/" +
         s"${ds.getString("databaseName")}?sslmode=disable&channel_binding=require"
       for {
-        resolved <- ZIO.fromEither(PostgresClient.normalizeJdbcUrl(url)).mapError(new IllegalArgumentException(_))
+        resolved <- ZIO.fromEither(PostgresClient.normaliseJdbcUrl(url)).mapError(new IllegalArgumentException(_))
         exit <- ZIO.attemptBlocking {
           DriverManager.getConnection(resolved.jdbcUrl, ds.getString("user"), ds.getString("password")).close()
         }.exit
@@ -132,14 +132,14 @@ object TestPostgresClient extends ZIOSpecDefault {
     }
   )
 
-  // Pure normalizeJdbcUrl cases — no DB needed. The libpq URI is what every managed provider hands out and pgjdbc
+  // Pure normaliseJdbcUrl cases — no DB needed. The libpq URI is what every managed provider hands out and pgjdbc
   // rejects it outright (`acceptsURL` is false for the scheme, and userinfo credentials parse to null even with a
   // `jdbc:` prefix), so the conversion is the difference between a working paste and Hikari's opaque
   // "Failed to get driver instance".
-  private def testNormalizeJdbcUrl = suite("normalizeJdbcUrl")(
+  private def testNormaliseJdbcUrl = suite("normaliseJdbcUrl")(
     test("libpq URI converts, lifting userinfo credentials out of the URL") {
       val resolved =
-        PostgresClient.normalizeJdbcUrl("postgresql://ccas_owner:s3cret@ep-x.neon.tech/ccas?sslmode=require")
+        PostgresClient.normaliseJdbcUrl("postgresql://ccas_owner:s3cret@ep-x.neon.tech/ccas?sslmode=require")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql://ep-x.neon.tech/ccas?sslmode=require"),
         resolved.flatMap(_.user.toRight("")).contains("ccas_owner"),
@@ -147,11 +147,11 @@ object TestPostgresClient extends ZIOSpecDefault {
       )
     },
     test("postgres:// scheme is accepted as well as postgresql://") {
-      val resolved = PostgresClient.normalizeJdbcUrl("postgres://u:p@host:5433/db")
+      val resolved = PostgresClient.normaliseJdbcUrl("postgres://u:p@host:5433/db")
       assertTrue(resolved.map(_.jdbcUrl).contains("jdbc:postgresql://host:5433/db"))
     },
     test("channel_binding becomes pgjdbc's channelBinding in place, others preserved in order") {
-      val resolved = PostgresClient.normalizeJdbcUrl(
+      val resolved = PostgresClient.normaliseJdbcUrl(
         "postgresql://u:p@host/db?sslmode=require&channel_binding=require&ApplicationName=ccas"
       )
       assertTrue(
@@ -162,11 +162,11 @@ object TestPostgresClient extends ZIOSpecDefault {
     },
     test("a JDBC URL's channelBinding passes through") {
       val resolved =
-        PostgresClient.normalizeJdbcUrl("jdbc:postgresql://host/db?user=u&password=p&channelBinding=require")
+        PostgresClient.normaliseJdbcUrl("jdbc:postgresql://host/db?user=u&password=p&channelBinding=require")
       assertTrue(resolved.map(_.jdbcUrl).contains("jdbc:postgresql://host/db?channelBinding=require"))
     },
     test("query credentials are lifted out of an existing JDBC URL") {
-      val resolved = PostgresClient.normalizeJdbcUrl("jdbc:postgresql://host/db?user=u&password=p&sslmode=require")
+      val resolved = PostgresClient.normaliseJdbcUrl("jdbc:postgresql://host/db?user=u&password=p&sslmode=require")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql://host/db?sslmode=require"),
         resolved.flatMap(_.user.toRight("")).contains("u"),
@@ -174,7 +174,7 @@ object TestPostgresClient extends ZIOSpecDefault {
       )
     },
     test("a JDBC URL with no query survives unchanged") {
-      val resolved = PostgresClient.normalizeJdbcUrl("jdbc:postgresql://host:5432/db")
+      val resolved = PostgresClient.normaliseJdbcUrl("jdbc:postgresql://host:5432/db")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql://host:5432/db"),
         resolved.map(_.user).contains(None),
@@ -184,67 +184,67 @@ object TestPostgresClient extends ZIOSpecDefault {
     test("userinfo credentials in a jdbc: URL are lifted rather than mis-parsed as a port") {
       // pgjdbc's own parseURL returns null for this shape ("invalid port number: p@host"), so accepting the
       // half-converted paste is strictly better than passing it through.
-      val resolved = PostgresClient.normalizeJdbcUrl("jdbc:postgresql://u:p@host/db")
+      val resolved = PostgresClient.normaliseJdbcUrl("jdbc:postgresql://u:p@host/db")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql://host/db"),
         resolved.flatMap(_.user.toRight("")).contains("u")
       )
     },
     test("an explicit query credential wins over userinfo") {
-      val resolved = PostgresClient.normalizeJdbcUrl("postgresql://ignored:ignored@host/db?user=real&password=realpw")
+      val resolved = PostgresClient.normaliseJdbcUrl("postgresql://ignored:ignored@host/db?user=real&password=realpw")
       assertTrue(
         resolved.flatMap(_.user.toRight("")).contains("real"),
         resolved.flatMap(_.password.toRight("")).contains("realpw")
       )
     },
     test("userinfo percent-escapes decode, and '+' stays a literal plus") {
-      val resolved = PostgresClient.normalizeJdbcUrl("postgresql://u:p%40ss%2Fw+d@host/db")
+      val resolved = PostgresClient.normaliseJdbcUrl("postgresql://u:p%40ss%2Fw+d@host/db")
       assertTrue(resolved.flatMap(_.password.toRight("")).contains("p@ss/w+d"))
     },
     test("userinfo decodes multi-byte UTF-8 escapes as one character") {
-      val resolved = PostgresClient.normalizeJdbcUrl("postgresql://u:caf%C3%A9@host/db")
+      val resolved = PostgresClient.normaliseJdbcUrl("postgresql://u:caf%C3%A9@host/db")
       assertTrue(resolved.flatMap(_.password.toRight("")).contains("café"))
     },
     test("query credentials decode with pgjdbc's rules, where '+' is a space") {
-      val resolved = PostgresClient.normalizeJdbcUrl("jdbc:postgresql://host/db?user=u&password=a+b%40c")
+      val resolved = PostgresClient.normaliseJdbcUrl("jdbc:postgresql://host/db?user=u&password=a+b%40c")
       assertTrue(resolved.flatMap(_.password.toRight("")).contains("a b@c"))
     },
     test("an unescaped '@' in the password splits at the last one") {
-      val resolved = PostgresClient.normalizeJdbcUrl("postgresql://u:p@ss@host/db")
+      val resolved = PostgresClient.normaliseJdbcUrl("postgresql://u:p@ss@host/db")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql://host/db"),
         resolved.flatMap(_.password.toRight("")).contains("p@ss")
       )
     },
     test("an '@' inside a query value does not confuse the host split") {
-      val resolved = PostgresClient.normalizeJdbcUrl("jdbc:postgresql://host/db?user=u&password=a@b")
+      val resolved = PostgresClient.normaliseJdbcUrl("jdbc:postgresql://host/db?user=u&password=a@b")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql://host/db"),
         resolved.flatMap(_.password.toRight("")).contains("a@b")
       )
     },
     test("a non-Postgres jdbc: URL passes through untouched") {
-      val resolved = PostgresClient.normalizeJdbcUrl("jdbc:h2:mem:test")
+      val resolved = PostgresClient.normaliseJdbcUrl("jdbc:h2:mem:test")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:h2:mem:test"),
         resolved.map(_.user).contains(None)
       )
     },
     test("a blank URL is rejected with the expected shapes named") {
-      val err = PostgresClient.normalizeJdbcUrl("   ").left.toOption.getOrElse("")
+      val err = PostgresClient.normaliseJdbcUrl("   ").left.toOption.getOrElse("")
       assertTrue(err.contains("blank"), err.contains("jdbc:postgresql://"), err.contains("postgresql://"))
     },
     test("an unrecognised scheme is rejected without echoing the URL") {
-      val err = PostgresClient.normalizeJdbcUrl("mysql://u:hunter2@host/db").left.toOption.getOrElse("")
+      val err = PostgresClient.normaliseJdbcUrl("mysql://u:hunter2@host/db").left.toOption.getOrElse("")
       assertTrue(err.contains("unrecognised scheme"), !err.contains("hunter2"))
     },
     test("a host-less libpq URI is rejected, naming the local-socket case") {
-      val err = PostgresClient.normalizeJdbcUrl("postgresql:///db").left.toOption.getOrElse("")
+      val err = PostgresClient.normaliseJdbcUrl("postgresql:///db").left.toOption.getOrElse("")
       assertTrue(err.contains("no host"), err.contains("local-socket"))
     },
     test("a host-less JDBC URL keeps its empty host, with its query credentials lifted out") {
       val resolved =
-        PostgresClient.normalizeJdbcUrl("jdbc:postgresql:///ccas?user=alice&password=hunter2&sslmode=disable")
+        PostgresClient.normaliseJdbcUrl("jdbc:postgresql:///ccas?user=alice&password=hunter2&sslmode=disable")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql:///ccas?sslmode=disable"),
         resolved.flatMap(_.user.toRight("")).contains("alice"),
@@ -253,7 +253,7 @@ object TestPostgresClient extends ZIOSpecDefault {
     },
     test("a host-less JDBC URL has its userinfo credentials lifted out") {
       // pgjdbc rejects this shape as written, and logs the rejection with the password in it as the port.
-      val resolved = PostgresClient.normalizeJdbcUrl("jdbc:postgresql://alice:hunter2@/ccas")
+      val resolved = PostgresClient.normaliseJdbcUrl("jdbc:postgresql://alice:hunter2@/ccas")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql:///ccas"),
         resolved.flatMap(_.user.toRight("")).contains("alice"),
@@ -262,7 +262,7 @@ object TestPostgresClient extends ZIOSpecDefault {
     },
     test("a JDBC URL with no '//' has its query credentials lifted out") {
       val resolved =
-        PostgresClient.normalizeJdbcUrl("jdbc:postgresql:ccas?user=alice&password=hunter2&sslmode=disable")
+        PostgresClient.normaliseJdbcUrl("jdbc:postgresql:ccas?user=alice&password=hunter2&sslmode=disable")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql:ccas?sslmode=disable"),
         resolved.flatMap(_.user.toRight("")).contains("alice"),
@@ -274,36 +274,36 @@ object TestPostgresClient extends ZIOSpecDefault {
         "postgresql://alice:1234?x9@host/db",
         "jdbc:postgresql://alice:1234?x9@host/db",
         "jdbc:postgresql://alice:1234?x9@/db"
-      ).map(PostgresClient.normalizeJdbcUrl(_).left.toOption.getOrElse(""))
+      ).map(PostgresClient.normaliseJdbcUrl(_).left.toOption.getOrElse(""))
       assertTrue(
         errors.forall(_.contains("percent-encode")),
         !errors.exists(err => err.contains("alice") || err.contains("1234") || err.contains("x9"))
       )
     },
     test("a repeated credential parameter takes the last, as pgjdbc does") {
-      val resolved = PostgresClient.normalizeJdbcUrl("jdbc:postgresql://host/db?user=first&user=second")
+      val resolved = PostgresClient.normaliseJdbcUrl("jdbc:postgresql://host/db?user=first&user=second")
       assertTrue(resolved.flatMap(_.user.toRight("")).contains("second"))
     },
     test("scheme matching is case-insensitive") {
-      val resolved  = PostgresClient.normalizeJdbcUrl("PostgreSQL://u:p@Host/db?sslmode=require")
-      val shorthand = PostgresClient.normalizeJdbcUrl("JDBC:PostgreSQL:Ccas")
+      val resolved  = PostgresClient.normaliseJdbcUrl("PostgreSQL://u:p@Host/db?sslmode=require")
+      val shorthand = PostgresClient.normaliseJdbcUrl("JDBC:PostgreSQL:Ccas")
       assertTrue(
         resolved.map(_.jdbcUrl).contains("jdbc:postgresql://Host/db?sslmode=require"),
         shorthand.map(_.jdbcUrl).contains("jdbc:postgresql:Ccas")
       )
     },
     test("further libpq-only parameters are dropped") {
-      val resolved = PostgresClient.normalizeJdbcUrl(
+      val resolved = PostgresClient.normaliseJdbcUrl(
         "postgresql://u:p@host/db?connect_timeout=10&target_session_attrs=read-write&sslmode=require"
       )
       assertTrue(resolved.map(_.jdbcUrl).contains("jdbc:postgresql://host/db?sslmode=require"))
     }
   )
 
-  // Through `normalizeJdbcUrl` first, as `live` does: the address is read from the URL Hikari is handed, never the raw
+  // Through `normaliseJdbcUrl` first, as `live` does: the address is read from the URL Hikari is handed, never the raw
   // config value. A rendered address is printed and logged, so no credential may survive into it.
   private def addressOf(raw: String): Option[DatabaseAddress] =
-    PostgresClient.normalizeJdbcUrl(raw).toOption.flatMap(resolved => PostgresClient.databaseAddress(resolved.jdbcUrl))
+    PostgresClient.normaliseJdbcUrl(raw).toOption.flatMap(resolved => PostgresClient.databaseAddress(resolved.jdbcUrl))
 
   private def testDatabaseAddress = suite("databaseAddress")(
     test("a libpq URI's address is host, port and database, without its userinfo credentials") {

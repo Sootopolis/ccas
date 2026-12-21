@@ -42,12 +42,10 @@ private[ccas] object ClientStatsPersistence {
         for {
           now        <- Clock.instant
           inProgress <- inProgressThrottleMs(ctx.stateRef)
-          configId <- ctx.configIdRef.get.flatMap {
-            case Some(id) => ZIO.succeed(id)
-            case None =>
-              ClientConfig.ensureConfig(ctx.config.toClientConfig)
-                .provideEnvironment(ZEnvironment(ctx.pgClient))
-                .tap(id => ctx.configIdRef.set(Some(id)))
+          configId <- ctx.configIdRef.get.someOrElseZIO {
+            ClientConfig.ensureConfig(ctx.config.toClientConfig)
+              .provideEnvironment(ZEnvironment(ctx.pgClient))
+              .tap(id => ctx.configIdRef.set(Some(id)))
           }
           row = current.toClientStats(ctx.sessionId, ctx.appLabel, ctx.startedAt, now, configId, inProgress)
           _ <- ClientStats.upsert(row).provideEnvironment(ZEnvironment(ctx.pgClient))

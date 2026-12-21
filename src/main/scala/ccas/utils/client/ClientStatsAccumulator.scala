@@ -127,11 +127,11 @@ private[ccas] case class ClientStatsAccumulator(
       successes = successes,
       failures = failures,
       attempts = attempts,
-      attemptsByTier = ClientStatsAccumulator.serializeTierMap(attemptsByTier),
+      attemptsByTier = ClientStatsAccumulator.serialiseTierMap(attemptsByTier),
       errors429 = errors429,
-      errors429ByTier = ClientStatsAccumulator.serializeTierMap(errors429ByTier),
+      errors429ByTier = ClientStatsAccumulator.serialiseTierMap(errors429ByTier),
       errorsCf403 = errorsCf403,
-      errorsCf403ByTier = ClientStatsAccumulator.serializeTierMap(errorsCf403ByTier),
+      errorsCf403ByTier = ClientStatsAccumulator.serialiseTierMap(errorsCf403ByTier),
       errorsOther = errorsOther,
       connectionErrors = connectionErrors,
       throttleDowns = throttleDowns,
@@ -166,9 +166,9 @@ private[ccas] case class ClientStatsAccumulator(
     val latencySuffix =
       if (latencyCount > 0) s", latency min/mean/max = $minDisplay/$meanLatency/${latencyMaxMs}ms" else ""
     val overheadParts = List(
-      if (gateWaitMs > 0) Some(s"gate=${gateWaitMs}ms") else None,
-      if (emaDelayMs > 0) Some(s"ema=${emaDelayMs}ms") else None,
-      if (throttledMs > 0) Some(s"throttled=${throttledMs}ms") else None
+      Option.when(gateWaitMs > 0)(s"gate=${gateWaitMs}ms"),
+      Option.when(emaDelayMs > 0)(s"ema=${emaDelayMs}ms"),
+      Option.when(throttledMs > 0)(s"throttled=${throttledMs}ms")
     ).flatten
     val overheadSuffix = if (overheadParts.nonEmpty) s", overhead ${overheadParts.mkString(", ")}" else ""
     val unservedSuffix = if (cacheUnserved > 0) s" / $cacheUnserved unserved" else ""
@@ -190,7 +190,7 @@ private[ccas] object ClientStatsAccumulator {
   /** Bucket count: one per boundary plus an overflow bucket for values >= the largest boundary. */
   private val LatencyBucketCount: Int = LatencyBuckets.length + 1
 
-  /** Serialize a tier-keyed counter map as a sorted pipe-delimited string: `"tier:count|tier:count|..."`. */
-  def serializeTierMap(m: Map[Int, Long]): String =
+  /** Serialise a tier-keyed counter map as a sorted pipe-delimited string: `"tier:count|tier:count|..."`. */
+  def serialiseTierMap(m: Map[Int, Long]): String =
     m.toVector.sortBy(_._1).map((k, v) => s"$k:$v").mkString("|")
 }

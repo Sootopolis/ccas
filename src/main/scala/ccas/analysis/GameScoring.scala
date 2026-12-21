@@ -4,7 +4,7 @@ import ccas.api.misc.enums.{BoardGameWinner, GameResult}
 
 /** Shared game outcome classification for board-level scoring.
   *
-  * All methods assume the caller has already normalized the team perspective so that `Team1` means "our team" and
+  * All methods assume the caller has already normalised the team perspective so that `Team1` means "our team" and
   * `Team2` means the opponent. Returns `None` when the game was not played (winner is `None`).
   */
 object GameScoring {

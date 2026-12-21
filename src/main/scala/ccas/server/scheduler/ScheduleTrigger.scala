@@ -61,9 +61,9 @@ object ScheduleTrigger {
     *     restricting *both* day fields is rejected (cron4s has no equivalent). A `?` the user typed directly
     *     is trusted as-is.
     *
-    * Returns the normalized 6-field string, or a human-readable error.
+    * Returns the normalised 6-field string, or a human-readable error.
     */
-  def normalize(unix5: String): Either[String, String] = {
+  def normalise(unix5: String): Either[String, String] = {
     val fields = unix5.trim.split("\\s+").toVector
     if (fields.length != 5) {
       Left(s"expected a 5-field cron 'min hour day-of-month month day-of-week', got ${fields.length} field(s)")
@@ -82,9 +82,9 @@ object ScheduleTrigger {
     }
   }
 
-  /** Validate a 5-field unix cron and return the NORMALIZED 6-field string to persist (or an error). */
+  /** Validate a 5-field unix cron and return the NORMALISED 6-field string to persist (or an error). */
   def validateCron(unix5: String): Either[String, String] =
-    normalize(unix5).flatMap { norm =>
+    normalise(unix5).flatMap { norm =>
       // Fully-qualified: the nested `ScheduleTrigger.Cron` case class shadows the bare name in this scope.
       cron4s.Cron.parse(norm) match {
         case Right(_)  => Right(norm)

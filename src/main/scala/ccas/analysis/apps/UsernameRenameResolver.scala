@@ -54,10 +54,9 @@ object UsernameRenameResolver {
   def resolveAndReconcile(
     client: ChessComClient,
     staleUsername: Username,
-    playerIdHint: PlayerId,
-    tournamentFallback: Boolean = true
+    playerIdHint: PlayerId
   ): RIO[PostgresClient, Option[ApiPlayer]] =
-    resolveAndVerify(client, staleUsername, playerIdHint, tournamentFallback).tap {
+    resolveAndVerify(client, staleUsername, playerIdHint, tournamentFallback = true).tap {
       case Some(apiPlayer) => withTransaction(PlayerUpdater.reconcile(apiPlayer))
       case None            => ZIO.unit
     }

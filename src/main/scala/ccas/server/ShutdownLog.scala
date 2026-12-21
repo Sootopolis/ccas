@@ -12,7 +12,7 @@ import ccas.utils.ProgressDisplay
   */
 private[server] object ShutdownLog {
 
-  /** `acquire`, with its release logged as a step. Finalizers run last-registered first, so the one registered after
+  /** `acquire`, with its release logged as a step. Finalisers run last-registered first, so the one registered after
     * `acquire` opens the step and the one registered before it closes it.
     */
   def step[R, E, A](name: String)(acquire: ZIO[R & Scope, E, A]): ZIO[R & Scope, E, A] =

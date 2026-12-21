@@ -73,7 +73,7 @@ object TestRecruitConfirm extends ZIOSpecDefault {
   private def recruit: CliCommand.Recruit =
     CliCommand.Recruit(
       server = FakeCcasServer.Url,
-      club = Some("team-alpha"),
+      clubOption = Some("team-alpha"),
       clubIdOption = None,
       criteriaNameOption = None,
       target = None,
@@ -83,7 +83,7 @@ object TestRecruitConfirm extends ZIOSpecDefault {
       explore = None,
       stdout = false,
       report = false,
-      runId = None,
+      runIdOption = None,
       noProgress = true
     )
 
@@ -136,7 +136,7 @@ object TestRecruitConfirm extends ZIOSpecDefault {
         follower = JobFollower(api, 1.minute, 1.milli, 3, showProgress = false, wiring.recentJobsFile)
         _         <- Dispatcher.scout(wiring, api, follower, recruit, None, None, interactiveConfirm = true)
         submitted <- sent.get
-      } yield assertTrue(submitted.map(_.confirmedCriteriaId) == List(Some(shownId)))
+      } yield assertTrue(submitted.map(_.confirmedCriteriaIdOption) == List(Some(shownId)))
     },
     test("criteria the server has no club for stop the run before it asks") {
       for {
@@ -157,7 +157,7 @@ object TestRecruitConfirm extends ZIOSpecDefault {
       } yield assertTrue(
         code == ExitCode(1),
         askedFor == 0,
-        submitted.map(r => (r.club, r.confirmedCriteriaId)) == List((byAlphaName, None)),
+        submitted.map(r => (r.club, r.confirmedCriteriaIdOption)) == List((byAlphaName, None)),
         !out.contains("Run with these criteria?")
       )
     },

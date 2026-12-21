@@ -55,7 +55,7 @@ object StatsUtils {
     fairPlay: PlayerBoardStats
   ) derives JsonCodec
 
-  /** Aggregate normalized board rows into per-player contribution stats with both raw and fairplay-adjusted views. */
+  /** Aggregate normalised board rows into per-player contribution stats with both raw and fairplay-adjusted views. */
   def aggregate(
     rows: List[ClubBoard],
     displayNames: Map[PlayerId, String]

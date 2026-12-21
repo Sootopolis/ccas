@@ -166,7 +166,7 @@ object TestBlacklistRoutes extends ZIOSpecDefault {
       entries = result.resultOption.getOrElse(Nil)
     } yield assertTrue(
       entries.size == 1,
-      entries.head.username.contains("blacklisted-user"),
+      entries.head.usernameOption.contains("blacklisted-user"),
       entries.head.reason.contains("spam"),
       entries.head.playerId == pidA.value
     )

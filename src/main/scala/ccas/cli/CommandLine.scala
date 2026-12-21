@@ -150,9 +150,10 @@ private[cli] object CommandLine {
   private def unknown(leaf: Leaf, option: String): UIO[String] =
     ZIO.filter(leaf.options)(isNearMiss(_, option)).map { near =>
       val hint = near.flatMap(_.uid) match {
-        case Nil if leaf.maxArgs > 0 => " (if it is a name, put it last, after --)"
-        case Nil                     => ""
-        case meant                   => s"; did you mean ${meant.mkString(" or ")}?"
+        case Nil =>
+          if (leaf.maxArgs > 0) { " (if it is a name, put it last, after --)" }
+          else { "" }
+        case meant => s"; did you mean ${meant.mkString(" or ")}?"
       }
       s"'${leaf.name}' has no option $option$hint"
     }

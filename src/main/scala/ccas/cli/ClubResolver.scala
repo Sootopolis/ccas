@@ -58,10 +58,7 @@ object ClubResolver {
     clubIdOption: Option[Long],
     currentClubOption: Option[String]
   ): IO[CliError, ClubTarget] =
-    optional(explicit, clubIdOption).flatMap {
-      case Some(target) => ZIO.succeed(target)
-      case None         => currentTarget(currentClubOption)
-    }
+    optional(explicit, clubIdOption).someOrElseZIO(currentTarget(currentClubOption))
 
   def optional(explicit: Option[String], clubIdOption: Option[Long]): IO[CliError, Option[ClubTarget]] =
     named(explicit.toList, clubIdOption).map(_.map(_.head))
@@ -95,7 +92,7 @@ object ClubResolver {
   }
 
   // Labels are the normalised name rather than the text as typed, so a `--club Team-Alpha` reads back the way every
-  // other mention of the club does. Trimmed here, since `ClubSlug.normalize` only lowercases.
+  // other mention of the club does. Trimmed here, since `ClubSlug.normalise` only lowercases.
   private def bySlug(raw: String): ClubTarget = {
     val slug = ClubSlug(raw.trim)
     ClubTarget(ClubQuery.BySlug(slug), ClubSlug.unwrap(slug))
