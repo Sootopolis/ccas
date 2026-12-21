@@ -35,7 +35,7 @@ private[cli] object CriteriaCommand {
   ): Task[Int] =
     for {
       name   <- criteriaName(show.nameOption)
-      target <- ClubResolver.single(show.clubOption, show.clubIdOption, currentClubOption)
+      target <- ClubResolver.single(show.club, currentClubOption)
       view <- Dispatcher.actOnClub(wiring, currentClubOption, target) { chosen =>
         api.getJson[ClubResult[CriteriaView]](viewPath(name, chosen.query))
       }.map(_._2)
@@ -52,7 +52,7 @@ private[cli] object CriteriaCommand {
     list: CliCommand.CriteriaList
   ): Task[Int] =
     for {
-      target        <- ClubResolver.single(list.clubOption, list.clubIdOption, currentClubOption)
+      target        <- ClubResolver.single(list.club, currentClubOption)
       (club, names) <- listNames(wiring, api, currentClubOption, target)
       lines = listLines(nonDefaultServerOption, club.slug, names)
       _ <- ZIO.foreachDiscard(lines)(Console.printLine(_))
@@ -96,7 +96,7 @@ private[cli] object CriteriaCommand {
       name          <- criteriaName(set.nameOption)
       fileCriteria  <- ZIO.foreach(set.fileOption)(RecruitmentCriteriaApp.loadFromJson)
       _             <- ZIO.whenDiscard(fileCriteria.isEmpty && !interactive)(ZIO.fail(CliError(NeedsTerminal, 2)))
-      target        <- ClubResolver.single(set.clubOption, set.clubIdOption, currentClubOption)
+      target        <- ClubResolver.single(set.club, currentClubOption)
       (club, names) <- listNames(wiring, api, currentClubOption, target)
       existing <- ZIO.foreach(names.find(_.alias == name)) { _ =>
         clubAnswer(api.getJson[ClubResult[CriteriaView]](viewPath(name, ClubQuery.ById(club.clubId))))

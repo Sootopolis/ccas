@@ -150,7 +150,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         wiring,
         api,
         None,
-        CliCommand.CriteriaShow(FakeCcasServer.Url, Some("team-alpha"), None, json, None)
+        CliCommand.CriteriaShow(FakeCcasServer.Url, ClubChoice(Some("team-alpha"), None), json, None)
       )
     } yield code
 
@@ -158,7 +158,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
     for {
       wiring <- TempWiring(f.routes)
       api    <- FakeCcasServer.api(f.routes)
-      command = CliCommand.CriteriaSet(FakeCcasServer.Url, Some("team-alpha"), None, fileOption, nameOption)
+      command = CliCommand.CriteriaSet(FakeCcasServer.Url, ClubChoice(Some("team-alpha"), None), fileOption, nameOption)
       code <- CriteriaCommand.set(wiring, api, None, command, interactive)
     } yield code
 
@@ -166,7 +166,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
   private def list(f: Fake, defaultServer: String): Task[Int] =
     for {
       wiring <- TempWiring(f.routes)
-      command = CliCommand.CriteriaList(FakeCcasServer.Url, Some("team-alpha"), None)
+      command = CliCommand.CriteriaList(FakeCcasServer.Url, ClubChoice(Some("team-alpha"), None))
       code <- Dispatcher.dispatch(wiring)(command, None, defaultServer)
     } yield code.code
 
@@ -538,7 +538,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       )
     },
     test("a name that has passed to another club is noted as club commands note it, and the club cache cleared") {
-      val command = CliCommand.CriteriaSet(FakeCcasServer.Url, Some("team-alpha"), None, None, None)
+      val command = CliCommand.CriteriaSet(FakeCcasServer.Url, ClubChoice(Some("team-alpha"), None), None, None)
       for {
         _      <- TestConsole.feedLines((answers(ExcludeClubs -> "moved-name") :+ "y")*)
         f      <- fake(withDefault)
@@ -738,7 +738,12 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         assertTrue(
           command == "ccas recruitment-criteria set --club team-alpha -- -weekend",
           parsed.contains(
-            CliCommand.CriteriaSet(CliCommand.DefaultServer, Some("team-alpha"), None, None, Some("-weekend"))
+            CliCommand.CriteriaSet(
+              CliCommand.DefaultServer,
+              ClubChoice(Some("team-alpha"), None),
+              None,
+              Some("-weekend")
+            )
           )
         )
       }

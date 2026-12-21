@@ -151,15 +151,15 @@ object Dispatcher {
   ): Task[Int] = cmd match {
     case membership: CliCommand.Membership =>
       for {
-        targets <- resolveClubs(api, membership.clubs, membership.clubIdOption, membership.all, currentClubOption)
-        code <- followEachClub(wiring, follower, targets, membership.detach, currentClubOption) { target =>
+        targets <- resolveClubs(api, membership.clubs, currentClubOption)
+        code <- followEachClub(wiring, follower, targets, membership.following.detach, currentClubOption) { target =>
           api.postJson[MembershipRequest, List[ClubJobResult]](
             path = "/api/jobs/membership",
             body = MembershipRequest(
               NonEmptyChunk.single(target.query),
               MembershipOptions(
-                since = membership.since,
-                until = membership.until
+                since = membership.window.since,
+                until = membership.window.until
               )
             )
           )
@@ -168,17 +168,17 @@ object Dispatcher {
 
     case history: CliCommand.History =>
       for {
-        targets <- resolveClubs(api, history.clubs, history.clubIdOption, history.all, currentClubOption)
-        code <- followEachClub(wiring, follower, targets, history.detach, currentClubOption) { target =>
+        targets <- resolveClubs(api, history.clubs, currentClubOption)
+        code <- followEachClub(wiring, follower, targets, history.following.detach, currentClubOption) { target =>
           api.postJson[HistoryRequest, List[ClubJobResult]](
             path = "/api/jobs/history",
             body = HistoryRequest(
               NonEmptyChunk.single(target.query),
               HistoryOptions(
-                full = flag(history.full),
-                includeFinished = flag(history.includeFinished),
-                refresh = flag(history.refresh),
-                refreshMinHours = history.refreshMinHours
+                full = flag(history.crawl.full),
+                includeFinished = flag(history.crawl.includeFinished),
+                refresh = flag(history.crawl.refresh),
+                refreshMinHours = history.crawl.refreshMinHours
               )
             )
           )
@@ -195,7 +195,7 @@ object Dispatcher {
             ClubDataOptions(minAgeHours = clubData.minAgeHours, clubs = targetsOption.map(_.map(_.query)))
           )
         )
-        code <- followClubless(wiring, follower, s"club-data for $clubs", result, clubData.detach)
+        code <- followClubless(wiring, follower, s"club-data for $clubs", result, clubData.following.detach)
       } yield code
 
     case matchRef: CliCommand.AdminMatchRef =>
@@ -206,19 +206,18 @@ object Dispatcher {
             MatchRefOptions(forceSkipped = flag(matchRef.forceSkipped), upgradeRefs = flag(matchRef.upgradeRefs))
           )
         )
-        code <- followClubless(wiring, follower, "match-ref", result, matchRef.detach)
+        code <- followClubless(wiring, follower, "match-ref", result, matchRef.following.detach)
       } yield code
 
     case recruit: CliCommand.Recruit =>
-      recruitUsageError(recruit.report, recruit.runIdOption, recruit.clubOption, recruit.clubIdOption) match {
+      recruitUsageError(recruit.report, recruit.runIdOption, recruit.club) match {
         case Some(message) => ZIO.fail(CliError(message, 2))
         case None =>
           if (recruit.report) {
             reportRun(
               wiring = wiring,
               api = api,
-              clubOption = recruit.clubOption,
-              clubIdOption = recruit.clubIdOption,
+              club = recruit.club,
               currentClubOption = currentClubOption,
               runIdOption = recruit.runIdOption,
               stdout = recruit.stdout
@@ -240,9 +239,11 @@ object Dispatcher {
 
     case stats: CliCommand.Stats =>
       for {
-        target <- resolveClub(stats.clubOption, stats.clubIdOption, currentClubOption)
+        target <- resolveClub(stats.club, currentClubOption)
         (club, contributions) <- actOnClub(wiring, currentClubOption, target) { chosen =>
-          api.getJson[ClubResult[List[MemberContribution]]](StatsRoutes.path(chosen.query, stats.since, stats.until))
+          api.getJson[ClubResult[List[MemberContribution]]](
+            StatsRoutes.path(chosen.query, stats.window.since, stats.window.until)
+          )
         }
         _ <- printStats(stats, club, contributions)
       } yield 0
@@ -261,7 +262,7 @@ object Dispatcher {
 
     case add: CliCommand.BlacklistAdd =>
       for {
-        target <- resolveClub(add.clubOption, add.clubIdOption, currentClubOption)
+        target <- resolveClub(add.club, currentClubOption)
         (resolved, blacklisted) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.postJson[CreateBlacklistRequest, ClubResult[List[String]]](
             path = "/api/blacklist",
@@ -271,9 +272,9 @@ object Dispatcher {
         _ <- Console.printLine(s"blacklisted ${blacklisted.mkString(", ")} for ${ClubSlug.unwrap(resolved.slug)}").orDie
       } yield 0
 
-    case CliCommand.BlacklistList(_, clubOption, clubIdOption) =>
+    case CliCommand.BlacklistList(_, club) =>
       for {
-        target <- resolveClub(clubOption, clubIdOption, currentClubOption)
+        target <- resolveClub(club, currentClubOption)
         (_, entries) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.getJson[ClubResult[List[BlacklistEntryResponse]]](
             s"/api/blacklist?${ClubRequest.queryString(chosen.query)}"
@@ -285,7 +286,7 @@ object Dispatcher {
     case remove: CliCommand.BlacklistRemove =>
       val username = remove.username
       for {
-        target <- resolveClub(remove.clubOption, remove.clubIdOption, currentClubOption)
+        target <- resolveClub(remove.club, currentClubOption)
         (resolved, removed) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.deleteJson[ClubResult[Boolean]](s"/api/blacklist/$username?${ClubRequest.queryString(chosen.query)}")
         }
@@ -303,9 +304,9 @@ object Dispatcher {
       // --interval-hours and --cron are mutually exclusive (exactly one required); the server enforces the XOR
       // and returns a clean 400 if both/neither are given. triggerType follows whether --cron is present.
       for {
-        mp <- ZIO.foreach(add.misfire)(parseMisfire)
-        triggerType = if (add.cron.isDefined) TriggerType.Cron else TriggerType.Interval
-        targetOption <- ClubResolver.optional(add.clubOption, add.clubIdOption)
+        mp <- ZIO.foreach(add.trigger.misfire)(parseMisfire)
+        triggerType = if (add.trigger.cron.isDefined) TriggerType.Cron else TriggerType.Interval
+        targetOption <- ClubResolver.optional(add.club)
         s <- createSchedule(wiring, currentClubOption, targetOption) { clubOption =>
           api.postJson[CreateScheduleRequest, CreateScheduleResponse](
             path = "/api/schedules",
@@ -314,9 +315,9 @@ object Dispatcher {
               clubOption = clubOption,
               params = add.params,
               triggerType = Some(triggerType),
-              intervalHours = add.intervalHours,
-              cron = add.cron,
-              timezone = add.tz,
+              intervalHours = add.trigger.intervalHours,
+              cron = add.trigger.cron,
+              timezone = add.trigger.tz,
               misfire = mp
             )
           )
@@ -736,25 +737,17 @@ object Dispatcher {
 
   // Resolution lives in the pure, testable `ClubResolver`; the `--all` expansion's network call is injected here. A
   // `ClubTarget` names its club by the stable id wherever one is known (`current_club`, `--club-id`, `--all`).
-  private def resolveClub(
-    explicit: Option[String],
-    clubIdOption: Option[Long],
-    currentClubOption: Option[String]
-  ): IO[CliError, ClubTarget] =
-    ClubResolver.single(explicit, clubIdOption, currentClubOption)
+  private def resolveClub(club: ClubChoice, currentClubOption: Option[String]): IO[CliError, ClubTarget] =
+    ClubResolver.single(club, currentClubOption)
 
   private def resolveClubs(
     api: CcasApiClient,
-    explicit: List[String],
-    clubIdOption: Option[Long],
-    all: Boolean,
+    clubs: ClubsChoice,
     currentClubOption: Option[String]
   ): Task[NonEmptyChunk[ClubTarget]] =
     ClubResolver.multi(
       fetchManaged = api.getJson[List[ManagedClubResponse]]("/api/managed-clubs").map(_.map(_.ref)),
-      explicit = explicit,
-      clubIdOption = clubIdOption,
-      all = all,
+      choice = clubs,
       currentClubOption = currentClubOption
     )
 
@@ -816,7 +809,7 @@ object Dispatcher {
     nonDefaultServerOption: Option[String],
     interactiveConfirm: Boolean
   ): Task[Int] = {
-    val criteriaName = recruit.criteriaNameOption.getOrElse(RecruitmentAlias.Default)
+    val criteriaName = recruit.scouting.criteriaNameOption.getOrElse(RecruitmentAlias.Default)
     def submit(target: ClubTarget, confirmedCriteriaIdOption: Option[Long]): Task[Int] =
       submitRecruit(
         wiring,
@@ -829,8 +822,8 @@ object Dispatcher {
         confirmedCriteriaIdOption
       )
     for {
-      _          <- ClubResolver.refuseBlank("--source-clubs", recruit.sourceClubs)
-      clubTarget <- resolveClub(recruit.clubOption, recruit.clubIdOption, currentClubOption)
+      _          <- ClubResolver.refuseBlank("--source-clubs", recruit.scouting.sourceClubs)
+      clubTarget <- resolveClub(recruit.club, currentClubOption)
       code <-
         if (interactiveConfirm) {
           // An older server answers no criteria id; the run then logs its full recap, as one that confirmed nothing.
@@ -878,14 +871,7 @@ object Dispatcher {
           path = "/api/jobs/recruitment",
           body = RecruitmentRequest(
             club = chosen.query,
-            options = RecruitmentOptions(
-              alias = recruit.criteriaNameOption,
-              target = recruit.target,
-              cumulative = flag(recruit.cumulative),
-              sourceClubs = Option.when(recruit.sourceClubs.nonEmpty)(recruit.sourceClubs.map(ClubSlug(_))),
-              timeLimitMinutes = recruit.timeLimitMinutes,
-              explore = recruit.explore
-            ),
+            options = recruitmentOptions(recruit.scouting),
             autoConfirm = Option.when(!recruit.stdout)(false),
             confirmedCriteriaIdOption = confirmedCriteriaIdOption
           )
@@ -1005,14 +991,19 @@ object Dispatcher {
   // A run id is read-only, so without `--report` it would be silently dropped and launch a fresh scout — with
   // `--stdout`, auto-confirming that scout's invites. It also names its run outright, so a club beside it would be
   // silently ignored. Both are refused before anything is sent.
-  private[cli] def recruitUsageError(
-    report: Boolean,
-    runIdOption: Option[Int],
-    clubOption: Option[String],
-    clubIdOption: Option[Long]
-  ): Option[String] =
+  private def recruitmentOptions(scouting: CliCommand.Scouting): RecruitmentOptions =
+    RecruitmentOptions(
+      alias = scouting.criteriaNameOption,
+      target = scouting.target,
+      cumulative = flag(scouting.cumulative),
+      sourceClubs = Option.when(scouting.sourceClubs.nonEmpty)(scouting.sourceClubs.map(ClubSlug(_))),
+      timeLimitMinutes = scouting.timeLimitMinutes,
+      explore = scouting.explore
+    )
+
+  private[cli] def recruitUsageError(report: Boolean, runIdOption: Option[Int], club: ClubChoice): Option[String] =
     if (runIdOption.isDefined && !report) { Some("a run id can only be given with --report") }
-    else if (runIdOption.isDefined && (clubOption.isDefined || clubIdOption.isDefined)) {
+    else if (runIdOption.isDefined && (club.slugOption.isDefined || club.clubIdOption.isDefined)) {
       Some("a run id already names the run; pass it without --club or --club-id")
     } else { None }
 
@@ -1020,8 +1011,7 @@ object Dispatcher {
   private def reportRun(
     wiring: CliWiring,
     api: CcasApiClient,
-    clubOption: Option[String],
-    clubIdOption: Option[Long],
+    club: ClubChoice,
     currentClubOption: Option[String],
     runIdOption: Option[Int],
     stdout: Boolean
@@ -1031,7 +1021,7 @@ object Dispatcher {
         case Some(id) => api.getJson[RecruitmentReport](s"/api/recruitment/runs/$id/report")
         case None =>
           for {
-            target <- resolveClub(clubOption, clubIdOption, currentClubOption)
+            target <- resolveClub(club, currentClubOption)
             (_, latest) <- actOnClub(wiring, currentClubOption, target) { chosen =>
               api.getJson[ClubResult[RecruitmentReport]](
                 s"/api/recruitment/latest/report?${ClubRequest.queryString(chosen.query)}"
@@ -1155,7 +1145,7 @@ object Dispatcher {
     contributions: List[MemberContribution]
   ): UIO[Unit] = {
     val limit = stats.limit.orElse(Option.when(!stats.csv)(StatsReport.DefaultLimit))
-    val (span, table) = stats.since.zip(stats.until) match {
+    val (span, table) = stats.window.since.zip(stats.window.until) match {
       case Some((since, until)) => (s"$since to $until", StatsReport.period(contributions, stats.minGames, limit))
       case None                 => ("all time", StatsReport.allTime(contributions, stats.minGames, limit))
     }
