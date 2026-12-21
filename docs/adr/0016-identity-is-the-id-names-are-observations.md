@@ -64,7 +64,7 @@ The rule that decides which columns get one, and why nothing else about a club o
      `_stale_*` rows to "no current name";
   5. repeat for `player`, which also retires `player_snapshot.username`.
 
-  `CREATE EXTENSION btree_gist` is run by hand with the other statements rather than from `Tables.ensureTablesOnInit`, so privileged DDL stays out of the boot path. (Verified available on Neon; `ccas_owner` is a member of `neon_superuser`.)
+  `CREATE EXTENSION btree_gist` is run by hand with the other statements rather than from `Tables.ensureTables`, so privileged DDL stays out of the boot path. (Verified available on Neon; `ccas_owner` is a member of `neon_superuser`.)
 - **Backfilled rows start at the migration instant.** No first-observation timestamp exists for names we already hold. Understating the window is honest; inventing an earlier bound is not.
 - **Measured 2026-09-06, and the reason to do it now:** 11,414 clubs with **0** tombstoned rows; 84,638 players with **1**; 89 players already carry more than one username in `player_snapshot`, so the player backfill has real history to seed from. The destructive step is a one-row conversion today and grows with every month of running.
 - **Two ADRs go stale as this lands, and neither is superseded yet.** Tombstones are what the code does until step 3, so 0010 stays `Accepted` until that commit, then is marked superseded in part with its citations updated (`CLAUDE.md` and four files under `ccas.analysis.apps` / `ccas.utils.client`). [0011](0011-cli-locality-and-the-current-club-pointer.md)'s "a slug-only target still resolves by exact slug, so `ClubSlugRenameResolver` stays unreachable from that path" stops being true at step 2.

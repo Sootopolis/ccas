@@ -22,12 +22,11 @@ object FreshSchemaLayer {
     * body store (which since #191 backs `api_response_body`). The store is a local-filesystem [[FsBodyStore]] rooted
     * under the suite's schema name — per-suite isolation mirroring the DB schema reset, so content-addressed objects
     * written by one suite can't be pruned out from under another (a global root would couple suites through shared
-    * SHA-256 keys). The same store backs both the `onInit` hook (which runs with only `PostgresClient` in scope, so
-    * `Tables.ensureTables`'s `BodyStore` requirement is self-provided) and the layer output.
+    * SHA-256 keys).
     */
   def apply(
     schema: String,
-    onInit: RIO[PostgresClient & BodyStore & Settings, Unit] = ZIO.unit
+    onInit: RIO[PostgresClient & Settings, Unit] = ZIO.unit
   ): TaskLayer[PostgresClient & BodyStore] = {
     val bodyStore: ULayer[BodyStore] =
       ZLayer.succeed[BodyStore](new FsBodyStore(Paths.get("target", "test-bodies", schema)))
@@ -49,9 +48,6 @@ object FreshSchemaLayer {
           } yield ()
         }
     }
-    (Settings.live >>> PostgresClient.live(
-      schema = Some(schema),
-      onInit = (resetSchema *> onInit).provideSomeLayer[PostgresClient & Settings](bodyStore)
-    )) ++ bodyStore
+    (Settings.live >>> PostgresClient.live(schema = Some(schema), onInit = resetSchema *> onInit)) ++ bodyStore
   }
 }
