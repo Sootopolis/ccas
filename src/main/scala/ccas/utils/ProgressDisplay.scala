@@ -436,8 +436,8 @@ object ProgressDisplay {
   // Log source attribution — a reserved log-annotation key rendered by `format` as a bracketed prefix
   // (`[INFO HH:mm:ss] [<src>] msg`) so interleaved console output shows which app/job/component emitted
   // each line. `sourced` sets it via `ZIO.logAnnotate` (core ZIO, inherited by forked children), so all
-  // of an effect's `ZIO.log*` — and any fibers it forks — carry the tag. Global logs (rate-limit,
-  // scheduler) set their own `src` to stay attributable even when running on a job's fiber.
+  // of an effect's `ZIO.log*` — and any fibers it forks — carry the tag. A line about the whole process that a
+  // job's fiber logs (rate-limit) uses `global` instead, which drops that job's annotations.
   // ---------------------------------------------------------------------------
 
   /** Reserved log-annotation key: `format` renders its value as the bracketed source prefix and drops it from the
@@ -447,6 +447,12 @@ object ProgressDisplay {
 
   def sourced[R, E, A](src: String)(zio: ZIO[R, E, A]): ZIO[R, E, A] =
     ZIO.logAnnotate(LogSource, src)(zio)
+
+  /** [[sourced]] for a line about the whole process, logged from whichever job's fiber got there: it drops the
+    * annotations that fiber holds, which would name a club the line has nothing to do with (#656).
+    */
+  def global[R, E, A](src: String)(zio: ZIO[R, E, A]): ZIO[R, E, A] =
+    FiberRef.currentLogAnnotations.locally(Map(LogSource -> src))(zio)
 
   /** Annotation key naming the club a line is about, for work whose own lines don't name it (#648). */
   val LogClub: String = "club"

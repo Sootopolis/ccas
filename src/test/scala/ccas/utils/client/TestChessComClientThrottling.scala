@@ -2,6 +2,7 @@ package ccas.utils.client
 
 import java.io.{File, IOException}
 import java.net.UnknownHostException
+import java.time.Instant
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import scala.util.Try
@@ -13,7 +14,9 @@ import zio.*
 import zio.http.*
 import zio.test.*
 
+import ccas.ShippedConfig
 import ccas.analysis.tables.Tables
+import ccas.utils.ProgressDisplay
 import ccas.utils.client.ChessComClient.ChessComClientConfig
 import ccas.utils.client.TestChessComClientSupport.*
 import ccas.utils.config.Settings
@@ -59,6 +62,92 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
           }
         }
       }
+    }
+
+  /** A client whose load a test sets step by step: every request is refused or answered as `refuse` says, except those
+    * [[hold]] sends, which never finish. Tiers 2, 4 and 8, each lasting one 10 s cooldown.
+    */
+  private final class LoadedClient(
+    val client: ChessComClient,
+    val stateRef: Ref[ChessComClient.ThrottleState],
+    refuse: Ref[Boolean],
+    held: Queue[Unit]
+  ) {
+
+    /** Refuse until the client throttles down, then answer enough requests to clear the refusals from its window.
+      * Returns when it throttled down, which the ladder's steps are timed from.
+      */
+    def throttleDown: Task[Long] =
+      for {
+        fiber     <- (refuse.set(true) *> request(5)).fork
+        _         <- TestClock.adjust(4.seconds)
+        _         <- fiber.join
+        throttled <- stateRef.get
+        flush     <- (refuse.set(false) *> ZIO.foreachDiscard(1 to 20)(_ => request(1))).fork
+        _         <- TestClock.adjust(4.seconds)
+        _         <- flush.join
+        since     <- ZIO.getOrFail(throttled.throttledSince)
+      } yield since
+
+    /** Occupy `n` slots until the scope closes, returning once all `n` requests are in flight. */
+    def hold(n: Int): URIO[Scope, Unit] =
+      ZIO.foreachParDiscard(1 to n)(i => client.get[Payload](testUrl.addPath(s"held/$i"))).forkScoped *>
+        held.takeN(n).unit
+
+    /** Send `n` requests at once that are refused, retries included. */
+    def refused(n: Int): URIO[Scope, Unit] = refuse.set(true) *> request(n).forkScoped.unit
+
+    private def request(n: Int): UIO[Unit] =
+      ZIO.foreachParDiscard(1 to n)(i => client.get[Payload](testUrl.addPath(s"load/$i")).exit)
+  }
+
+  private def loadedClient(
+    minRequestDelayMs: Long = 0
+  ): URIO[Scope & PostgresClient & BodyStore, LoadedClient] =
+    for {
+      refuse <- Ref.make(false)
+      held   <- Queue.unbounded[Unit]
+      (client, stateRef, _) <- makeClient(
+        handler = request =>
+          if (request.url.path.encode.contains("/held/")) { held.offer(()) *> ZIO.never }
+          else {
+            refuse.get.map { refused =>
+              if (refused) { Response(status = Status.TooManyRequests) }
+              else { Response.json(jsonBody) }
+            }
+          },
+        permits = 8,
+        cooldown = 10.seconds,
+        recoveryTiers = Some(Vector(2, 4, 8)),
+        minRequestDelayMs = minRequestDelayMs
+      )
+    } yield LoadedClient(client, stateRef, refuse, held)
+
+  /** What a client with the shipped window settings counts after its smallest sample, the last `refusals` of it 429s. */
+  private def smallestSampleAtShippedThreshold(
+    refusals: Int
+  ): RIO[PostgresClient & BodyStore, ClientStatsAccumulator] =
+    ZIO.scoped {
+      for {
+        shipped <- ShippedConfig.resolved
+        smallest = shipped.getInt("chess-com-client.min-sample-size")
+        counter <- Ref.make(1)
+        (client, _, statsRef) <- makeClient(
+          handler = _ =>
+            counter.getAndUpdate(_ + 1).map { n =>
+              if (n > smallest - refusals) { Response(status = Status.TooManyRequests) }
+              else { Response.json(jsonBody) }
+            },
+          failureWindowSize = shipped.getInt("chess-com-client.failure-window-size"),
+          failureThreshold = shipped.getDouble("chess-com-client.failure-threshold"),
+          max429Retries = 0,
+          minSampleSize = smallest
+        )
+        fiber <- ZIO.foreachDiscard(1 to smallest)(i => client.get[Payload](testUrl.addPath(s"sample/$i")).exit).fork
+        _     <- TestClock.adjust(1.second)
+        _     <- fiber.join
+        stats <- statsRef.get
+      } yield stats
     }
 
   /** A [[BodyStore]] whose writes consume a fixed amount of '''virtual''' time.
@@ -736,7 +825,7 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             emaTauMs = 500L
           )
           // Sequential 3-request loop: r0 is the 30 s outlier; r1 records dt = 5 ms (gap not yet
-          // widened by emaDelay because lastRequestRef is still 0); r2 sees emaDelay enforce a
+          // widened by emaDelay because r0 was sent 30 s ago); r2 sees emaDelay enforce a
           // target ~= ema/4 sleep, making dt large enough that alpha ≈ 1 and EMA collapses to
           // the fast-sample value.
           fiber <- ZIO.foreachDiscard(1 to 3) { i =>
@@ -985,6 +1074,171 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
         )
       }
     },
+    test("recovery under constant load still evaluates each tier") {
+      ZIO.scoped {
+        for {
+          loaded      <- loadedClient()
+          throttledAt <- loaded.throttleDown
+          _           <- advanceTo(throttledAt + 15000)
+          tier2       <- loaded.stateRef.get
+          _           <- loaded.hold(2)
+          _           <- advanceTo(throttledAt + 25000)
+          tier4       <- loaded.stateRef.get
+          _           <- advanceTo(throttledAt + 35000)
+          top         <- loaded.stateRef.get
+        } yield assertTrue(
+          tier2.currentMax == 2L,
+          tier4.currentMax == 4L,
+          top.currentMax == 8L,
+          !top.coolingDown
+        )
+      }
+    },
+    test("recovery under constant load steps back from a tier that is refused") {
+      ZIO.scoped {
+        for {
+          loaded      <- loadedClient()
+          throttledAt <- loaded.throttleDown
+          _           <- advanceTo(throttledAt + 15000)
+          _           <- loaded.hold(2)
+          _           <- advanceTo(throttledAt + 25000)
+          tier4       <- loaded.stateRef.get
+          _           <- loaded.refused(2)
+          _           <- advanceTo(throttledAt + 35000)
+          after       <- loaded.stateRef.get
+        } yield assertTrue(tier4.currentMax == 4L, after.currentMax == 2L)
+      }
+    },
+    test("refusals past the threshold lengthen the gap between requests") {
+      ZIO.scoped {
+        for {
+          refuse     <- Ref.make(true)
+          timestamps <- Ref.make(Chunk.empty[Long])
+          (client, _, _) <- makeClient(
+            handler = _ =>
+              refuse.get.flatMap {
+                case true => ZIO.succeed(Response(status = Status.TooManyRequests))
+                case false =>
+                  Clock.currentTime(TimeUnit.MILLISECONDS).flatMap(now => timestamps.update(_ :+ now)) *>
+                    ZIO.sleep(2.millis).as(Response.json(jsonBody))
+              },
+            cooldown = 60.seconds,
+            minRequestDelayMs = 100
+          )
+          fiber <- ZIO.foreachParDiscard(1 to 5)(i => client.get[Payload](testUrl.addPath(s"gap/$i")).exit).fork
+          _     <- TestClock.adjust(5.seconds)
+          _     <- fiber.join
+          _     <- refuse.set(false)
+          fiber <- ZIO.foreachDiscard(6 to 15)(i => client.get[Payload](testUrl.addPath(s"gap/$i"))).fork
+          _     <- TestClock.adjust(5.seconds)
+          _     <- fiber.join
+          gaps  <- timestamps.get.map(ts => ts.drop(1).zip(ts).map(_ - _))
+          // 125 ms less the moment's decay, cut to whole milliseconds.
+        } yield assertTrue(gaps.size == 9, gaps.forall(_ == 124L))
+      }
+    },
+    // What a restart into a block looks like: no success yet, so no response time to pace by.
+    test("a client that is only ever refused still lengthens its gap, and says so while held at 1 permit") {
+      ZIO.scoped {
+        for {
+          timestamps <- Ref.make(Chunk.empty[Long])
+          (client, _, _) <- makeClient(
+            handler = _ =>
+              Clock.currentTime(TimeUnit.MILLISECONDS).flatMap(now => timestamps.update(_ :+ now))
+                .as(Response(status = Status.TooManyRequests)),
+            permits = 8,
+            cooldown = 10.seconds,
+            max429Retries = 0,
+            minSampleSize = 2,
+            minRequestDelayMs = 100
+          )
+          fiber <- ZIO.foreachDiscard(1 to 5)(i => client.get[Payload](testUrl.addPath(s"block/$i")).exit).fork
+          _     <- TestClock.adjust(1.second)
+          _     <- fiber.join
+          _     <- TestClock.adjust(10.seconds)
+          gaps  <- timestamps.get.map(ts => ts.drop(1).zip(ts).map(_ - _))
+          lines <- ZTestLogger.logOutput.map(_.map(_.message()).filter(_.startsWith("Rate limit")))
+        } yield assertTrue(
+          gaps == Chunk(100L, 125L, 124L, 124L),
+          lines == Chunk(
+            "Rate limit throttle: 8 \u2192 1 permit, requests at least 125 ms apart",
+            "Rate limit still in force: 1 permit(s), requests at least 155 ms apart"
+          )
+        )
+      }.provideSomeLayer[PostgresClient & BodyStore](ZTestLogger.default)
+    },
+    test("a step back during recovery lengthens the gap again") {
+      ZIO.scoped {
+        for {
+          loaded      <- loadedClient(minRequestDelayMs = 100)
+          throttledAt <- loaded.throttleDown
+          _           <- advanceTo(throttledAt + 15000)
+          tier2       <- loaded.stateRef.get
+          _           <- loaded.refused(2)
+          _           <- advanceTo(throttledAt + 25000)
+          after       <- loaded.stateRef.get
+          now         <- Clock.currentTime(TimeUnit.MILLISECONDS)
+          before = tier2.spacing.at(now, 100)
+          gap    = after.spacing.at(now, 100)
+        } yield assertTrue(tier2.currentMax == 2L, after.currentMax == 1L, before < 125.0, gap > 150.0, gap < 156.25)
+      }
+    },
+    test("a Cloudflare challenge leaves the gap alone") {
+      ZIO.scoped {
+        for {
+          (client, stateRef, _) <- makeClient(
+            handler = _ => ZIO.succeed(Response(status = Status.Forbidden, body = Body.fromString(cfBody))),
+            cooldown = 60.seconds,
+            maxCfRetries = 0,
+            minRequestDelayMs = 100
+          )
+          _     <- client.get[Payload](testUrl).exit
+          state <- stateRef.get
+        } yield assertTrue(state.currentMax == 1L, state.spacing == RequestSpacing.Shortest)
+      }
+    },
+    test("one stray 429 in the smallest sample does not throttle at the shipped threshold") {
+      for { stats <- smallestSampleAtShippedThreshold(refusals = 1) } yield assertTrue(
+        stats.errors429 == 1L,
+        stats.throttleDowns == 0L
+      )
+    },
+    test("two 429s in the smallest sample throttle at the shipped threshold") {
+      for { stats <- smallestSampleAtShippedThreshold(refusals = 2) } yield assertTrue(
+        stats.errors429 == 2L,
+        stats.throttleDowns == 1L
+      )
+    },
+    // The recovery's lines come from a fiber forked inside the look-up that was refused, long after it ended (#656).
+    test("rate-limit lines logged after a job's look-up do not name its club") {
+      ZIO.scoped {
+        for {
+          loaded <- loadedClient()
+          _      <- ProgressDisplay.sourced("Membership")(ProgressDisplay.forClub("some-club")(loaded.throttleDown))
+          _      <- TestClock.adjust(advanceWindow)
+          lines  <- ZTestLogger.logOutput.map(_.filter(_.message().startsWith("Rate limit")))
+          messages    = lines.map(_.message())
+          annotations = lines.map(_.annotations)
+        } yield assertTrue(
+          messages == Chunk(
+            "Rate limit throttle: 8 \u2192 1 permit",
+            "Rate limit easing: 1 \u2192 2 permits",
+            "Rate limit easing: 2 \u2192 4 permits",
+            "Rate limit throttle lifted"
+          ),
+          annotations.forall(_ == Map("src" -> "rate-limit"))
+        )
+      }.provideSomeLayer[PostgresClient & BodyStore](ZTestLogger.default)
+    },
+    test("rate-limit lines say how far apart requests are kept once refusals have lengthened it") {
+      ZIO.scoped {
+        for {
+          loaded <- loadedClient(minRequestDelayMs = 100)
+          _      <- loaded.throttleDown
+          lines  <- ZTestLogger.logOutput.map(_.map(_.message()).filter(_.startsWith("Rate limit")))
+        } yield assertTrue(lines == Chunk("Rate limit throttle: 8 \u2192 1 permit, requests at least 125 ms apart"))
+      }.provideSomeLayer[PostgresClient & BodyStore](ZTestLogger.default)
+    },
     test("mid-recovery failures do not re-trigger throttle-down") {
       ZIO.scoped {
         for {
@@ -1049,15 +1303,10 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
           s  <- statsRef.get
           ts <- timestamps.get.map(_.reverse)
           gaps = ts.sliding(2).collect { case List(a, b) => b - a }.toList
-          // Skip request 2's gap: lastRequestRef is only set inside emaDelay's active branch
-          // and request 1 doesn't enter that branch (no sample yet — lastEmaSampleAt is 0), so request 2's gap
-          // is computed against an uninitialized lastRequestRef and bypasses the floor by
-          // design. From request 3 onwards the floor is enforced on every iteration.
-          flooredGaps = gaps.drop(1)
         } yield assertTrue(
           s.successes == 10L,
           ts.size == 10,
-          flooredGaps.forall(_ == 50L) // virtual time is exact under TestClock
+          gaps.forall(_ == 50L) // virtual time is exact under TestClock
         )
       }
     },
@@ -1363,6 +1612,28 @@ object TestChessComClientThrottling extends ZIOSpecDefault {
             sql"SELECT error_type FROM api_fetch_failure WHERE url = ${url.encode}".query[String].run()
           )
         } yield assertTrue(rows == Vector("ReportedNotFound"))
+      }
+    },
+    // Its page is 1.3 MB and differs every time, so storing it filled the body store (#670).
+    test("a 429 is recorded without its body; other failures keep theirs") {
+      ZIO.scoped {
+        for {
+          status <- Ref.make(Status.TooManyRequests: Status)
+          (client, _, _) <- makeClient(
+            handler = _ => status.get.map(s => Response(status = s, body = Body.fromString("a page"))),
+            max429Retries = 0
+          )
+          refusedUrl = missUrl("recorded-429")
+          brokenUrl  = missUrl("recorded-500")
+          _    <- client.get[Payload](refusedUrl).exit
+          _    <- status.set(Status.InternalServerError)
+          _    <- client.get[Payload](brokenUrl).exit
+          rows <- ApiFetchFailure.selectRecent(Instant.EPOCH)
+          recorded = (url: URL) => rows.filter(_.url == url.encode).map(row => (row.errorMessage, row.responseBody))
+        } yield assertTrue(
+          recorded(refusedUrl) == List((Some("429"), None)),
+          recorded(brokenUrl) == List((Some("500"), Some("a page")))
+        )
       }
     },
     test("get still fails on absence, with the reported 404 the recovery combinators match on") {

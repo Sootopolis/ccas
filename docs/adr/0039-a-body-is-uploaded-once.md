@@ -1,6 +1,6 @@
 # A body is uploaded once, and its object lives as long as a pointer names it
 
-**Status:** Accepted, 2026-12-20 (#664). Amends [0008](0008-body-store-outside-postgres.md): a `put` is no longer repeated. Amends [0009](0009-bound-every-body-store-operation.md): leaked objects are collected by a sweep, not by an age rule on the bucket.
+**Status:** Accepted, 2026-12-20 (#664). Amended by [0040](0040-refusals-lengthen-the-request-spacing.md) (#670): a 429 stores no body. Amends [0008](0008-body-store-outside-postgres.md): a `put` is no longer repeated. Amends [0009](0009-bound-every-body-store-operation.md): leaked objects are collected by a sweep, not by an age rule on the bucket.
 
 ## Context
 
@@ -22,7 +22,7 @@ When this was decided, the bucket held 37,408 objects against 34,260 pointer row
 
 **A body a pointer row names is not uploaded again.** `ApiResponseBody.putBody` asks Postgres first (`BodyUpload.IfUnstored`), on `api_response_body`'s unique index. Put-then-insert ([0008](0008-body-store-outside-postgres.md)) means a committed pointer had its object behind it when it committed. A skipped upload never reaches the store, so it neither trips nor clears `HealthLogging`'s flag. During an R2 outage, bodies already stored keep being cached.
 
-**A failure's body is still uploaded every time.** `ApiFetchFailure.insert` uploads with `BodyUpload.Always`, as before #664. Nothing reads a failure's body through the cache, so nothing would repair a missing object. A recurring body, such as Cloudflare's challenge page, would then go without its object for every later failure. Failures are rare, so the per-key limit seldom bites there, and a 429 costs only that row's evidence.
+**A failure's body is still uploaded every time.** `ApiFetchFailure.insert` uploads with `BodyUpload.Always`, as before #664. Nothing reads a failure's body through the cache, so nothing would repair a missing object. A recurring body, such as Cloudflare's challenge page, would then go without its object for every later failure. Failures are rare, so the per-key limit seldom bites there, and a 429 from R2 costs only that row's evidence. The exception is Chess.com's own 429, which comes in thousands and is stored without its body ([0040](0040-refusals-lengthen-the-request-spacing.md)).
 
 **A read that finds the object missing uploads it again.** Once a pointer can outlive its object, the `NotStored` repair in `ChessComClient.loadAndDecode` refetches with `CacheWrites.Rewrite`, which uploads unconditionally (`BodyUpload.Always`). Without it, the pointer would name nothing for good, and every URL sharing the body would refetch on every read.
 

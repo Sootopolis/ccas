@@ -49,7 +49,7 @@ object AppSetting {
     case CacheRetentionDays extends Key[Int]("cache_retention_days", 60, Codec.RetentionDays)
 
     /** Retention window (days) for `api_fetch_failure`, applied alongside the cache sweep. Every failed attempt writes
-      * a row (plus a deduped body), a 404 body embeds the requested slug so SHA-256 dedup never collapses distinct
+      * a row (plus a deduped body, except a 429's), a 404 body embeds the requested slug so SHA-256 dedup never collapses distinct
       * bogus slugs, and orphan bodies are pinned by `ON DELETE RESTRICT` — so without this sweep the table grows
       * unbounded under any volume of bogus-slug traffic. These rows are the diagnostic audit trail for API failures,
       * kept for post-hoc analysis rather than to serve reads.
