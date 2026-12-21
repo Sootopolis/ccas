@@ -21,7 +21,7 @@ object ServerTables extends ZIOAppDefault {
 
   def ensureTables: RIO[PostgresClient & Settings, Unit] =
     for {
-      _      <- Tables.ensureTablesOnInit
+      _      <- Tables.ensureTables
       _      <- JobRun.createTable
       _      <- JobSchedule.createTable
       config <- SchedulerConfig.load
