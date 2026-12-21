@@ -28,7 +28,9 @@ final class Settings private (config: TypesafeConfig) {
 
 object Settings {
 
-  /** The one place `src/main` reads `application.conf`. */
+  /** The one place `src/main` loads its settings from `application.conf`; `ServerEnvDefaults` reads only what the file
+    * says when nothing is set.
+    */
   val load: Task[Settings] =
     ZIO.attemptBlocking(new Settings(ConfigFactory.load())) // scalafix:ok DisableSyntax.configLoad
 

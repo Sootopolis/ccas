@@ -147,12 +147,11 @@ _ccas() {
       esac ;;
     config)
       case "$sub" in
-        "") COMPREPLY=( $(compgen -W "get set unset list show path init --help" -- "$cur") ); return ;;
+        "") COMPREPLY=( $(compgen -W "get set unset list path init --help" -- "$cur") ); return ;;
         get) pos="envkey" ;;
         set) pos="envset" ;;
         unset) pos="envkey" ;;
         list) opts="--show-secrets" ;;
-        show) opts="--show-secrets" ;;
         path)  ;;
         init)  ;;
         *) COMPREPLY=(); return ;;

@@ -85,7 +85,7 @@ ccas --help              # full command tree
 ccas <command> --help    # per-command flags
 ```
 
-Commands: `server {up|down|status|list}`, `use-club`, `membership`, `history`, `recruit`, `recruitment-criteria {show|set|list}`, `stats`, `jobs`, `logs`, `cancel`, `blacklist {add|list|remove}`, `schedule {list|add|remove}`, `club {add|remove|list|show}`, `admin {club-data|match-ref}`, `settings {list|set|unset}`, `config {get|set|unset|list|show|path|init}`, `completion`.
+Commands: `server {up|down|status|list}`, `use-club`, `membership`, `history`, `recruit`, `recruitment-criteria {show|set|list}`, `stats`, `jobs`, `logs`, `cancel`, `blacklist {add|list|remove}`, `schedule {list|add|remove}`, `club {add|remove|list|show}`, `admin {club-data|match-ref}`, `settings {list|set|unset}`, `config {get|set|unset|list|path|init}`, `completion`.
 
 **Membership reports.** `ccas membership` updates the club's members and reports what changed since the last such report. With `--since`, and `--until` if it should end before now, it reports on those dates instead, updating first unless an earlier run already covers them. A plain date means 00:00 UTC, here and in `ccas stats`. A report on dates does not count as the last report: the next plain one still names who joined, left or was renamed since the plain one before it.
 
@@ -197,7 +197,7 @@ Optional overrides, with their defaults in [`application.conf`](src/main/resourc
 | `DB_POOL_CONNECTION_TIMEOUT` / `DB_POOL_IDLE_TIMEOUT` / `DB_POOL_MAX_LIFETIME` / `DB_POOL_KEEPALIVE_TIME` | HikariCP timeouts, in ms |
 | `CHESS_COM_API_COOLDOWN_SECONDS` | Backoff cooldown after rate limiting (Cloudflare has its own, `CHESS_COM_API_CF_COOLDOWN_SECONDS`) |
 
-API fan-out has no permit variable of its own: the in-flight ceiling is the **last `CHESS_COM_API_RECOVERY_TIERS` entry**, between which the gate moves with observed success ([ADR 0012](docs/adr/0012-gate-based-adaptive-throttle.md)), and fan-out is then capped again against the DB pool ([ADR 0004](docs/adr/0004-api-fan-out-concurrency-cap.md)). See [`application.conf`](src/main/resources/application.conf) for the full set of tunable parameters.
+API fan-out has no permit variable of its own: the in-flight ceiling is the **last `CHESS_COM_API_RECOVERY_TIERS` entry**, between which the gate moves with observed success ([ADR 0012](docs/adr/0012-gate-based-adaptive-throttle.md)), and fan-out is then capped again against the DB pool ([ADR 0004](docs/adr/0004-api-fan-out-concurrency-cap.md)). `ccas config list` shows every tunable parameter and its default.
 
 Running against Neon, where a compute suspends when idle, has its own page: [`docs/neon.md`](docs/neon.md) covers the pool settings that let it, and backups.
 
@@ -209,13 +209,13 @@ The packaged `ccas` / `ccas-server` binaries read the settings above from the **
 ccas config init                   # interactive wizard: contact email, DB connection, port
 ccas config set SERVER_PORT 9090   # set one value
 ccas config get DATABASE_URL       # print one value (raw)
-ccas config list                   # show known settings (secrets shown as ****)
+ccas config list                   # each setting's value and default (secrets shown as ****)
 ccas config list --show-secrets    # reveal secret values
 ccas config unset SERVER_PORT      # remove a value
 ccas config path                   # print the file's path
 ```
 
-At boot the server applies this file as a JVM overlay, so the **resolution order is: process environment → `ccas.env` → built-in default.** A real env var (or a systemd `Environment=` / container secret) always wins over the file, so hosted deployments keep injecting secrets through the environment. `DATABASE_URL` and `DB_PASSWORD` live in the `0600` file and are redacted by `list`/`show` unless `--show-secrets`. Since the server reads the file itself, a systemd unit needs no `EnvironmentFile=` line ([Running the server under systemd](#running-the-server-under-systemd)). `ccas config set DATABASE_URL <url>` stores the URL literally (no shell-quoting needed) — only single-quote the `&` yourself if you intend to `source` the file in a POSIX shell. This is the *server*-bootstrap file; it is separate from the CLI client's [`config.conf`](#cli-config-file).
+At boot the server applies this file as a JVM overlay, so the **resolution order is: process environment → `ccas.env` → built-in default.** A real env var (or a systemd `Environment=` / container secret) always wins over the file, so hosted deployments keep injecting secrets through the environment. `DATABASE_URL` and `DB_PASSWORD` live in the `0600` file and are redacted by `list` unless `--show-secrets`. In `list`, `-` means not set, or no default, and `(env)` marks a value from the environment of the shell you run it from; a server started elsewhere, such as by systemd, may not have it. Since the server reads the file itself, a systemd unit needs no `EnvironmentFile=` line ([Running the server under systemd](#running-the-server-under-systemd)). `ccas config set DATABASE_URL <url>` stores the URL literally (no shell-quoting needed) — only single-quote the `&` yourself if you intend to `source` the file in a POSIX shell. This is the *server*-bootstrap file; it is separate from the CLI client's [`config.conf`](#cli-config-file).
 
 ### DB-owned settings
 

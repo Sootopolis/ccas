@@ -809,12 +809,10 @@ object CliCommand {
 
   private val configList: Command[CliCommand] =
     Command("list", showSecretsOpt)
-      .withHelp("List known settings and current values (secrets redacted unless --show-secrets)")
-      .map(ConfigList.apply)
-
-  private val configShow: Command[CliCommand] =
-    Command("show", showSecretsOpt)
-      .withHelp("Alias for 'config list'")
+      .withHelp(
+        "List each setting's value and default. (env) marks a value from this shell's environment, which beats " +
+          "ccas.env; a server started elsewhere may not have it"
+      )
       .map(ConfigList.apply)
 
   private val configPath: Command[CliCommand] =
@@ -830,7 +828,7 @@ object CliCommand {
   private val configCmd: Command[CliCommand] =
     Command("config")
       .withHelp("Manage the local server-bootstrap config file (ccas.env)")
-      .subcommands(configGet, configSet, configUnset, configList, configShow, configPath, configInit)
+      .subcommands(configGet, configSet, configUnset, configList, configPath, configInit)
 
   /** zio-cli config for the `ccas` command tree. `finalCheckBuiltIn = false` works around a zio-cli 0.8.1 bug: with
     * the default `true`, `ccas <sub> --help` renders the FIRST subcommand's help (`server`) instead of the named one.

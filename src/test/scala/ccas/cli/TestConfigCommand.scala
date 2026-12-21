@@ -2,11 +2,12 @@ package ccas.cli
 
 import java.nio.file.{Files, Path}
 
+import com.typesafe.config.ConfigFactory
 import zio.{ExitCode, UIO, ZIO}
 import zio.http.Routes
 import zio.test.{assertTrue, Spec, TestAspect, TestConsole, ZIOSpecDefault}
 
-import ccas.server.config.ServerEnvFile
+import ccas.server.config.{ServerEnvDefaults, ServerEnvFile}
 
 /** Tests [[ConfigCommand]]'s handlers whole, each against a `ccas.env` in its own [[TempWiring]] directory, so what
   * they print, the exit code they return and what they leave in the file are pinned without reaching the developer's
@@ -26,6 +27,21 @@ object TestConfigCommand extends ZIOSpecDefault {
   /** What a command printed to stdout, as lines, however many prints it took. */
   private def outLines: UIO[List[String]] = TestConsole.output.map(_.mkString.linesIterator.toList)
 
+  // Made up, so these tests hold whatever application.conf ships.
+  private val defaults = ServerEnvDefaults.from(
+    ConfigFactory.parseString("""
+      server { port = 1234, port = ${?SERVER_PORT} }
+      pool = 5, pool = ${?DB_POOL_MAX}
+    """)
+  )
+
+  private def list(file: Path, environment: Map[String, String] = Map.empty, showSecrets: Boolean = false) =
+    ConfigCommand.list(file, defaults, environment)(showSecrets)
+
+  /** The printed row of each setting, split at its column gaps. */
+  private def cells: UIO[Map[String, List[String]]] =
+    outLines.map(_.map(_.split(" {2,}").toList).collect { case setting :: rest => setting -> rest }.toMap)
+
   private val url = "jdbc:postgresql://db.example/ccas?user=admin&password=hunter2"
 
   // Contact email, the JDBC-URL branch, the URL, Enter for the default port, Enter to save.
@@ -36,23 +52,39 @@ object TestConfigCommand extends ZIOSpecDefault {
       test("prints a set key's value, a secret's in full") {
         for {
           file <- seeded("DB_PASSWORD=hunter2\n")
-          code <- ConfigCommand.get(file)("DB_PASSWORD")
+          code <- ConfigCommand.get(file, defaults)("DB_PASSWORD")
           out  <- TestConsole.output
         } yield assertTrue(code == ExitCode.success, out == Vector("hunter2\n"))
       },
       test("a key that isn't set exits 2 and names it") {
         for {
           file <- envFile
-          code <- ConfigCommand.get(file)("SERVER_PORT")
+          code <- ConfigCommand.get(file, defaults)("DB_HOST")
           err  <- TestConsole.outputErr
-        } yield assertTrue(code == ExitCode(2), err == Vector("error: SERVER_PORT is not set\n"))
+        } yield assertTrue(code == ExitCode(2), err == Vector("error: DB_HOST is not set in ccas.env\n"))
+      },
+      test("get on an unset key names its default on stderr and prints nothing to stdout") {
+        for {
+          file <- envFile
+          code <- ConfigCommand.get(file, defaults)("SERVER_PORT")
+          out  <- TestConsole.output
+          err  <- TestConsole.outputErr
+        } yield assertTrue(
+          code == ExitCode(2),
+          out.isEmpty,
+          err == Vector("error: SERVER_PORT is not set in ccas.env (default 1234)\n")
+        )
       }
     ),
     test("a blank key exits 2 from get, set and unset, and writes nothing") {
       for {
         file <- envFile
         codes <- ZIO.collectAll(
-          List(ConfigCommand.get(file)("  "), ConfigCommand.set(file)("  ", "x"), ConfigCommand.unset(file)("  "))
+          List(
+            ConfigCommand.get(file, defaults)("  "),
+            ConfigCommand.set(file)("  ", "x"),
+            ConfigCommand.unset(file)("  ")
+          )
         )
         err   <- TestConsole.outputErr
         wrote <- exists(file)
@@ -179,29 +211,101 @@ object TestConfigCommand extends ZIOSpecDefault {
       test("masks secrets unless asked to show them") {
         for {
           file   <- seeded("DB_PASSWORD=hunter2\nCCAS_R2_SECRET_KEY=s3cr3t\nSERVER_PORT=9090\n")
-          _      <- ConfigCommand.list(file)(showSecrets = false)
-          masked <- outLines
+          _      <- list(file)
+          raw    <- outLines
+          masked <- cells
           _      <- TestConsole.clearOutput
-          _      <- ConfigCommand.list(file)(showSecrets = true)
-          shown  <- outLines
+          _      <- list(file, showSecrets = true)
+          shown  <- cells
         } yield assertTrue(
-          masked.contains("DB_PASSWORD=****"),
-          masked.contains("CCAS_R2_SECRET_KEY=****"),
-          masked.contains("SERVER_PORT=9090"),
-          !masked.exists(line => line.contains("hunter2") || line.contains("s3cr3t")),
-          shown.contains("DB_PASSWORD=hunter2"),
-          shown.contains("CCAS_R2_SECRET_KEY=s3cr3t")
+          masked.get("DB_PASSWORD").contains(List("****", "-")),
+          masked.get("CCAS_R2_SECRET_KEY").contains(List("****", "-")),
+          masked.get("SERVER_PORT").contains(List("9090", "1234")),
+          !raw.exists(line => line.contains("hunter2") || line.contains("s3cr3t")),
+          shown.get("DB_PASSWORD").contains(List("hunter2", "-")),
+          shown.get("CCAS_R2_SECRET_KEY").contains(List("s3cr3t", "-"))
         )
       },
-      test("shows a known key that isn't set as (unset), and keys it doesn't know under their own header") {
+      test("list shows a set key's value beside its default") {
+        for {
+          file <- seeded("SERVER_PORT=9090\n")
+          code <- list(file)
+          rows <- cells
+        } yield assertTrue(code == ExitCode.success, rows.get("SERVER_PORT").contains(List("9090", "1234")))
+      },
+      test("list shows a dash for an unset key's value, beside its default") {
+        for {
+          file <- envFile
+          _    <- list(file)
+          rows <- cells
+        } yield assertTrue(rows.get("SERVER_PORT").contains(List("-", "1234")))
+      },
+      test("list shows a dash for the default of a key that has none") {
+        for {
+          file <- seeded("DB_HOST=db.example\n")
+          _    <- list(file)
+          rows <- cells
+        } yield assertTrue(
+          rows.get("DB_HOST").contains(List("db.example", "-")),
+          rows.get("DB_NAME").contains(List("-", "-"))
+        )
+      },
+      test("list treats a blank value in the file as unset") {
+        for {
+          file <- seeded("SERVER_PORT=\n")
+          _    <- list(file)
+          rows <- cells
+        } yield assertTrue(rows.get("SERVER_PORT").contains(List("-", "1234")))
+      },
+      // At boot the file's value replaces a blank variable, but nothing else does: the server reads the blank.
+      test("list shows the file's value over a blank variable, and says a variable is blank when the file has none") {
+        for {
+          file <- seeded("DB_POOL_MAX=7\nDB_HOST=\n")
+          _    <- list(file, environment = Map("DB_POOL_MAX" -> " ", "SERVER_PORT" -> "", "DB_HOST" -> ""))
+          rows <- cells
+        } yield assertTrue(
+          rows.get("DB_POOL_MAX").contains(List("7", "5")),
+          rows.get("SERVER_PORT").contains(List("(blank) (env)", "1234")),
+          rows.get("DB_HOST").contains(List("(blank) (env)", "-"))
+        )
+      },
+      test("list marks a value from the environment, which wins over the file, and masks a secret that comes from it") {
+        for {
+          file <- seeded("DB_POOL_MAX=7\n")
+          _    <- list(file, environment = Map("DB_POOL_MAX" -> "9", "DB_PASSWORD" -> "hunter2", "HOME" -> "/home/x"))
+          raw  <- outLines
+          rows <- cells
+        } yield assertTrue(
+          rows.get("DB_POOL_MAX").contains(List("9 (env)", "5")),
+          rows.get("DB_PASSWORD").contains(List("**** (env)", "-")),
+          !raw.exists(_.contains("hunter2")),
+          !rows.contains("HOME")
+        )
+      },
+      test("list puts one header row first, and keys it doesn't know under their own heading last") {
         for {
           file <- seeded("MY_SETTING=x\n")
-          code <- ConfigCommand.list(file)(showSecrets = false)
+          _    <- list(file)
           out  <- outLines
         } yield assertTrue(
-          code == ExitCode.success,
-          out.contains("SERVER_PORT=(unset)"),
-          out.takeRight(2) == List("# Other keys set in the file:", "MY_SETTING=x")
+          out.headOption.exists(_.split(" +").toList == List("SETTING", "VALUE", "DEFAULT")),
+          out.count(_.startsWith("SETTING ")) == 1,
+          out.takeRight(2).map(_.split(" {2,}").toList) ==
+            List(List("# Other keys set in the file:"), List("MY_SETTING", "x", "-"))
+        )
+      },
+      test("list lines its columns up, a value too long for its column aside") {
+        val long = "https://" + "a" * 60
+        for {
+          file <- seeded(s"CCAS_R2_ENDPOINT=$long\nSERVER_PORT=9090\n")
+          _    <- list(file)
+          out  <- outLines
+          defaultAt = out.headOption.fold(-1)(_.indexOf("DEFAULT"))
+          rows      = out.drop(1).filter(line => line.nonEmpty && !line.startsWith("#") && !line.contains(long))
+        } yield assertTrue(
+          defaultAt > 0 && defaultAt < 80,
+          rows.nonEmpty,
+          rows.forall(line => line.charAt(defaultAt) != ' ' && line.charAt(defaultAt - 1) == ' ')
         )
       }
     ),

@@ -7,9 +7,9 @@ Commands:
   set    Set a value in the server config file (written 0600); warns on an
          unknown key
   unset  Remove a value from the server config file
-  list   List known settings and current values (secrets redacted unless
-         --show-secrets)
-  show   Alias for 'config list'
+  list   List each setting's value and default. (env) marks a value from this
+         shell's environment, which beats ccas.env; a server started elsewhere
+         may not have it
   path   Print the server config file path
   init   Interactive wizard to create the server config file (ccas.env)
 

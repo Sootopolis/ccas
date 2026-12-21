@@ -9,7 +9,7 @@ import ccas.cli.config.CliConfig
 import ccas.cli.serve.{Detach, HealthProbe, ServerList, ServerStatus, ServerStop}
 import ccas.info.BuildInfo
 import ccas.server.{BootGuard, CcasServer}
-import ccas.server.config.ServerEnvOverlay
+import ccas.server.config.{ServerEnvDefaults, ServerEnvOverlay}
 import ccas.utils.config.Settings
 import ccas.utils.errors.safeMessage
 
@@ -107,12 +107,13 @@ object Main extends ZIOAppDefault {
         currentClubOption = cfg.currentClubOption,
         server = defaultServer
       )
-    case CliCommand.ConfigGet(key)      => ConfigCommand.get(wiring.serverEnvFile)(key)
-    case CliCommand.ConfigSet(key, v)   => ConfigCommand.set(wiring.serverEnvFile)(key, v)
-    case CliCommand.ConfigUnset(key)    => ConfigCommand.unset(wiring.serverEnvFile)(key)
-    case CliCommand.ConfigList(secrets) => ConfigCommand.list(wiring.serverEnvFile)(secrets)
-    case CliCommand.ConfigPath          => ConfigCommand.path(wiring.serverEnvFile)
-    case CliCommand.ConfigInit          => ConfigCommand.init(wiring.serverEnvFile)
+    case CliCommand.ConfigGet(key)    => ServerEnvDefaults.load.flatMap(ConfigCommand.get(wiring.serverEnvFile, _)(key))
+    case CliCommand.ConfigSet(key, v) => ConfigCommand.set(wiring.serverEnvFile)(key, v)
+    case CliCommand.ConfigUnset(key)  => ConfigCommand.unset(wiring.serverEnvFile)(key)
+    case CliCommand.ConfigList(secrets) =>
+      ServerEnvDefaults.load.flatMap(ConfigCommand.list(wiring.serverEnvFile, _, sys.env)(secrets))
+    case CliCommand.ConfigPath => ConfigCommand.path(wiring.serverEnvFile)
+    case CliCommand.ConfigInit => ConfigCommand.init(wiring.serverEnvFile)
     case other: CliCommand.ServerCommand =>
       Dispatcher.dispatch(wiring)(other, cfg.currentClubOption, defaultServer)
   }
