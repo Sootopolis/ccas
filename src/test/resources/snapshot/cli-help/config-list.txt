@@ -1,6 +1,7 @@
 Usage: ccas config list [options]
 
-List known settings and current values (secrets redacted unless --show-secrets)
+List each setting's value and default. (env) marks a value from this shell's
+environment, which beats ccas.env; a server started elsewhere may not have it
 
 Options:
   --show-secrets  Reveal secret values (DATABASE_URL, DB_PASSWORD,

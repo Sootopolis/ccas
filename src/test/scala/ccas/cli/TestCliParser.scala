@@ -86,6 +86,9 @@ object TestCliParser extends ZIOSpecDefault {
     test("config list defaults --show-secrets to false") {
       parsed("config", "list").map(c => assertTrue(c.contains(CliCommand.ConfigList(false))))
     },
+    test("config show is refused") {
+      parse("config", "show").either.map(shown => assertTrue(shown.isLeft))
+    },
     test("config list --show-secrets parses the flag") {
       parsed("config", "list", "--show-secrets").map(c => assertTrue(c.contains(CliCommand.ConfigList(true))))
     },

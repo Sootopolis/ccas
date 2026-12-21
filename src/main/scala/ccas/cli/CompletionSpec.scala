@@ -185,12 +185,11 @@ object CompletionSpec {
     Leaf(List("settings", "unset"), List(server), List(server), SettingKey),
     // `config` is local (no --server): it edits the local ccas.env file. get/set/unset take an env-var-name positional
     // we complete from ServerEnvKeys.all, and set a value after it; --show-secrets is a boolean (not a value flag), so
-    // list/show keep empty valueFlags.
+    // list keeps empty valueFlags.
     Leaf(List("config", "get"), Nil, Nil, EnvKey),
     Leaf(List("config", "set"), Nil, Nil, EnvSetting),
     Leaf(List("config", "unset"), Nil, Nil, EnvKey),
     Leaf(List("config", "list"), List("--show-secrets"), Nil, NoArgs),
-    Leaf(List("config", "show"), List("--show-secrets"), Nil, NoArgs),
     Leaf(List("config", "path"), Nil, Nil, NoArgs),
     Leaf(List("config", "init"), Nil, Nil, NoArgs),
     Leaf(List("completion"), List("--help"), Nil, Shell)
@@ -204,7 +203,7 @@ object CompletionSpec {
     Group("club", List("add", "remove", "list", "show")),
     Group("admin", List("club-data", "match-ref")),
     Group("settings", List("list", "set", "unset")),
-    Group("config", List("get", "set", "unset", "list", "show", "path", "init"))
+    Group("config", List("get", "set", "unset", "list", "path", "init"))
   )
 
   /** Top-level subcommand names, in tree order (matches `CliCommand.command(...).subcommands`). */

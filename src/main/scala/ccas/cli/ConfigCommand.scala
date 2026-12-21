@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 
 import zio.{Console, ExitCode, Task, UIO, ZIO}
 
-import ccas.server.config.{ServerEnvFile, ServerEnvKeys}
+import ccas.server.config.{ServerEnvDefaults, ServerEnvFile, ServerEnvKeys}
 import ccas.utils.YesNo
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
@@ -13,15 +13,15 @@ import ccas.utils.sql.PostgresClient
   * which [[ccas.server.config.ServerEnvOverlay]] applies at boot: the one each is handed, a [[CliWiring]]'s
   * `serverEnvFile` (`~/.config/ccas/ccas.env` outside tests). Modelled on [[UseClub]]: each entry point returns a
   * `UIO[ExitCode]` (0 ok / 2 usage error / 1 I/O failure), prints results to stdout and errors to stderr. The keys
-  * [[ccas.server.config.ServerEnvKeys]] marks secret are redacted by `list`/`show` unless `--show-secrets`, and always
+  * [[ccas.server.config.ServerEnvKeys]] marks secret are redacted by `list` unless `--show-secrets`, and always
   * in the `set` echo; `get` of a single explicitly-named key prints the raw value.
   */
 object ConfigCommand {
 
-  def get(file: Path)(key: String): UIO[ExitCode] = {
+  def get(file: Path, defaults: ServerEnvDefaults)(key: String): UIO[ExitCode] = {
     val k = key.trim
     if (k.isEmpty) { blankKeyError }
-    else { ServerEnvFile.get(file, k).foldZIO(ioError, printGet(k, _)) }
+    else { ServerEnvFile.get(file, k).foldZIO(ioError, printGet(k, _, defaults.of(k))) }
   }
 
   def set(file: Path)(key: String, value: String): UIO[ExitCode] = {
@@ -50,8 +50,14 @@ object ConfigCommand {
     else { ServerEnvFile.unset(file, k).foldZIO(ioError, printUnset(k, _)) }
   }
 
-  def list(file: Path)(showSecrets: Boolean): UIO[ExitCode] =
-    ServerEnvFile.readMap(file).foldZIO(ioError, printList(_, showSecrets))
+  /** Each setting's value and default. `environment` is this process's, whose variables beat the file at boot. */
+  def list(file: Path, defaults: ServerEnvDefaults, environment: Map[String, String])(
+    showSecrets: Boolean
+  ): UIO[ExitCode] =
+    ServerEnvFile.readMap(file).foldZIO(
+      ioError,
+      stored => Console.printLine(listing(stored, defaults, environment, showSecrets)).orDie.as(ExitCode.success)
+    )
 
   def path(file: Path): UIO[ExitCode] = Console.printLine(file.toString).orDie.as(ExitCode.success)
 
@@ -59,10 +65,12 @@ object ConfigCommand {
 
   // --- single-key handlers ---
 
-  private def printGet(key: String, value: Option[String]): UIO[ExitCode] =
-    value match {
-      case Some(v) => Console.printLine(v).orDie.as(ExitCode.success)
-      case None    => Console.printLineError(s"error: $key is not set").orDie.as(ExitCode(2))
+  private def printGet(key: String, valueOption: Option[String], defaultOption: Option[String]): UIO[ExitCode] =
+    valueOption match {
+      case Some(value) => Console.printLine(value).orDie.as(ExitCode.success)
+      case None =>
+        val default = defaultOption.fold("")(d => s" (default $d)")
+        Console.printLineError(s"error: $key is not set in ccas.env$default").orDie.as(ExitCode(2))
     }
 
   private def printUnset(key: String, removed: Boolean): UIO[ExitCode] =
@@ -96,23 +104,57 @@ object ConfigCommand {
         .fold(msg => Console.printLineError(s"warning: $msg (writing anyway)").orDie, _ => ZIO.unit)
     }
 
-  private def printList(map: Map[String, String], showSecrets: Boolean): UIO[ExitCode] = {
-    def display(name: String, v: String): String = if (showSecrets) { v }
-    else { ServerEnvKeys.redact(name, v) }
-    def line(name: String): String = s"$name=${map.get(name).fold("(unset)")(display(name, _))}"
-    // Known keys grouped under a `# <domain>` header (registry order within each domain); domains separated by a blank.
-    val knownSections = ServerEnvKeys.grouped.map { case (domain, keys) =>
-      (s"# ${domain.label}" :: keys.map(k => line(k.name))).mkString("\n")
+  // --- list ---
+
+  private final case class Row(setting: String, value: String, default: String)
+
+  private val Header = Row("SETTING", "VALUE", "DEFAULT")
+
+  private val Absent = "-"
+
+  // A longer value, such as a URL, runs past its column rather than pushing every other row's default off the screen.
+  private val WidestAligned = 24
+
+  /** A header row, then the known keys under a `# <domain>` line each (registry order within a domain), then the keys
+    * in the file that no setting reads.
+    */
+  private def listing(
+    stored: Map[String, String],
+    defaults: ServerEnvDefaults,
+    environment: Map[String, String],
+    showSecrets: Boolean
+  ): String = {
+    def display(name: String, value: String): String =
+      if (showSecrets) { value }
+      else { ServerEnvKeys.redact(name, value) }
+    // As at boot: a value in the environment beats the file's, and one in the file beats a blank in either. A variable
+    // left blank with nothing in the file still hides the default: the server reads the blank.
+    def valueOf(name: String): String = {
+      val exportedOption = environment.get(name)
+      val storedOption   = stored.get(name).filter(_.trim.nonEmpty)
+      (exportedOption, storedOption) match {
+        case (Some(exported), _) if exported.trim.nonEmpty => s"${display(name, exported)} (env)"
+        case (_, Some(value))                              => display(name, value)
+        case (Some(_), None)                               => "(blank) (env)"
+        case (None, None)                                  => Absent
+      }
     }
-    val knownNames = ServerEnvKeys.all.map(_.name).toSet
-    val otherLines = map.view.filterKeys(!knownNames(_)).toList.sortBy(_._1).map { case (name, v) =>
-      s"$name=${display(name, v)}"
-    }
-    val otherSection =
-      if (otherLines.nonEmpty) { List(("# Other keys set in the file:" :: otherLines).mkString("\n")) }
-      else { Nil }
-    val output = (knownSections ::: otherSection).mkString("\n\n")
-    Console.printLine(output).orDie.as(ExitCode.success)
+    def row(name: String): Row = Row(
+      setting = name,
+      value = valueOf(name),
+      default = defaults.of(name).getOrElse(Absent)
+    )
+    val known = ServerEnvKeys.grouped.map { case (domain, keys) => domain.label -> keys.map(key => row(key.name)) }
+    val unknownNames = stored.keys.toList.filter(ServerEnvKeys.byName(_).isEmpty).sorted
+    val unknown      = Option.when(unknownNames.nonEmpty)("Other keys set in the file:" -> unknownNames.map(row))
+    val sections     = known ++ unknown
+    val rows         = Header :: sections.flatMap { case (_, sectionRows) => sectionRows }
+    val settingWidth = rows.map(_.setting.length).max
+    val valueWidth   = rows.map(_.value.length).filter(_ <= WidestAligned).max
+    def line(row: Row): String =
+      s"${row.setting.padTo(settingWidth, ' ')}  ${row.value.padTo(valueWidth, ' ')}  ${row.default}"
+    val blocks = sections.map { case (label, sectionRows) => (s"# $label" :: sectionRows.map(line)).mkString("\n") }
+    (line(Header) :: blocks).mkString("\n\n")
   }
 
   // --- init wizard ---
