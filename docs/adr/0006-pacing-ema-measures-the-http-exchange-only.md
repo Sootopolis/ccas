@@ -1,6 +1,6 @@
 # The pacing EMA measures the HTTP exchange and nothing else
 
-**Status:** Accepted, 2026-08-14 (#216). Refines [0012](0012-gate-based-adaptive-throttle.md).
+**Status:** Accepted, 2026-08-14 (#216). Refines [0012](0012-gate-based-adaptive-throttle.md). Amended by [0040](0040-refusals-lengthen-the-request-spacing.md) (#670): `emaDelay` no longer waits for a sample.
 
 ## Context
 
@@ -20,4 +20,4 @@ Do **not** "simplify" this by moving the EMA update next to the exchange it now 
 
 - **`client_stats.latency_*` changes meaning at this commit.** It is read as API latency and follows the EMA, so rows before the change include the storage write and rows after it do not. Nothing in the table marks the boundary — a marker column would be carried forever to explain a one-off correction. Date it off the deploy, and distrust any latency regression that straddles it.
 - **`client_stats.active_ms` deliberately keeps the wider `rawGet` window.** An active slot *is* held across the cache write, and narrowing it would understate utilisation.
-- **A genuine 0 ms sample is now reachable**, because `Duration.toMillis` truncates. So "have we sampled yet" is `lastEmaSampleAt`, never `responseTimeEma > 0`. Both `emaDelay` and `updateResponseTimeEma` gate on the timestamp, so an EMA of 0 falls through to the `min-request-delay-ms` floor instead of disabling pacing. Full recovery resets the two fields together, which is what keeps that flag honest.
+- **A genuine 0 ms sample is now reachable**, because `Duration.toMillis` truncates. So "have we sampled yet" is `lastEmaSampleAt`, never `responseTimeEma > 0`. `updateResponseTimeEma` gates on the timestamp. `emaDelay` needs no gate: an EMA of 0, sampled or not, falls through to the request spacing instead of disabling pacing. Full recovery resets the two fields together, which is what keeps that flag honest.

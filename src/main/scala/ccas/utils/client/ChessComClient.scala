@@ -21,14 +21,14 @@ import ccas.utils.sql.PostgresClient
   *
   * Wraps a zio-http `Client` from [[HttpClientLayer]] and adds, in layers: a single-permit gate admitting requests
   * against `currentMax`, so a throttle-down takes effect at once; EMA-based pacing with a `min-request-delay-ms`
-  * floor; a rolling failure window that drops `currentMax` to 1, an immediate hard throttle on a Cloudflare 403, and
+  * floor that refusals raise; a rolling failure window that drops `currentMax` to 1, an immediate hard throttle on a Cloudflare 403, and
   * a generation-gated ladder walking permits back up; separate retry schedules for 429, Cloudflare 403, connection
   * errors and gateway 5xx, with non-Cloudflare 403, 404 and other 5xx never retried; a [[ServerErrorStreak]] that
   * turns 5xx across many URLs into an outage; response caching via [[getResult]], which returns a [[FetchResult]]
   * and defers body load and decode; and a daemon fiber flushing cumulative `client_stats` whenever they change, with
   * a final flush in the scope finaliser.
   *
-  * Rationale: ADRs 0012 (throttle), 0006 (what the EMA measures), 0007 (caching) and 0032 (server errors), in
+  * Rationale: ADRs 0012 (throttle), 0006 (what the EMA measures), 0007 (caching), 0032 (server errors) and 0040 (request spacing), in
   * `docs/adr/`. Configured from the `chess-com-client` section of [[Settings]] by [[ChessComClient.live]].
   */
 final class ChessComClient(
@@ -89,7 +89,9 @@ final class ChessComClient(
   private def recordFetchFailure(url: URL, error: Throwable): UIO[Unit] = {
     val (errorType, msg, body, logIt) = error match {
       case e: HttpStatusException =>
-        (e.getClass.getSimpleName, Some(e.statusCode.toString), Some(e.responseBody), ZIO.unit)
+        // A 429's page is 1.3 MB and differs every time, so a body for each filled the store (ADR 0040).
+        val bodyOption = Option.when(e.statusCode != Status.TooManyRequests.code)(e.responseBody)
+        (e.getClass.getSimpleName, Some(e.statusCode.toString), bodyOption, ZIO.unit)
       case e: JsonDecodingException =>
         (e.getClass.getSimpleName, Option(e.getMessage), e.responseBody, logUnreadable(url, e))
       case other => (other.getClass.getSimpleName, Option(other.getMessage), None, ZIO.unit)
@@ -148,7 +150,7 @@ final class ChessComClient(
         val cfChallenge = isCloudflareChallenge(response, string)
         val errorBody   = if (cfChallenge) ApiResponseBody.CfCanonicalBody else string
         val outcomeEffect =
-          if (cfChallenge) throttleDown(config.cfCooldown)
+          if (cfChallenge) throttleDown(config.cfCooldown, lengthenSpacing = false)
           else recordOutcome(response.status != Status.TooManyRequests)
         // A 429 or a challenge may come from in front of Chess.com, so neither shows its servers answering (#579).
         val answered     = !cfChallenge && response.status != Status.TooManyRequests && !response.status.isServerError
@@ -527,27 +529,22 @@ final class ChessComClient(
     } yield active < state.currentMax.toInt)
       .repeat(Schedule.spaced(10.millis) && Schedule.recurWhile(!_)).unit
 
-  /** Space this request off the previous one. Gated on `lastEmaSampleAt`, which is the actual "have we sampled yet"
-    * flag — `responseTimeEma > 0` reads as one only while a genuine zero is unreachable, and #216 made it reachable:
-    * the window is now the HTTP exchange alone, and `Duration.toMillis` truncates, so a sub-millisecond exchange
-    * samples 0. Gating on the value would then skip the delay entirely — including the `min-request-delay-ms` floor,
-    * whose whole job is to stop us bursting when responses are unusually fast. An EMA of 0 with a sample behind it
-    * is a real measurement and falls through to the floor, which is what `math.max` below is for.
+  /** Space this request off the previous one, by the average response time per permit or the request spacing, whichever
+    * is longer. Until a request has succeeded the average is 0 and the spacing alone applies: a client that is only
+    * ever refused still has to slow down.
     */
   private def emaDelay: Task[Unit] =
     ZIO.whenDiscard(config.maxPermits > 1) {
-      stateRef.get.flatMap { state =>
-        ZIO.whenDiscard(state.lastEmaSampleAt > 0L) {
-          val targetDelay = math.max((state.responseTimeEma / state.currentMax).toLong, config.minRequestDelayMs)
-          for {
-            now  <- Clock.currentTime(TimeUnit.MILLISECONDS)
-            last <- lastRequestRef.get
-            gap = now - last
-            _ <- ZIO.whenDiscard(gap < targetDelay)(ZIO.sleep((targetDelay - gap).millis))
-            _ <- Clock.currentTime(TimeUnit.MILLISECONDS).flatMap(lastRequestRef.set)
-          } yield ()
-        }
-      }
+      for {
+        state <- stateRef.get
+        now   <- Clock.currentTime(TimeUnit.MILLISECONDS)
+        last  <- lastRequestRef.get
+        spacing     = state.spacing.at(now, config.minRequestDelayMs)
+        targetDelay = math.max(state.responseTimeEma / state.currentMax, spacing).toLong
+        gap         = now - last
+        _ <- ZIO.whenDiscard(gap < targetDelay)(ZIO.sleep((targetDelay - gap).millis))
+        _ <- Clock.currentTime(TimeUnit.MILLISECONDS).flatMap(lastRequestRef.set)
+      } yield ()
     }
 
   /** Wall-clock EMA update: `alpha = 1 - exp(-dt / emaTauMs)`, so an outlier decays in real time. `dt` is
@@ -589,13 +586,19 @@ final class ChessComClient(
         state.currentMax > 1 &&
         failureRate(newOutcomes) > config.failureThreshold
       (shouldThrottle, state.copy(outcomes = newOutcomes))
-    }.flatMap(shouldThrottle => ZIO.whenDiscard(shouldThrottle)(throttleDown()))
+    }.flatMap { shouldThrottle =>
+      ZIO.whenDiscard(shouldThrottle)(throttleDown(config.cooldown, lengthenSpacing = true))
+    }
 
   /** Drop the effective concurrency limit to 1 and schedule drain-then-recover. Clears the outcome window and sets
-    * coolingDown to prevent cascading reductions. The `cooldown` parameter controls how long to wait after in-flight
-    * requests have drained before attempting recovery.
+    * coolingDown to prevent cascading reductions.
+    *
+    * @param cooldown
+    *   how long recovery waits once in-flight requests have drained
+    * @param lengthenSpacing
+    *   true for refusals; a Cloudflare challenge says nothing about rate
     */
-  private def throttleDown(cooldown: Duration = config.cooldown): Task[Unit] =
+  private def throttleDown(cooldown: Duration, lengthenSpacing: Boolean): Task[Unit] =
     Clock.currentTime(TimeUnit.MILLISECONDS).flatMap { now =>
       ZIO.uninterruptibleMask { restore =>
         for {
@@ -603,34 +606,39 @@ final class ChessComClient(
             if (state.currentMax <= 1) {
               (None, state)
             } else {
-              val newGen = state.generation + 1
+              val spacing =
+                if (lengthenSpacing) state.spacing.lengthened(now, config.minRequestDelayMs)
+                else state.spacing
               val newState = state.copy(
                 currentMax = 1,
-                generation = newGen,
+                generation = state.generation + 1,
                 outcomes = Vector.empty,
                 coolingDown = true,
                 throttledSince = Some(now),
-                tierEnteredAt = Some(now)
+                tierEnteredAt = Some(now),
+                spacing = spacing
               )
-              (Some((state.currentMax, newGen)), newState)
+              (Some(ChessComClient.Transition(state, newState)), newState)
             }
           }
-          _ <- ZIO.foreachDiscard(transitionOption) { case (oldMax, gen) =>
-            applyThrottle(oldMax, gen, cooldown, restore)
+          _ <- ZIO.foreachDiscard(transitionOption) { step =>
+            val message =
+              s"Rate limit throttle: ${step.before.currentMax} \u2192 1 permit${spacingSuffix(step.after, now)}"
+            applyThrottle(message, step.after.generation, cooldown, restore)
           }
         } yield ()
       }
     }
 
   private def applyThrottle(
-    oldMax: Long,
+    message: String,
     gen: Long,
     cooldown: Duration,
     restore: ZIO.InterruptibilityRestorer
   ): Task[Unit] =
     for {
       _     <- statsRef.update(_.incThrottleDowns)
-      _     <- ProgressDisplay.sourced("rate-limit")(ZIO.logWarning(s"Rate limit throttle: $oldMax \u2192 1 permit"))
+      _     <- ProgressDisplay.global("rate-limit")(ZIO.logWarning(message))
       fiber <- restore(scheduleRecovery(gen, cooldown)).forkDaemon
       // Interrupt-and-replace so at most one recovery fiber is ever retained: a fresh throttle-down supersedes any
       // in-flight recovery (the older one is already a generation-stale no-op — see the `generation` guard in
@@ -640,15 +648,15 @@ final class ChessComClient(
       _    <- ZIO.foreachDiscard(prev)(_.interruptFork)
     } yield ()
 
-  /** Drain in-flight requests, sleep for the cooldown, then step `currentMax` up one recovery tier — or back down
-    * one, if the failure rate is still above threshold. Enforces `minTierObservation` so a tier is tested under real
-    * load before promotion, clears the outcome window and `tierEnteredAt` on each step, holds `coolingDown` until
-    * permits reach `maxPermits`, and resets the EMA on full recovery. Why each of those:
-    * `docs/adr/0012-gate-based-adaptive-throttle.md`.
+  /** Wait out the requests a higher limit let in, sleep for the cooldown, then step `currentMax` up one recovery tier,
+    * or back down one, lengthening the request spacing, if the failure rate is still above threshold. Enforces
+    * `minTierObservation` so a tier is tested under real load before promotion, clears the outcome window and
+    * `tierEnteredAt` on each step, holds `coolingDown` until permits reach `maxPermits`, and resets the EMA on full
+    * recovery. Why each of those: `docs/adr/0012-gate-based-adaptive-throttle.md`.
     */
   private def scheduleRecovery(generation: Long, cooldown: Duration): Task[Unit] =
     for {
-      _ <- activeRef.get.repeat(Schedule.spaced(200.millis) && Schedule.recurWhile(_ > 1)).unit
+      _ <- awaitExcessDrained
       _ <- ZIO.sleep(cooldown)
       _ <- stateRef.get.flatMap { state =>
         state.tierEnteredAt match {
@@ -664,15 +672,17 @@ final class ChessComClient(
       option <- stateRef.modify { state =>
         if (state.generation != generation) (None, state)
         else if (failureRate(state.outcomes) > config.failureThreshold) {
-          val dropTo   = config.previousTier(state.currentMax)
-          val newState = state.copy(currentMax = dropTo, outcomes = Vector.empty, tierEnteredAt = Some(now))
-          (Some((state.currentMax, dropTo, generation, 0L)), newState)
+          val dropTo = config.previousTier(state.currentMax)
+          val newState = state.copy(
+            currentMax = dropTo,
+            outcomes = Vector.empty,
+            tierEnteredAt = Some(now),
+            spacing = state.spacing.lengthened(now, config.minRequestDelayMs)
+          )
+          (Some(ChessComClient.Transition(state, newState)), newState)
         } else {
           val newMax         = config.nextTier(state.currentMax)
           val fullyRecovered = newMax == config.maxPermits
-          val throttleDuration =
-            if (fullyRecovered) state.throttledSince.fold(0L)(now - _)
-            else 0L
           val newState = state.copy(
             currentMax = newMax,
             coolingDown = !fullyRecovered,
@@ -682,28 +692,43 @@ final class ChessComClient(
             responseTimeEma = if (fullyRecovered) 0.0 else state.responseTimeEma,
             lastEmaSampleAt = if (fullyRecovered) 0L else state.lastEmaSampleAt
           )
-          (Some((state.currentMax, newMax, generation, throttleDuration)), newState)
+          (Some(ChessComClient.Transition(state, newState)), newState)
         }
       }
-      _ <- ZIO.foreachDiscard(option) { case (oldMax, newMax, gen, throttleDuration) =>
-        ZIO.whenDiscard(throttleDuration > 0)(statsRef.update(_.addThrottled(throttleDuration))) *> {
-          if (newMax == oldMax) {
-            scheduleRecovery(gen, cooldown)
-          } else if (newMax < oldMax) {
-            ProgressDisplay.sourced("rate-limit")(
-              ZIO.logWarning(s"Rate limit dropping back: $oldMax \u2192 $newMax permit(s)")
-            ) *>
-              scheduleRecovery(gen, cooldown)
-          } else {
-            val msg =
-              if (newMax == config.maxPermits) "Rate limit throttle lifted"
-              else s"Rate limit easing: $oldMax \u2192 $newMax permits"
-            ProgressDisplay.sourced("rate-limit")(ZIO.logInfo(msg)) *>
-              ZIO.unlessDiscard(newMax == config.maxPermits)(scheduleRecovery(gen, cooldown))
-          }
+      _ <- ZIO.foreachDiscard(option) { step =>
+        val oldMax    = step.before.currentMax
+        val newMax    = step.after.currentMax
+        val suffix    = spacingSuffix(step.after, now)
+        val recovered = newMax == config.maxPermits
+        val recordThrottled = ZIO.foreachDiscard(step.before.throttledSince) { since =>
+          statsRef.update(_.addThrottled(now - since))
         }
+        val log =
+          if (newMax == oldMax) { ZIO.logWarning(s"Rate limit still in force: $newMax permit(s)$suffix") }
+          else if (newMax < oldMax) {
+            ZIO.logWarning(s"Rate limit dropping back: $oldMax \u2192 $newMax permit(s)$suffix")
+          } else if (recovered) { ZIO.logInfo(s"Rate limit throttle lifted$suffix") }
+          else { ZIO.logInfo(s"Rate limit easing: $oldMax \u2192 $newMax permits$suffix") }
+        ZIO.whenDiscard(recovered)(recordThrottled) *>
+          ProgressDisplay.global("rate-limit")(log) *>
+          ZIO.whenDiscard(!recovered)(scheduleRecovery(generation, cooldown))
       }
     } yield ()
+
+  /** Wait until no more requests are in flight than the current limit allows, which the gate guarantees will come:
+    * until then it admits none but one it was already pacing. Waiting for fewer would never end under a busy job (#670).
+    */
+  private def awaitExcessDrained: Task[Unit] =
+    activeRef.get
+      .zipWith(stateRef.get)(_ > _.currentMax)
+      .repeat(Schedule.spaced(200.millis) && Schedule.recurWhile(identity))
+      .unit
+
+  /** What a rate-limit line adds while refusals keep requests further apart than the configured minimum. */
+  private def spacingSuffix(state: ChessComClient.ThrottleState, now: Long): String = {
+    val spacing = state.spacing.at(now, config.minRequestDelayMs).toLong // cut, as `emaDelay` does
+    if (spacing > config.minRequestDelayMs) s", requests at least $spacing ms apart" else ""
+  }
 
   private val CfChallengeMarker = "/cdn-cgi/challenge-platform/"
 
@@ -808,8 +833,12 @@ object ChessComClient {
     throttledSince: Option[Long] = None,
     tierEnteredAt: Option[Long] = None,
     responseTimeEma: Double = 0.0,
-    lastEmaSampleAt: Long = 0L
+    lastEmaSampleAt: Long = 0L,
+    spacing: RequestSpacing = RequestSpacing.Shortest
   )
+
+  /** One change of the concurrency limit, for what has to be logged and counted after it. */
+  private final case class Transition(before: ThrottleState, after: ThrottleState)
 
   /** @param recoveryTiers
     *   Strictly-increasing permit counts (all >= 2) that define the recovery ladder. Throttle-down always drops to 1;
@@ -841,7 +870,7 @@ object ChessComClient {
     * @param minSampleSize
     *   Minimum outcomes in the window before the failure rate is evaluated.
     * @param minRequestDelayMs
-    *   Hard floor on inter-request spacing in milliseconds, applied inside `emaDelay`. 0 disables it.
+    *   Least inter-request spacing in milliseconds, which refusals lengthen ([[RequestSpacing]]). 0 disables both.
     * @param minTierObservation
     *   Minimum wall-clock time at a recovery tier before it is evaluated for promotion.
     * @param emaTauMs

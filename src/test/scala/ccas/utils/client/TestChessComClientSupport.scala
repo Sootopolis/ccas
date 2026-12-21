@@ -43,6 +43,7 @@ object TestChessComClientSupport {
     retryBase: Duration = 10.millis,
     failureWindowSize: Int = 20,
     failureThreshold: Double = 0.2,
+    minSampleSize: Int = 10,
     recoveryTiers: Option[Vector[Int]] = None,
     max429Retries: Int = 5,
     maxCfRetries: Int = 2,
@@ -56,12 +57,13 @@ object TestChessComClientSupport {
     (ChessComClient, Ref[ChessComClient.ThrottleState], Ref[ClientStatsAccumulator])
   ] =
     for {
-      pgClient         <- ZIO.service[PostgresClient]
-      bodyStore        <- ZIO.service[BodyStore]
-      stateRef         <- Ref.make(ChessComClient.ThrottleState(permits, 0, Vector.empty))
-      activeRef        <- Ref.make(0)
-      rateLimitGate    <- Semaphore.make(1)
-      lastReqRef       <- Ref.make(0L)
+      pgClient      <- ZIO.service[PostgresClient]
+      bodyStore     <- ZIO.service[BodyStore]
+      stateRef      <- Ref.make(ChessComClient.ThrottleState(permits, 0, Vector.empty))
+      activeRef     <- Ref.make(0)
+      rateLimitGate <- Semaphore.make(1)
+      // As on a real clock, where 0 is long ago: the `TestClock` starts at 0, which would make a first request wait.
+      lastReqRef       <- Ref.make(-86400000L)
       streakRef        <- Ref.make(ServerErrorStreak.answered)
       recoveryFiberRef <- Ref.make(Option.empty[Fiber.Runtime[Throwable, Unit]])
       // Mirror `ChessComClient.live`: interrupt the in-flight recovery fiber when the scope closes, so a throttled
@@ -83,7 +85,7 @@ object TestChessComClientSupport {
         maxServerErrorRetries = 2,
         failureWindowSize = failureWindowSize,
         failureThreshold = failureThreshold,
-        minSampleSize = 10,
+        minSampleSize = minSampleSize,
         minRequestDelayMs = minRequestDelayMs,
         minTierObservation = minTierObservation,
         emaTauMs = emaTauMs

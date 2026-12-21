@@ -197,7 +197,7 @@ Optional overrides, with their defaults in [`application.conf`](src/main/resourc
 | `DB_POOL_CONNECTION_TIMEOUT` / `DB_POOL_IDLE_TIMEOUT` / `DB_POOL_MAX_LIFETIME` / `DB_POOL_KEEPALIVE_TIME` | HikariCP timeouts, in ms |
 | `CHESS_COM_API_COOLDOWN_SECONDS` | Backoff cooldown after rate limiting (Cloudflare has its own, `CHESS_COM_API_CF_COOLDOWN_SECONDS`) |
 
-API fan-out has no permit variable of its own: the in-flight ceiling is the **last `CHESS_COM_API_RECOVERY_TIERS` entry**, between which the gate moves with observed success ([ADR 0012](docs/adr/0012-gate-based-adaptive-throttle.md)), and fan-out is then capped again against the DB pool ([ADR 0004](docs/adr/0004-api-fan-out-concurrency-cap.md)). `ccas config list` shows every tunable parameter and its default.
+API fan-out has no permit variable of its own: the in-flight ceiling is the **last `CHESS_COM_API_RECOVERY_TIERS` entry**, between which the gate moves with observed success ([ADR 0012](docs/adr/0012-gate-based-adaptive-throttle.md)). `CHESS_COM_API_MIN_REQUEST_DELAY_MS` is the least time between requests, which refusals lengthen for a while ([ADR 0040](docs/adr/0040-refusals-lengthen-the-request-spacing.md)). Fan-out is then capped again against the DB pool ([ADR 0004](docs/adr/0004-api-fan-out-concurrency-cap.md)). `ccas config list` shows every tunable parameter and its default.
 
 Running against Neon, where a compute suspends when idle, has its own page: [`docs/neon.md`](docs/neon.md) covers the pool settings that let it, and backups.
 

@@ -190,9 +190,15 @@ Server errors come in two kinds. A 502 hits many different URLs at once and is g
 
 ### Rate limits are unpublished
 
-Parallel bursts draw 429s. Cloudflare sometimes answers with a challenge 403, which says nothing about the resource; other 403s are permanent ([0012](adr/0012-gate-based-adaptive-throttle.md)).
+What draws a 429 is the rate of requests, not how many are in flight, and the rate allowed changes. The page says "Too many connections" and that "your device has been frozen", but requests between refusals still succeed. It is 1.3 MB of HTML that differs every time, so don't store it ([0040](adr/0040-refusals-lengthen-the-request-spacing.md)).
 
-*2026-04-01.*
+- **April 2026:** at 8 requests in flight, sending one every 50 or 60 ms drew 429s. Every 75 ms drew none, except in one session that overlapped another.
+- **2026-05-13 to 2026-12-18:** none in 4.7M requests, at up to 20 in flight, 75 ms apart (about 13 a second at most).
+- **2026-12-20:** 13% refused at about 9 a second, with about 8 a second getting through. The next two bursts, on the 20th and 21st, drew them within a minute.
+
+Cloudflare sometimes answers with a challenge 403, which says nothing about the resource; other 403s are permanent ([0012](adr/0012-gate-based-adaptive-throttle.md)).
+
+*2026-12-21 ([#670](https://github.com/Sootopolis/ccas/issues/670)); the challenge, 2026-04-01.*
 
 ### Conditional requests are ETag-only
 
