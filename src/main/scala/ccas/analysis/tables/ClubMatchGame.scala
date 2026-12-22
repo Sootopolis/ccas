@@ -2,8 +2,6 @@ package ccas.analysis.tables
 
 import java.sql.SQLException
 
-import scala.annotation.unused
-
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -23,7 +21,22 @@ final case class ClubMatchGame(
   detail: Option[GameResultDetail],
   team1Rating: Option[Elo],
   team2Rating: Option[Elo]
-) derives DbCodec
+) derives DbCodec {
+
+  /** True for a finished game stored without its end date, as when its board could not be fetched. */
+  def isUndated: Boolean = winner.isDefined && endTime.isEmpty
+
+  /** This game or, if its board gave nothing for it, this game with the id, times and ratings `stored` holds for it.
+    * Details stored without an end date are left, since they may well be the board's other game's (#681).
+    */
+  def orStoredDetails(stored: List[ClubMatchGame]): ClubMatchGame =
+    if (gameIdOption.isDefined) { this }
+    else {
+      stored
+        .find(g => g.board == board && g.team1IsWhite == team1IsWhite && g.endTime.isDefined)
+        .fold(this)(_.copy(winner = winner, detail = detail))
+    }
+}
 
 object ClubMatchGame {
 
@@ -59,7 +72,6 @@ object ClubMatchGame {
       }
     }
 
-  @unused // tests' read-back: production reads games only through Stats' joins
   def selectMatch(matchId: ClubMatchId): ZIO[PostgresClient, SQLException, List[ClubMatchGame]] =
     connectZIO {
       sql"""SELECT match_id, board, team1_is_white, game_id, start_time, end_time,

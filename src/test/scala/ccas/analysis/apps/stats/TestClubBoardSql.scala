@@ -16,9 +16,12 @@ object TestClubBoardSql extends ZIOSpecDefault {
     testSelectClubBoardsTeam2Flipped,
     testSelectClubBoardsTeam2DrawPreserved,
     testSelectClubBoardsTeam2NullPreserved,
-    testSelectClubBoardsExcludesInProgress,
+    testAllTimeCountsRunningMatches,
     testSelectClubBoardsExcludesNullPlayer,
-    testSelectClubBoardsInPeriodFilters,
+    testPeriodGoesByGameEnd,
+    testPeriodCountsOneGameOfBoard,
+    testPeriodUndatedGame,
+    testPeriodExcludesAborted,
     testSelectClubBoardsBothSides
   ).provideShared(
     FreshSchemaLayer(schema = "test_club_board_sql", onInit = Tables.ensureTables)
@@ -90,9 +93,21 @@ object TestClubBoardSql extends ZIOSpecDefault {
     matchId: ClubMatchId,
     board: Short,
     team1IsWhite: Boolean,
-    winner: Option[BoardGameWinner]
+    winner: Option[BoardGameWinner],
+    endTime: Option[Instant]
   ): ClubMatchGame =
-    ClubMatchGame(matchId, board, team1IsWhite, None, None, None, winner, None, None, None)
+    ClubMatchGame(
+      matchId = matchId,
+      board = board,
+      team1IsWhite = team1IsWhite,
+      gameIdOption = None,
+      startTime = None,
+      endTime = endTime.map(_.getEpochSecond),
+      winner = winner,
+      detail = None,
+      team1Rating = None,
+      team2Rating = None
+    )
 
   private val seedAll = TestDbCleanup.clearMatches *> seedClubs *> seedPlayers
 
@@ -104,13 +119,15 @@ object TestClubBoardSql extends ZIOSpecDefault {
     g1: Option[BoardGameWinner] = Some(BoardGameWinner.Team1),
     g2: Option[BoardGameWinner] = Some(BoardGameWinner.Team2),
     team1FP: Boolean = false,
-    team2FP: Boolean = false
+    team2FP: Boolean = false,
+    end1: Option[Instant] = None,
+    end2: Option[Instant] = None
   ) = for {
     _ <- ClubMatchBoard.insertBatch(List(boardRow(matchId, board, team1Player, team2Player, team1FP, team2FP)))
     _ <- ClubMatchGame.insertBatch(
       List(
-        g1.map(w => gameRow(matchId = matchId, board = board, team1IsWhite = true, winner = Some(w))),
-        g2.map(w => gameRow(matchId = matchId, board = board, team1IsWhite = false, winner = Some(w)))
+        g1.map(w => gameRow(matchId = matchId, board = board, team1IsWhite = true, winner = Some(w), endTime = end1)),
+        g2.map(w => gameRow(matchId = matchId, board = board, team1IsWhite = false, winner = Some(w), endTime = end2))
       ).flatten
     )
   } yield ()
@@ -192,22 +209,27 @@ object TestClubBoardSql extends ZIOSpecDefault {
     )
   }
 
-  private def testSelectClubBoardsExcludesInProgress = test("excludes in-progress matches") {
-    for {
-      _ <- seedAll
-      _ <- ClubMatch.upsert(
-        matchRow(
-          matchId = matchId1,
-          team1Club = ourClubId,
-          team2Club = oppClubId,
-          status = ClubMatchStatus.InProgress,
-          endTime = None
+  private def runningMatch(matchId: ClubMatchId, team1Club: ClubId = ourClubId, team2Club: ClubId = oppClubId) =
+    matchRow(matchId, team1Club, team2Club, status = ClubMatchStatus.InProgress, endTime = None)
+
+  private def testAllTimeCountsRunningMatches =
+    test("all-time counts a running match's finished games, and leaves out a board with none") {
+      for {
+        _      <- seedAll
+        _      <- ClubMatch.upsert(runningMatch(matchId1))
+        _      <- ClubMatch.upsert(runningMatch(matchId2, team1Club = oppClubId, team2Club = ourClubId))
+        _      <- insertBoardWithGames(matchId1, 1, Some(player1), Some(player2), g2 = None)
+        _      <- insertBoardWithGames(matchId1, 2, Some(player1), Some(player2), g1 = None, g2 = None)
+        _      <- insertBoardWithGames(matchId2, 1, Some(player2), Some(player1), g1 = None)
+        _      <- insertBoardWithGames(matchId2, 2, Some(player2), Some(player1), g1 = None, g2 = None)
+        boards <- ClubBoard.selectClubBoards(ourClubId)
+      } yield assertTrue(
+        boards.sortBy(_.matchId.toString).map(b => (b.matchId, b.game1Winner, b.game2Winner)) == List(
+          (matchId1, Some(BoardGameWinner.Team1), None),
+          (matchId2, None, Some(BoardGameWinner.Team1))
         )
       )
-      _      <- insertBoardWithGames(matchId1, 1, Some(player1), Some(player2))
-      boards <- ClubBoard.selectClubBoards(ourClubId)
-    } yield assertTrue(boards.isEmpty)
-  }
+    }
 
   private def testSelectClubBoardsExcludesNullPlayer = test("excludes boards with null player") {
     for {
@@ -218,28 +240,100 @@ object TestClubBoardSql extends ZIOSpecDefault {
     } yield assertTrue(boards.isEmpty)
   }
 
-  private def testSelectClubBoardsInPeriodFilters = test("period query filters by end_time range") {
+  private def testPeriodGoesByGameEnd = test("a window counts a game that ended in it, whenever its match ends") {
+    // The window is [t1, t2). Each match has one board and one game.
+    def oneGame(clubMatch: ClubMatch, gameEnd: Instant) =
+      ClubMatch.upsert(clubMatch) *>
+        insertBoardWithGames(clubMatch.matchId, 1, Some(player1), Some(player2), g2 = None, end1 = Some(gameEnd))
+    def finished(matchId: ClubMatchId, end: Instant) =
+      matchRow(matchId, ourClubId, oppClubId, endTime = Some(end))
+    val justBefore = ClubMatchId(1004L)
+    val atUntil    = ClubMatchId(1005L)
+    for {
+      _      <- seedAll
+      _      <- oneGame(finished(matchId1, end = Times.t3), gameEnd = Times.t1)
+      _      <- oneGame(runningMatch(matchId2), gameEnd = Times.t2.minusSeconds(1))
+      _      <- oneGame(finished(matchId3, end = Times.t1.plusSeconds(60)), gameEnd = Times.t1.plusSeconds(30))
+      _      <- oneGame(finished(justBefore, end = Times.t1.plusSeconds(60)), gameEnd = Times.t1.minusSeconds(1))
+      _      <- oneGame(finished(atUntil, end = Times.t2), gameEnd = Times.t2)
+      boards <- ClubBoard.selectClubBoardsInPeriod(ourClubId, Times.t1, Times.t2)
+    } yield assertTrue(boards.map(_.matchId).toSet == Set(matchId1, matchId2, matchId3), boards.size == 3)
+  }
+
+  private def testPeriodCountsOneGameOfBoard =
+    test("a board with one game in the window counts only that game, from either side") {
+      for {
+        _ <- seedAll
+        _ <- ClubMatch.upsert(matchRow(matchId1, ourClubId, oppClubId, endTime = Some(Times.t2)))
+        _ <- ClubMatch.upsert(matchRow(matchId2, oppClubId, ourClubId, endTime = Some(Times.t2)))
+        _ <- insertBoardWithGames(
+          matchId = matchId1,
+          board = 1,
+          team1Player = Some(player1),
+          team2Player = Some(player2),
+          end1 = Some(Times.t1),
+          end2 = Some(Times.t0)
+        )
+        _ <- insertBoardWithGames(
+          matchId = matchId2,
+          board = 1,
+          team1Player = Some(player2),
+          team2Player = Some(player1),
+          team2FP = true,
+          end1 = Some(Times.t0),
+          end2 = Some(Times.t1)
+        )
+        boards <- ClubBoard.selectClubBoardsInPeriod(ourClubId, Times.t1, Times.t2)
+      } yield assertTrue(
+        boards.sortBy(_.matchId.toString) == List(
+          ClubBoard(
+            matchId = matchId1,
+            playerId = player1,
+            ourFairPlay = false,
+            oppFairPlay = false,
+            game1Winner = Some(BoardGameWinner.Team1),
+            game2Winner = None
+          ),
+          ClubBoard(
+            matchId = matchId2,
+            playerId = player1,
+            ourFairPlay = true,
+            oppFairPlay = false,
+            game1Winner = None,
+            game2Winner = Some(BoardGameWinner.Team1)
+          )
+        )
+      )
+    }
+
+  private def testPeriodUndatedGame =
+    test("a game with no end date counts at its match's end, and not at all while the match runs") {
+      for {
+        _      <- seedAll
+        _      <- ClubMatch.upsert(matchRow(matchId1, ourClubId, oppClubId, endTime = Some(Times.t1)))
+        _      <- ClubMatch.upsert(matchRow(matchId2, ourClubId, oppClubId, endTime = Some(Times.t2)))
+        _      <- ClubMatch.upsert(runningMatch(matchId3))
+        _      <- insertBoardWithGames(matchId1, 1, Some(player1), Some(player2))
+        _      <- insertBoardWithGames(matchId2, 1, Some(player1), Some(player2))
+        _      <- insertBoardWithGames(matchId3, 1, Some(player1), Some(player2))
+        boards <- ClubBoard.selectClubBoardsInPeriod(ourClubId, Times.t1, Times.t2)
+      } yield assertTrue(boards.map(_.matchId) == List(matchId1))
+    }
+
+  private def testPeriodExcludesAborted = test("a window leaves out an aborted match's games") {
     for {
       _ <- seedAll
-      _ <- ClubMatch.upsert(
-        matchRow(matchId = matchId1, team1Club = ourClubId, team2Club = oppClubId, endTime = Some(Times.t1))
+      _ <- ClubMatch.upsert(matchRow(matchId1, ourClubId, oppClubId, status = ClubMatchStatus.Aborted))
+      _ <- insertBoardWithGames(
+        matchId = matchId1,
+        board = 1,
+        team1Player = Some(player1),
+        team2Player = Some(player2),
+        end1 = Some(Times.t1),
+        end2 = Some(Times.t1)
       )
-      _ <- ClubMatch.upsert(
-        matchRow(matchId = matchId2, team1Club = ourClubId, team2Club = oppClubId, endTime = Some(Times.t2))
-      )
-      _ <- ClubMatch.upsert(
-        matchRow(matchId = matchId3, team1Club = ourClubId, team2Club = oppClubId, endTime = Some(Times.t3))
-      )
-      _ <- insertBoardWithGames(matchId1, 1, Some(player1), Some(player2))
-      _ <- insertBoardWithGames(matchId2, 1, Some(player1), Some(player2))
-      _ <- insertBoardWithGames(matchId3, 1, Some(player1), Some(player2))
-      // only matchId2 falls in [t1+1day, t3)
-      since = Times.t1.plus(Duration.ofDays(1))
-      boards <- ClubBoard.selectClubBoardsInPeriod(ourClubId, since, Times.t3)
-    } yield assertTrue(
-      boards.size == 1,
-      boards.head.matchId == matchId2
-    )
+      boards <- ClubBoard.selectClubBoardsInPeriod(ourClubId, Times.t0, Times.t2)
+    } yield assertTrue(boards.isEmpty)
   }
 
   private def testSelectClubBoardsBothSides = test("returns boards from both team1 and team2 matches") {

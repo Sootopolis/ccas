@@ -28,8 +28,9 @@ Commands:
                              setting; a save makes a new version
   recruitment-criteria list  List a club's named recruitment criteria, each with
                              its version
-  stats                      Show each player's results for the club, all-time
-                             or over a date window, best first
+  stats                      Show each player's results in the club's daily
+                             matches, all-time or for the games that ended in a
+                             date window, best first
   jobs                       List recent jobs and their status
   logs                       Poll a job's status and logs until it finishes
   cancel                     Request cancellation of a running job (the job

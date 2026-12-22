@@ -128,6 +128,12 @@ A cancelled match that still answers has `status: finished`, so `finished` does 
 
 *Seen in the one response at `data/test/api/playerMatches.json`, 2026-11-03 ([#414](https://github.com/Sootopolis/ccas/issues/414)).*
 
+### A board names a running game's players by URL
+
+`/pub/match/{id}/{board}` gives a finished game's `white` and `black` as objects with a username, rating and result, but a running game's as bare profile URLs, with no `end_time`. A board can hold one of each, in either order. Read a side's name from either form, as `ApiMatchBoard.gameBetween` does: code that looks only at the object takes the running game for the other one.
+
+*Observed 2026-12-22 on match 1964096, board 4 ([#681](https://github.com/Sootopolis/ccas/issues/681)): its first game, still running, was listed before its finished second. Of 93 stored boards with only the second game finished, 32 held it with no end date, as that mistake leaves it.*
+
 ## Tournaments
 
 ### `status` is unreliable

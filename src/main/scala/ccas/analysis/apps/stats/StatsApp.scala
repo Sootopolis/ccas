@@ -11,15 +11,15 @@ import ccas.utils.TimeParser
 import ccas.utils.errors.BadRequestException
 import ccas.utils.sql.PostgresClient
 
-/** Each member's contribution to a club's matches, all-time or over a period, from the match history stored here. It
-  * only reads, so `GET /api/stats` answers with it directly rather than running a job.
+/** Each member's contribution to a club's daily matches, all-time or over a period, from the match history stored here.
+  * It only reads, so `GET /api/stats` answers with it directly rather than running a job.
   */
 object StatsApp {
 
   /** How long ago a period must end, for Chess.com's data on it to have settled. */
   val SettleHours = 12
 
-  /** The matches that ended from `since` up to, but not at, `until`. */
+  /** The games that ended from `since` up to, but not at, `until`, whenever their matches end. */
   final case class Period(since: Instant, until: Instant)
 
   /** The period a request asks for, or none for all-time. One of `since` and `until` without the other is refused, and

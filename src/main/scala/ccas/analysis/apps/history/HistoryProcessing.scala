@@ -196,11 +196,12 @@ private[history] object HistoryProcessing {
         else if (team2ClubIdOption.contains(ctx.clubId)) { Some(false) }
         else { None }
 
-      // Check if board scores are unchanged — if so, skip board API calls and row rebuild
+      // Skip the board API calls and row rebuild if the stored rows are up to date
       expectedScores = HistoryBoardBuilder.computeExpectedScores(dailyMatch)
       _              <- warnAbortedGames(matchId, dailyMatch)
       existingBoards <- ClubMatchBoard.selectMatch(matchId)
-      boardSkip = HistoryBoardBuilder.scoresMatch(expectedScores, existingBoards)
+      existingGames  <- ClubMatchGame.selectMatch(matchId)
+      boardSkip = HistoryBoardBuilder.boardsUpToDate(expectedScores, existingBoards, existingGames)
 
       _ <-
         if (boardSkip) {
@@ -217,7 +218,7 @@ private[history] object HistoryProcessing {
           }
         } else {
           for {
-            boardAndGames <- buildBoardAndGameRows(ctx, matchId, dailyMatch, weAreTeam1)
+            boardAndGames <- buildBoardAndGameRows(ctx, matchId, dailyMatch, weAreTeam1, existingBoards, existingGames)
             (boardRows, gameRowLists) = boardAndGames.unzip
             gameRows                  = gameRowLists.flatten
             _ <- withTransaction {
@@ -405,21 +406,25 @@ private[history] object HistoryProcessing {
       expectedScores = HistoryBoardBuilder.computeExpectedScores(dailyMatch)
       _              <- warnAbortedGames(matchId, dailyMatch)
       existingBoards <- ClubMatchBoard.selectMatch(matchId)
-      boardSkip = HistoryBoardBuilder.scoresMatch(expectedScores, existingBoards)
+      existingGames  <- ClubMatchGame.selectMatch(matchId)
+      boardSkip = HistoryBoardBuilder.boardsUpToDate(expectedScores, existingBoards, existingGames)
 
       _ <-
         if (boardSkip) {
           ClubMatch.upsert(clubMatch)
         } else {
           for {
-            boardAndGames <- buildBoardAndGameRows(ctx, matchId, dailyMatch, weAreTeam1)
+            boardAndGames <- buildBoardAndGameRows(ctx, matchId, dailyMatch, weAreTeam1, existingBoards, existingGames)
             (boardRows, gameRowLists) = boardAndGames.unzip
+            gameRows                  = gameRowLists.flatten
+            // No marker while a finished game lacks its end date, so the next refresh asks for its board again.
+            markerOption = newBodyHash.filterNot(_ => gameRows.exists(_.isUndated))
             _ <- withTransaction {
               for {
-                _ <- ClubMatch.upsert(clubMatch)
+                _ <- ClubMatch.upsert(clubMatch.copy(processedBodyHash = markerOption))
                 _ <- ClubMatchBoard.deleteMatch(matchId)
                 _ <- ClubMatchBoard.insertBatch(boardRows)
-                _ <- ClubMatchGame.insertBatch(gameRowLists.flatten)
+                _ <- ClubMatchGame.insertBatch(gameRows)
               } yield ()
             }
             _ <- ctx.matchesBoardsUpdated.update(_ + 1)
@@ -452,13 +457,16 @@ private[history] object HistoryProcessing {
 
   /** Constructs ClubMatchBoard and ClubMatchGame rows by resolving player IDs, normalising game outcomes, and
     * optionally fetching board-level API data for game IDs, times, and ratings. Players that can't be resolved are
-    * recorded in `unresolved_board_player` and the board row gets a None player ID.
+    * recorded in `unresolved_board_player` and the board row gets a None player ID. What this run can't learn is
+    * kept from the stored rows: a player's ID from `existingBoards`, a finished game's details from `existingGames`.
     */
   private def buildBoardAndGameRows(
     ctx: ProcessingContext,
     matchId: ClubMatchId,
     dailyMatch: ApiDailyMatch,
-    weAreTeam1: Option[Boolean]
+    weAreTeam1: Option[Boolean],
+    existingBoards: List[ClubMatchBoard],
+    existingGames: List[ClubMatchGame]
   ): RIO[ProgressDisplay & PostgresClient, List[(ClubMatchBoard, List[ClubMatchGame])]] =
     dailyMatch match {
       case _: ApiDailyMatchRegistered => ZIO.succeed(Nil)
@@ -488,12 +496,16 @@ private[history] object HistoryProcessing {
             t1FairPlay = team1Fp.contains(t1Username.value)
             t2FairPlay = team2Fp.contains(t2Username.value)
 
+            // The page can still hold a renamed player's old name, which an earlier run's retry has traced to them.
+            stored = existingBoards.find(_.board == boardNum)
             t1PidOption <- resolvePlayerId(ctx, t1Username, isOurTeam = weAreTeam1.contains(true))
+              .map(_.orElse(stored.flatMap(_.team1PlayerIdOption)))
             t2PidOption <- resolvePlayerId(ctx, t2Username, isOurTeam = weAreTeam1.contains(false))
-            _           <- trackUnresolvedBoardPlayer(matchId, boardNum, isTeam1 = true, t1Username, t1PidOption)
-            _           <- trackUnresolvedBoardPlayer(matchId, boardNum, isTeam1 = false, t2Username, t2PidOption)
+              .map(_.orElse(stored.flatMap(_.team2PlayerIdOption)))
+            _ <- trackUnresolvedBoardPlayer(matchId, boardNum, isTeam1 = true, t1Username, t1PidOption)
+            _ <- trackUnresolvedBoardPlayer(matchId, boardNum, isTeam1 = false, t2Username, t2PidOption)
 
-            // Per-board fetch failures degrade to a board row with no API data.
+            // A board that can't be fetched keeps only the details stored for it earlier.
             boardData <- ctx.client.get[ApiMatchBoard](ApiMatchBoard.dailyUrl(matchId, boardNum))
               .option
           } yield {
@@ -520,13 +532,8 @@ private[history] object HistoryProcessing {
               team2ScoreX2 = score.team2
             )
 
-            // Partition board API games by team perspective (team1-white vs team2-white)
-            val (game1Data, game2Data) = boardData match {
-              case Some(bd) =>
-                val (t1w, t2w) = bd.games.partition(g => g.white.exists(_.username == t1Username))
-                (t1w.headOption, t2w.headOption)
-              case None => (None, None)
-            }
+            val game1Data = boardData.flatMap(_.gameBetween(white = t1Username, black = t2Username))
+            val game2Data = boardData.flatMap(_.gameBetween(white = t2Username, black = t1Username))
 
             val games = List(
               HistoryBoardBuilder.buildGameRow(
@@ -545,7 +552,7 @@ private[history] object HistoryProcessing {
                 detail = g2.detail,
                 boardGame = game2Data
               )
-            ).flatten
+            ).flatten.map(_.orStoredDetails(existingGames))
 
             (board, games)
           }

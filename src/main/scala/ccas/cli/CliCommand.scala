@@ -486,7 +486,10 @@ object CliCommand {
           s"Show only the first N players (default ${StatsReport.DefaultLimit}; with --csv, all)") ++
         (Options.boolean("csv") ?? "Print CSV instead of a table") ++
         clubChoiceOpt
-    ).withHelp("Show each player's results for the club, all-time or over a date window, best first")
+    ).withHelp(
+      "Show each player's results in the club's daily matches, all-time or for the games that ended in a date window, " +
+        "best first"
+    )
       .map { case (server, window, minGames, limit, csv, club) =>
         Stats(server = server, club = club, window = window, minGames = minGames, limit = limit, csv = csv)
       }

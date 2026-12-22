@@ -166,6 +166,32 @@ object TestApiJsonParsing extends ZIOSpecDefault {
         game.copy(black = Left(profile)).usernames == List(Username("wonderfolly"), Username("gone-player")),
         game.copy(black = Left(noPath)).usernames == List(Username("wonderfolly"))
       )
+    },
+    test("a board's game is found by who had White, its sides read from an object or a bare URL") {
+      val (first, second) = (Username("wonderfolly"), Username("Melayev_77"))
+      for {
+        finished <- readJsonLinesAs[ApiMatchBoard](getFileName("matchBoard")).runHead.someOrFailException
+        running  <- readJsonLinesAs[ApiMatchBoard](getFileName("matchBoardOngoing")).runHead.someOrFailException
+      } yield assertTrue(
+        finished.games.head.white.isRight,
+        finished.gameBetween(white = first, black = second).contains(finished.games.head),
+        running.games.forall(_.white.isLeft),
+        running.gameBetween(white = first, black = second).contains(running.games(0)),
+        running.gameBetween(white = second, black = first).contains(running.games(1))
+      )
+    },
+    test("a board's game is found when either player has been renamed, and not when neither name is known") {
+      val (first, second) = (Username("wonderfolly"), Username("Melayev_77"))
+      val (old, other)    = (Username("old-name"), Username("other-old-name"))
+      for {
+        board <- readJsonLinesAs[ApiMatchBoard](getFileName("matchBoardOngoing")).runHead.someOrFailException
+      } yield assertTrue(
+        board.gameBetween(white = old, black = second).contains(board.games(0)),
+        board.gameBetween(white = second, black = old).contains(board.games(1)),
+        board.gameBetween(white = first, black = old).contains(board.games(0)),
+        board.gameBetween(white = old, black = first).contains(board.games(1)),
+        board.gameBetween(white = old, black = other).isEmpty
+      )
     }
   )
 

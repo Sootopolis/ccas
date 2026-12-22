@@ -156,6 +156,16 @@ private[history] object HistoryBoardBuilder {
         }.toMap
     }
 
+  /** True if a match's stored rows need no rebuild: the scores are `expected`, and every finished game has its end
+    * date, without which it may also hold the board's other game's details (#681).
+    */
+  private[history] def boardsUpToDate(
+    expected: Map[Short, ScoreX2],
+    boards: List[ClubMatchBoard],
+    games: List[ClubMatchGame]
+  ): Boolean =
+    scoresMatch(expected, boards) && !games.exists(_.isUndated)
+
   /** Returns true if the expected board scores match the existing DB rows exactly. */
   private[history] def scoresMatch(
     expected: Map[Short, ScoreX2],

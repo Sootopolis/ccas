@@ -171,17 +171,17 @@ object TestStatsApp extends ZIOSpecDefault {
       } yield assertTrue(result.isEmpty)
     }
 
-  private def testPlayerOfPeriodFilters = test("contributions over a period leave out matches that ended outside it") {
+  private def testPlayerOfPeriodFilters = test("contributions over a period leave out games that ended outside it") {
     for {
-      // matchId1 ends at t1 (within [t0, t2)), matchId2 ends at t3 (outside)
+      // Both matches end at t1, within [t0, t2). matchId1's game has no end date, and matchId2's ended before t0.
       _ <- ClubMatch.upsert(
         ClubMatch(
           matchId = matchId2,
           name = "Match 2",
           status = ClubMatchStatus.Finished,
           timeClass = TimeClass.Daily,
-          startTime = Some(Times.t2),
-          endTime = Some(Times.t3),
+          startTime = Some(Times.t0.minus(Duration.ofDays(2))),
+          endTime = Some(Times.t1),
           boards = 10,
           team1ClubIdOption = Some(clubId),
           team1ScoreX2 = 10,
@@ -198,13 +198,24 @@ object TestStatsApp extends ZIOSpecDefault {
       )
       _ <- ClubMatchGame.insertBatch(
         List(
-          ClubMatchGame(matchId2, 1, true, None, None, None, Some(BoardGameWinner.Team1), None, None, None)
+          ClubMatchGame(
+            matchId = matchId2,
+            board = 1,
+            team1IsWhite = true,
+            gameIdOption = None,
+            startTime = None,
+            endTime = Some(Times.t0.minus(Duration.ofDays(1)).getEpochSecond),
+            winner = Some(BoardGameWinner.Team1),
+            detail = None,
+            team1Rating = None,
+            team2Rating = None
+          )
         )
       )
       result <- StatsApp.contributions(clubId, Some(Period(Times.t0, Times.t2)))
     } yield assertTrue(
       result.size == 1,
-      result.head.raw.boards == 1, // only matchId1 is in range
+      result.head.raw.boards == 1, // only matchId1's game is in range
       result.head.raw.wins == 1
     )
   }

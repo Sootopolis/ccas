@@ -16,6 +16,12 @@ final case class ApiMatchBoard(boardScores: Map[Username, Double], games: Chunk[
 
   /** Every player on the board, once each. */
   def usernames: List[Username] = games.toList.flatMap(_.usernames).distinct
+
+  /** The game `white` played with White against `black`. Either name identifies it, since a board can know a renamed
+    * player by a newer name than the match page does.
+    */
+  def gameBetween(white: Username, black: Username): Option[ApiBoardGame] =
+    games.find(game => game.whiteUsernameOption.contains(white) || game.blackUsernameOption.contains(black))
 }
 
 object ApiMatchBoard {
@@ -49,7 +55,12 @@ object ApiMatchBoard {
       * closed-account placeholder with an empty path (defensive against Chess.com edge cases — every observed URL has
       * a `/pub/player/<name>` shape, but a caller should not throw if the API ever ships an unusual response).
       */
-    def usernames: List[Username] = List(white, black).flatMap {
+    def usernames: List[Username] = List(whiteUsernameOption, blackUsernameOption).flatten
+
+    private[ApiMatchBoard] def whiteUsernameOption: Option[Username] = usernameOf(white)
+    private[ApiMatchBoard] def blackUsernameOption: Option[Username] = usernameOf(black)
+
+    private def usernameOf(side: Either[URL, ApiBoardPlayer]): Option[Username] = side match {
       case Right(player) => Some(player.username)
       case Left(url)     => url.path.segments.lastOption.map(Username.wrap)
     }

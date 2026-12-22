@@ -1,7 +1,7 @@
 Usage: ccas stats [options]
 
-Show each player's results for the club, all-time or over a date window, best
-first
+Show each player's results in the club's daily matches, all-time or for the
+games that ended in a date window, best first
 
 Options:
   --server <url>   Base URL of the ccas server (default http://127.0.0.1:8080)

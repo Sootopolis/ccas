@@ -2,15 +2,15 @@ package ccas.analysis.apps.history
 
 import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
-import zio.{LogLevel, ZEnvironment}
+import zio.{LogLevel, Ref, ZEnvironment}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.history.HistoryUtils.ProcessingContext
 import ccas.analysis.tables.*
 import ccas.api.clubmatch.ApiDailyMatch
-import ccas.api.misc.enums.{ClubMatchStatus, GameResultDetail, TimeClass}
-import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug}
+import ccas.api.misc.enums.{BoardGameWinner, ClubMatchStatus, GameResultDetail, PlayerStatusCategory, TimeClass}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, TestChessComClientSupport}
 import ccas.utils.json.JsonDecodingException
@@ -135,6 +135,86 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
     TestChessComClientSupport.fakeClient(routes)
       .flatMap(ProcessingContext.make(_, clubId, clubSlug, Map.empty, Set.empty))
   }
+
+  private val gameEnd = t0.plus(Duration.ofDays(3)).getEpochSecond
+
+  /** Board 1 whose first game, `first-player` with White, still runs and is listed first; team 1 won the second. */
+  private def boardWithSecondGameFinished(matchId: ClubMatchId): String = {
+    def profile(username: String) = s"https://api.chess.com/pub/player/$username"
+    def player(username: String, result: String) =
+      s"""{"username": "$username", "rating": 1500, "result": "$result", "@id": "${profile(username)}"}"""
+    def game(id: Long, white: String, black: String, end: String) =
+      s"""{"white": $white, "black": $black, "url": "https://www.chess.com/game/daily/$id", "fen": "",
+         "start_time": ${t0.getEpochSecond}, $end "time_control": "1/259200", "rated": true}"""
+    val running = game(
+      id = runningGameId(matchId),
+      white = s""""${profile("first-player")}"""",
+      black = s""""${profile("second-player")}"""",
+      end = ""
+    )
+    val finished = game(
+      id = finishedGameId(matchId),
+      white = player("second-player", "resigned"),
+      black = player("first-player", "win"),
+      end = s""""end_time": $gameEnd,"""
+    )
+    s"""{"board_scores": {"first-player": 1, "second-player": 0}, "games": [$running, $finished]}"""
+  }
+
+  private def runningGameId(matchId: ClubMatchId)  = ClubMatchId.unwrap(matchId) * 10 + 1
+  private def finishedGameId(matchId: ClubMatchId) = ClubMatchId.unwrap(matchId) * 10 + 2
+
+  /** The match page of [[boardWithSecondGameFinished]]: team 1 won with Black, and the other game has no result. */
+  private def bodyWithSecondGameFinished(matchId: ClubMatchId): String = {
+    def player(username: String, result: String) =
+      s"""{"username": "$username", "stats": "${stats(username)}", $result,
+         "board": "https://api.chess.com/pub/match/$matchId/1"}"""
+    matchBody(
+      matchId = matchId,
+      team1 = teamBody(clubSlug, 1, player("first-player", """"played_as_black": "win"""")),
+      team2 = teamBody(opponentSlug, 0, player("second-player", """"played_as_white": "resigned""""))
+    )
+  }
+
+  /** Board 1 as stored after [[bodyWithSecondGameFinished]], its finished game under `gameId` with this end. */
+  private def seedSecondGameFinished(matchId: ClubMatchId, gameId: Long, endTime: Option[Long], team1ScoreX2: Short) =
+    for {
+      _ <- Club.upsert(club) *> Club.upsert(opponentClub) *> ClubMatch.upsert(matchRow(matchId, None))
+      _ <- ClubMatchBoard.insertBatch(List(boardRow(matchId).copy(team1ScoreX2 = team1ScoreX2, team2ScoreX2 = 0)))
+      _ <- ClubMatchGame.insertBatch(
+        List(
+          ClubMatchGame(
+            matchId = matchId,
+            board = 1,
+            team1IsWhite = false,
+            gameIdOption = Some(gameId),
+            startTime = Some(t0.getEpochSecond),
+            endTime = endTime,
+            winner = Some(BoardGameWinner.Team1),
+            detail = Some(GameResultDetail.Resigned),
+            team1Rating = None,
+            team2Rating = None
+          )
+        )
+      )
+    } yield ()
+
+  /** Serves the match page above, and its board as `boardResponse`, counting the board's requests. */
+  private def contextServingBoard(matchId: ClubMatchId, boardResponse: Response) =
+    for {
+      requests <- Ref.make(0)
+      routes = Routes(
+        Method.GET / "pub" / "match" / long("matchId") ->
+          handler((_: Long, _: Request) => Response.json(bodyWithSecondGameFinished(matchId))),
+        Method.GET / "pub" / "match" / long("matchId") / int("board") ->
+          handler((_: Long, _: Int, _: Request) => requests.update(_ + 1).as(boardResponse))
+      )
+      client <- TestChessComClientSupport.fakeClient(routes)
+      ctx    <- ProcessingContext.make(client, clubId, clubSlug, Map.empty, Set.empty)
+    } yield (ctx, requests)
+
+  private def secondGame(matchId: ClubMatchId) =
+    ClubMatchGame.selectMatch(matchId).map(_.find(!_.team1IsWhite))
 
   private def warningsFor(matchId: ClubMatchId) =
     ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message()))
@@ -262,6 +342,132 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
         row.exists(_.team1ScoreX2 == 0),
         !pending.exists(_.matchId == matchId),
         updated == 1
+      )
+    },
+    test("a finished second game keeps its own id and dates while the first, listed before it, is still running") {
+      val matchId = ClubMatchId(9108)
+      for {
+        _        <- seedMatch(matchId, None)
+        (ctx, _) <- contextServingBoard(matchId, Response.json(boardWithSecondGameFinished(matchId)))
+        _        <- runRefresh(ctx, matchId)
+        games    <- ClubMatchGame.selectMatch(matchId)
+      } yield assertTrue(
+        games.map(g => (g.team1IsWhite, g.gameIdOption, g.endTime, g.winner)).toSet == Set(
+          (true, Some(runningGameId(matchId)), None, None),
+          (false, Some(finishedGameId(matchId)), Some(gameEnd), Some(BoardGameWinner.Team1))
+        )
+      )
+    },
+    test("a match with a finished game that has no end date is rebuilt though its scores have not changed") {
+      val requeued  = ClubMatchId(9109)
+      val refreshed = ClubMatchId(9110)
+      def seed(matchId: ClubMatchId) =
+        seedSecondGameFinished(matchId, gameId = runningGameId(matchId), endTime = None, team1ScoreX2 = 2)
+      for {
+        _               <- seed(requeued) *> HistoryPendingMatch.insertBatch(List(pendingRow(requeued)))
+        (wavesCtx, _)   <- contextServingBoard(requeued, Response.json(boardWithSecondGameFinished(requeued)))
+        _               <- runWaves(wavesCtx)
+        requeuedGame    <- secondGame(requeued)
+        _               <- seed(refreshed)
+        (refreshCtx, _) <- contextServingBoard(refreshed, Response.json(boardWithSecondGameFinished(refreshed)))
+        _               <- runRefresh(refreshCtx, refreshed)
+        refreshedGame   <- secondGame(refreshed)
+      } yield assertTrue(
+        requeuedGame.exists(g => g.gameIdOption.contains(finishedGameId(requeued)) && g.endTime.contains(gameEnd)),
+        refreshedGame.exists(g => g.gameIdOption.contains(finishedGameId(refreshed)) && g.endTime.contains(gameEnd))
+      )
+    },
+    test("a refresh that could not date a finished game is tried again by the next one, though the page is unchanged") {
+      val matchId = ClubMatchId(9114)
+      for {
+        _              <- seedMatch(matchId, None)
+        (failing, _)   <- contextServingBoard(matchId, Response.status(Status.NotFound))
+        _              <- runRefresh(failing, matchId)
+        failedGame     <- secondGame(matchId)
+        failedMarker   <- ClubMatch.selectId(matchId).map(_.flatMap(_.processedBodyHash))
+        (answering, _) <- contextServingBoard(matchId, Response.json(boardWithSecondGameFinished(matchId)))
+        _              <- runRefresh(answering, matchId)
+        repairedGame   <- secondGame(matchId)
+        repairedMarker <- ClubMatch.selectId(matchId).map(_.flatMap(_.processedBodyHash))
+      } yield assertTrue(
+        failedGame.exists(_.isUndated),
+        failedMarker.isEmpty,
+        repairedGame.exists(_.endTime.contains(gameEnd)),
+        repairedMarker.isDefined
+      )
+    },
+    test("a running game takes its own id from the board, not another's stored for it with an end date") {
+      val matchId = ClubMatchId(9116)
+      for {
+        _ <- seedSecondGameFinished(matchId, runningGameId(matchId), endTime = None, team1ScoreX2 = 2)
+        // The finished game's id and end, filed under the running game.
+        misfiled <- secondGame(matchId).someOrFailException.map {
+          _.copy(
+            team1IsWhite = true,
+            gameIdOption = Some(finishedGameId(matchId)),
+            endTime = Some(gameEnd),
+            winner = None,
+            detail = None
+          )
+        }
+        _        <- ClubMatchGame.insertBatch(List(misfiled))
+        (ctx, _) <- contextServingBoard(matchId, Response.json(boardWithSecondGameFinished(matchId)))
+        _        <- runRefresh(ctx, matchId)
+        games    <- ClubMatchGame.selectMatch(matchId)
+      } yield assertTrue(
+        games.map(g => (g.team1IsWhite, g.gameIdOption, g.endTime)).toSet == Set(
+          (true, Some(runningGameId(matchId)), None),
+          (false, Some(finishedGameId(matchId)), Some(gameEnd))
+        )
+      )
+    },
+    test("a rebuild keeps the stored id of a player whose name on the match page no longer resolves") {
+      val matchId = ClubMatchId(9115)
+      val traced  = PlayerId.wrap(9115L)
+      for {
+        _ <- Player.insertIfNew(Player(traced, t0, Username.wrap("newer-name"), PlayerStatusCategory.Active, None, t0))
+        _ <- seedSecondGameFinished(matchId, runningGameId(matchId), endTime = None, team1ScoreX2 = 2)
+        _ <- ClubMatchBoard.updatePlayerId(matchId, 1, isTeam1 = true, traced)
+        (ctx, _)   <- contextServingBoard(matchId, Response.json(boardWithSecondGameFinished(matchId)))
+        _          <- runRefresh(ctx, matchId)
+        updated    <- ctx.matchesBoardsUpdated.get
+        boards     <- ClubMatchBoard.selectMatch(matchId)
+        unresolved <- UnresolvedBoardPlayer.selectAll.map(_.filter(_.matchId == matchId))
+      } yield assertTrue(
+        updated == 1,
+        boards.map(_.team1PlayerIdOption) == List(Some(traced)),
+        unresolved.map(_.isTeam1) == List(false)
+      )
+    },
+    test("a match whose finished games all have end dates is not rebuilt when its scores have not changed") {
+      val matchId = ClubMatchId(9111)
+      for {
+        _ <- seedSecondGameFinished(matchId, finishedGameId(matchId), endTime = Some(gameEnd), team1ScoreX2 = 2)
+        (ctx, requests) <- contextServingBoard(matchId, Response.json(boardWithSecondGameFinished(matchId)))
+        _               <- runRefresh(ctx, matchId)
+        requested       <- requests.get
+        updated         <- ctx.matchesBoardsUpdated.get
+      } yield assertTrue(requested == 0, updated == 0)
+    },
+    test("a board that can't be fetched keeps the details stored for its finished games") {
+      val dated   = ClubMatchId(9112)
+      val undated = ClubMatchId(9113)
+      // A stored score the page no longer gives, so the match is rebuilt.
+      def refreshWithoutBoard(matchId: ClubMatchId, gameId: Long, endTime: Option[Long]) =
+        for {
+          _               <- seedSecondGameFinished(matchId, gameId, endTime, team1ScoreX2 = 0)
+          (ctx, requests) <- contextServingBoard(matchId, Response.status(Status.NotFound))
+          _               <- runRefresh(ctx, matchId)
+          requested       <- requests.get
+          gameOption      <- secondGame(matchId)
+        } yield (requested, gameOption)
+      for {
+        (datedRequests, datedGame) <- refreshWithoutBoard(dated, finishedGameId(dated), Some(gameEnd))
+        (_, undatedGame)           <- refreshWithoutBoard(undated, runningGameId(undated), None)
+      } yield assertTrue(
+        datedRequests > 0,
+        datedGame.exists(g => g.gameIdOption.contains(finishedGameId(dated)) && g.endTime.contains(gameEnd)),
+        undatedGame.exists(g => g.gameIdOption.isEmpty && g.winner.contains(BoardGameWinner.Team1))
       )
     }
   ).provideShared(
