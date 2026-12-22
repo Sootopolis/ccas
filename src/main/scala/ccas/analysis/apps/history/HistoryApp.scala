@@ -247,7 +247,7 @@ object HistoryApp {
       )
       _ <- ZIO.logInfo(s"Matches seeded: ${stats.matchesSeeded}")
       _ <- ZIO.logInfo(
-        s"Matches processed: ${stats.matchesProcessed} | boards updated: ${stats.matchesBoardsUpdated} | failed: ${stats.matchesFailed} | aborted: ${stats.matchesAborted} | unidentified: ${stats.matchesUnidentified}" +
+        s"Matches processed: ${stats.matchesProcessed} | boards updated: ${stats.matchesBoardsUpdated} | failed: ${stats.matchesFailed} | read from boards: ${stats.matchesReadFromBoards} | aborted: ${stats.matchesAborted} | unidentified: ${stats.matchesUnidentified}" +
           (if (stats.matchesRefreshed > 0) { s" | refreshed: ${stats.matchesRefreshed}" }
            else { "" })
       )

@@ -26,6 +26,13 @@ final case class ClubMatchGame(
   /** True for a finished game stored without its end date, as when its board could not be fetched. */
   def isUndated: Boolean = winner.isDefined && endTime.isEmpty
 
+  /** True once the game's result, an abort included, and its end date are both known: its board has nothing to add. */
+  def isComplete: Boolean = detail.isDefined && endTime.isDefined
+
+  /** This game without what only its board's page gives: the id, times and ratings. */
+  def withoutBoardDetails: ClubMatchGame =
+    copy(gameIdOption = None, startTime = None, endTime = None, team1Rating = None, team2Rating = None)
+
   /** This game or, if its board gave nothing for it, this game with the id, times and ratings `stored` holds for it.
     * Details stored without an end date are left, since they may well be the board's other game's (#681).
     */
@@ -77,5 +84,10 @@ object ClubMatchGame {
       sql"""SELECT match_id, board, team1_is_white, game_id, start_time, end_time,
                    winner, detail, team1_rating, team2_rating
             FROM club_match_game WHERE match_id = $matchId""".query[ClubMatchGame].run().toList
+    }
+
+  def deleteBoard(matchId: ClubMatchId, board: Short): ZIO[PostgresClient, SQLException, Int] =
+    connectZIO {
+      sql"DELETE FROM club_match_game WHERE match_id = $matchId AND board = $board".update.run()
     }
 }

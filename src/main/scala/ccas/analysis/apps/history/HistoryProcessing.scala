@@ -2,7 +2,7 @@ package ccas.analysis.apps.history
 
 import java.time.{Duration as JDuration, Instant}
 
-import zio.{Clock, Ref, RIO, Task, UIO, ZIO}
+import zio.{Clock, IO, Ref, RIO, Task, UIO, ZIO}
 import zio.http.URL
 
 import HistoryUtils.*
@@ -14,7 +14,7 @@ import ccas.api.clubmatch.ApiDailyMatch.*
 import ccas.api.misc.subtypes.*
 import ccas.api.player.ApiPlayer
 import ccas.utils.{ApiConcurrency, OncePerKey, ProgressBar, ProgressDisplay}
-import ccas.utils.client.{ApiResponseBody, ReportedNotFound}
+import ccas.utils.client.{ApiResponseBody, HttpStatusException, ReportedNotFound}
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
@@ -52,10 +52,14 @@ private[history] object HistoryProcessing {
                 }
               }
 
-              afterCount  <- ctx.matchesProcessed.get
-              failedCount <- ctx.matchesFailed.get
+              afterCount      <- ctx.matchesProcessed.get
+              failedCount     <- ctx.matchesFailed.get
+              fromBoardsCount <- ctx.matchesReadFromBoards.get
               waveProcessed = afterCount - beforeCount
-              _ <- ZIO.logInfo(s"  Wave $wave complete: $waveProcessed processed, $failedCount failed total")
+              _ <- ZIO.logInfo(
+                s"  Wave $wave complete: $waveProcessed processed, $failedCount failed total, " +
+                  s"$fromBoardsCount read from boards total"
+              )
 
               // Seed matches for newly discovered players
               newPlayers <- ctx.newPlayers.get
@@ -149,20 +153,27 @@ private[history] object HistoryProcessing {
     matchId: ClubMatchId,
     isLive: Boolean
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
-    (if (isLive) { processLiveMatch(ctx, matchId) }
-     else { processDailyMatch(ctx, matchId) }) *>
-      ctx.matchesProcessed.update(_ + 1)
+    if (isLive) { processLiveMatch(ctx, matchId) *> ctx.matchesProcessed.update(_ + 1) }
+    else {
+      fetchMatch(ctx, matchId).foldZIO(
+        {
+          case missing: ReportedNotFound                                 => ZIO.fail(missing)
+          case failure: HttpStatusException if failure.statusCode == 404 => readBoardsInstead(ctx, matchId, failure)
+          case error                                                     => ZIO.fail(error)
+        },
+        dailyMatch => processDailyMatch(ctx, matchId, dailyMatch) *> ctx.matchesProcessed.update(_ + 1)
+      )
+    }
 
-  /** Fetches a daily match from the API, resolves team clubs, builds and persists board rows. Marks the match
+  /** Resolves a fetched daily match's team clubs, then builds and persists its board rows. Marks the match
     * Unidentified if the target club is not found in either team (data saved, BFS skipped).
     */
   private def processDailyMatch(
     ctx: ProcessingContext,
-    matchId: ClubMatchId
+    matchId: ClubMatchId,
+    dailyMatch: ApiDailyMatch
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
     for {
-      dailyMatch <- fetchMatch(ctx, matchId)
-
       // Resolve both team club IDs symmetrically
       (team1ClubIdOption, team2ClubIdOption) <-
         resolveClubIdFromTeamUrl(ctx, dailyMatch.teams.team1.`@id`) <&>
@@ -197,11 +208,12 @@ private[history] object HistoryProcessing {
         else { None }
 
       // Skip the board API calls and row rebuild if the stored rows are up to date
-      expectedScores = HistoryBoardBuilder.computeExpectedScores(dailyMatch)
+      expectedBoards = HistoryBoardBuilder.computeExpectedBoards(dailyMatch)
       _              <- warnAbortedGames(matchId, dailyMatch)
       existingBoards <- ClubMatchBoard.selectMatch(matchId)
       existingGames  <- ClubMatchGame.selectMatch(matchId)
-      boardSkip = HistoryBoardBuilder.boardsUpToDate(expectedScores, existingBoards, existingGames)
+      _              <- warnLostResults(matchId, HistoryBoardBuilder.boardsLosingAResult(expectedBoards, existingGames))
+      boardSkip = HistoryBoardBuilder.boardsUpToDate(expectedBoards, existingBoards, existingGames)
 
       _ <-
         if (boardSkip) {
@@ -243,6 +255,116 @@ private[history] object HistoryProcessing {
           ZIO.logWarning(s"    Match $matchId: club ${ctx.clubId} not found in either team (data saved, BFS skipped)")
       }
     } yield ()
+
+  /** Warns of results the rebuild is about to drop. Seen only if a match page lags its boards, whose results are stored
+    * while it fails; whether it can is unknown (#685).
+    */
+  private def warnLostResults(matchId: ClubMatchId, boards: List[Short]): UIO[Unit] =
+    ZIO.whenDiscard(boards.nonEmpty) {
+      ZIO.logWarning(
+        s"    Match $matchId: its page shows no result for a game stored as finished on ${boardList(boards)}; the " +
+          "result is dropped until the page has it"
+      )
+    }
+
+  // === Boards in Place of a Failing Match Page ===
+
+  private final case class BoardPage(board: Short, page: ApiMatchBoard, sides: HistoryBoardBuilder.BoardSides)
+
+  /** Takes a match's new results from its boards, which still answer while its page returns an internal-error 404
+    * (docs/chess-com-api.md, "A match page can fail while its boards answer"). The match stays queued, its `club_match`
+    * row as it was, since only the page gives its status, end and team scores. Fails, for the match to count as failed,
+    * with `pageError` if no boards are stored; if another run read the page meanwhile, whose rows then stay; or, having
+    * saved the rest, if any board could not be read.
+    */
+  private def readBoardsInstead(
+    ctx: ProcessingContext,
+    matchId: ClubMatchId,
+    pageError: HttpStatusException
+  ): RIO[PostgresClient, Unit] =
+    for {
+      // Read before the boards, so that `saveBoardPages` sees any read of the match page that lands after them.
+      seenFetchedAtOption <- ClubMatch.selectId(matchId).map(_.map(_.fetchedAt))
+      boards              <- ClubMatchBoard.selectMatch(matchId)
+      _                   <- ZIO.whenDiscard(boards.isEmpty)(ZIO.fail(pageError))
+      games               <- ClubMatchGame.selectMatch(matchId)
+      incomplete = boards.filter(b => games.count(g => g.board == b.board && g.isComplete) < 2).sortBy(_.board)
+      names <- PlayerName
+        .selectPlayers(incomplete.flatMap(b => b.team1PlayerIdOption ++ b.team2PlayerIdOption).distinct)
+      (unread, pages) <- ZIO.foreachPar(incomplete)(readBoardPage(ctx, _, names).either).map(_.partitionMap(identity))
+      saved <-
+        if (pages.isEmpty) { ZIO.succeed(true) }
+        else { saveBoardPages(matchId, seenFetchedAtOption, pages) }
+      _ <- ZIO.whenDiscard(!saved) {
+        ZIO.fail(
+          Exception(s"${pageError.safeMessage}; another run read it while we read its boards, so theirs was kept")
+        )
+      }
+      outcome =
+        if (incomplete.isEmpty) { "every game's result is already stored" }
+        else if (pages.isEmpty) { "read none of its boards" }
+        else { s"read ${boardList(pages.map(_.board))} instead" }
+      _ <- ZIO.whenDiscard(unread.nonEmpty) {
+        ZIO.fail(Exception(s"${pageError.safeMessage}; $outcome, but could not read ${unread.mkString(", ")}"))
+      }
+      _ <- HistoryPendingMatch.updateStatus(ctx.clubId, matchId, isLive = false, PendingMatchStatus.BoardsRead)
+      _ <- ctx.matchesReadFromBoards.update(_ + 1)
+      _ <- ZIO.logInfo(s"    Match $matchId: ${pageError.safeMessage}; $outcome; its page is tried again next run")
+    } yield ()
+
+  /** Fetches one board's page and places its players, or fails with the board and why it can't be read. */
+  private def readBoardPage(
+    ctx: ProcessingContext,
+    stored: ClubMatchBoard,
+    names: List[PlayerName]
+  ): IO[String, BoardPage] =
+    for {
+      page <- ctx.client.get[ApiMatchBoard](ApiMatchBoard.dailyUrl(stored.matchId, stored.board))
+        .mapError(error => s"board ${stored.board} (${error.safeMessage})")
+      sides <- ZIO.fromOption(HistoryBoardBuilder.sidesOf(stored, names, page))
+        .orElseFail(s"board ${stored.board} (can't tell its players ${page.usernames.mkString(" and ")} apart)")
+    } yield BoardPage(stored.board, page, sides)
+
+  /** Merges `pages` into the rows as they are now, or returns false if the match page has been read since
+    * `seenFetchedAtOption`, by another club's run, and leaves its rows alone.
+    */
+  private def saveBoardPages(
+    matchId: ClubMatchId,
+    seenFetchedAtOption: Option[Instant],
+    pages: List[BoardPage]
+  ): RIO[PostgresClient, Boolean] =
+    for {
+      mergedOption <- withTransaction {
+        ClubMatch.selectFetchedAtForUpdate(matchId).flatMap { fetchedAtOption =>
+          if (fetchedAtOption != seenFetchedAtOption) { ZIO.none }
+          else { mergeBoardPages(matchId, pages).asSome }
+        }
+      }
+      unexplained = mergedOption.toList.flatten.filterNot(_.scoreExplained).map(_.board.board)
+      _ <- ZIO.whenDiscard(unexplained.nonEmpty) {
+        ZIO.logWarning(
+          s"    Match $matchId: the score of ${boardList(unexplained)} doesn't fit its games and known fair-play " +
+            "removals; kept the removals as stored"
+        )
+      }
+    } yield mergedOption.isDefined
+
+  private def mergeBoardPages(
+    matchId: ClubMatchId,
+    pages: List[BoardPage]
+  ): RIO[PostgresClient, List[HistoryBoardBuilder.MergedBoard]] =
+    for {
+      boards <- ClubMatchBoard.selectMatch(matchId)
+      games  <- ClubMatchGame.selectMatch(matchId)
+      merged = for {
+        read   <- pages
+        stored <- boards.find(_.board == read.board)
+      } yield HistoryBoardBuilder.mergeBoardPage(stored, games, read.page, read.sides)
+      _ <- ZIO.foreachDiscard(merged.map(_.board)) { board =>
+        ClubMatchBoard.updateResult(board) *> ClubMatchGame.deleteBoard(matchId, board.board)
+      }
+      _ <- ClubMatchGame.insertBatch(merged.flatMap(_.games))
+    } yield merged
 
   /** Fetches a live match and resolves its players for BFS expansion. No board rows are persisted for live matches. */
   private def processLiveMatch(
@@ -403,11 +525,11 @@ private[history] object HistoryProcessing {
         else if (team2ClubIdOption.contains(ctx.clubId)) { Some(false) }
         else { None }
 
-      expectedScores = HistoryBoardBuilder.computeExpectedScores(dailyMatch)
+      expectedBoards = HistoryBoardBuilder.computeExpectedBoards(dailyMatch)
       _              <- warnAbortedGames(matchId, dailyMatch)
       existingBoards <- ClubMatchBoard.selectMatch(matchId)
       existingGames  <- ClubMatchGame.selectMatch(matchId)
-      boardSkip = HistoryBoardBuilder.boardsUpToDate(expectedScores, existingBoards, existingGames)
+      boardSkip = HistoryBoardBuilder.boardsUpToDate(expectedBoards, existingBoards, existingGames)
 
       _ <-
         if (boardSkip) {
@@ -441,14 +563,13 @@ private[history] object HistoryProcessing {
       case _ =>
         (dailyMatch.teams.team1.players ++ dailyMatch.teams.team2.players).collect {
           case p: MatchPlayerStarted if List(p.playedAsWhite, p.playedAsBlack).exists(_.exists(!_.scored)) =>
-            p.board.path.segments.last.toInt
+            p.board.path.segments.last.toShort
         }.distinct.sorted.toList
     }
-    val where = if (boards.size == 1) s"board ${boards.mkString}" else s"boards ${boards.mkString(", ")}"
     ZIO.whenDiscard(boards.nonEmpty) {
       ZIO.logWarning(
-        s"Match $matchId: a game on $where reads aborted, so it scores 0-0 as a double forfeit; check the result and " +
-          "the match score on Chess.com"
+        s"Match $matchId: a game on ${boardList(boards)} reads aborted, so it scores 0-0 as a double forfeit; " +
+          "check the result and the match score on Chess.com"
       )
     }
   }
@@ -558,6 +679,10 @@ private[history] object HistoryProcessing {
           }
         }
     }
+
+  private def boardList(boards: List[Short]): String =
+    if (boards.size == 1) { s"board ${boards.mkString}" }
+    else { s"boards ${boards.mkString(", ")}" }
 
   // === Player Resolution ===
 
@@ -679,6 +804,7 @@ private[history] object HistoryProcessing {
     for {
       matchesProcessed           <- ctx.matchesProcessed.get
       matchesFailed              <- ctx.matchesFailed.get
+      matchesReadFromBoards      <- ctx.matchesReadFromBoards.get
       matchesAborted             <- ctx.matchesAborted.get
       matchesUnidentified        <- ctx.matchesUnidentified.get
       matchesBoardsUpdated       <- ctx.matchesBoardsUpdated.get
@@ -692,6 +818,7 @@ private[history] object HistoryProcessing {
     } yield RunStats(
       matchesProcessed = matchesProcessed,
       matchesFailed = matchesFailed,
+      matchesReadFromBoards = matchesReadFromBoards,
       matchesAborted = matchesAborted,
       matchesUnidentified = matchesUnidentified,
       matchesBoardsUpdated = matchesBoardsUpdated,

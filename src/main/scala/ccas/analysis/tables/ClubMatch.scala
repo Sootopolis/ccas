@@ -199,6 +199,12 @@ object ClubMatch {
       sql"UPDATE club_match SET fetched_at = $at WHERE match_id = $matchId".update.run()
     }
 
+  /** When the match page was last read, locking the row so that no other read of it lands before the transaction ends. */
+  def selectFetchedAtForUpdate(matchId: ClubMatchId): ZIO[PostgresClient, SQLException, Option[Instant]] =
+    connectZIO {
+      sql"SELECT fetched_at FROM club_match WHERE match_id = $matchId FOR UPDATE".query[Instant].run().headOption
+    }
+
   /** The `processed_body_hash` marker `refreshSingleMatch` compares a fetch's content hash against. `None` for a
     * nonexistent row and for a row that has never had the marker recorded are indistinguishable — both correctly
     * force a reprocess.

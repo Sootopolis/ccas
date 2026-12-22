@@ -134,6 +134,18 @@ A cancelled match that still answers has `status: finished`, so `finished` does 
 
 *Observed 2026-12-22 on match 1964096, board 4 ([#681](https://github.com/Sootopolis/ccas/issues/681)): its first game, still running, was listed before its finished second. Of 93 stored boards with only the second game finished, 32 held it with no end date, as that mistake leaves it.*
 
+### A match page can fail while its boards answer
+
+`/pub/match/{id}` can answer with an [internal-error 404](#a-404-can-mean-absent-or-broken) for days while `/pub/match/{id}/{board}` answers for every board, so a failing page is no reason to leave the match's results unread. Past the last board, the board endpoint answers 404 with `Match "5008482" doesn't have board "15".`, which our classifier takes for a malfunction, since it looks for `not found."`.
+
+*In the 30 days to 2026-12-22, 57 match pages failed this way, one of them 7 times between 3 and 21 December. That day all 24 boards of two failing matches, 5008482 and 5003638, answered ([#682](https://github.com/Sootopolis/ccas/issues/682)).*
+
+### A board's score shows a fair-play removal
+
+A board's `board_scores` allow for fair-play removals while its games keep their real results: a removed player scores 0 for every finished game and the opponent 1, or each scores ½ if both were removed. So a score that disagrees with the finished games means a removal. One that agrees doesn't rule a removal out, since the removal of a player who lost every game changes nothing, nor does removing both after a win each. How an [aborted game](#archives-list-aborted-games-which-are-double-forfeits) scores is unknown, so infer nothing from a board that has one.
+
+*2026-12-22 ([#682](https://github.com/Sootopolis/ccas/issues/682)): of 120 boards read live, the scores of the 95 without a removal all agreed with their games. Of the 25 with one, 8 disagreed, each as the removal gives, and 17 agreed.*
+
 ## Tournaments
 
 ### `status` is unreliable
@@ -174,7 +186,7 @@ So it can read 0 while the archives hold a recent timeout: one in an unrated gam
 
 ### A 404 can mean absent or broken
 
-A body of the form `"X \"id\" not found."` reports that the thing does not exist, and is an answer. Any other 404 body is a malfunction: on 2026-09-08, 71 club slugs returned an internal-error 404 (`code: 3024`) every day ([0019](adr/0019-a-reported-404-is-an-answer.md)).
+A body of the form `"X \"id\" not found."` reports that the thing does not exist, and is an answer. Any other 404 body is a malfunction, except [past a match's last board](#a-match-page-can-fail-while-its-boards-answer): on 2026-09-08, 71 club slugs returned an internal-error 404 (`code: 3024`) every day ([0019](adr/0019-a-reported-404-is-an-answer.md)).
 
 *2026-09-09 ([#234](https://github.com/Sootopolis/ccas/issues/234)).*
 
