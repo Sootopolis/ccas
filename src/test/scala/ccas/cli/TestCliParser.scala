@@ -21,24 +21,49 @@ object TestCliParser extends ZIOSpecDefault {
 
   private def helpText(args: String*) = ParsedLine.help(DefaultServer, args.toList)
 
-  // `ccas membership` with nothing else on the line.
-  private val membership = CliCommand.Membership(
+  private val noClub    = ClubChoice(slugOption = None, clubIdOption = None)
+  private val noClubs   = ClubsChoice(slugs = Nil, clubIdOption = None, all = false)
+  private val noWindow  = CliCommand.DateWindow(since = None, until = None)
+  private val following = CliCommand.Following(noProgress = false, detach = false)
+
+  // Each command with nothing else on the line.
+  private val membership = CliCommand.Membership(DefaultServer, noClubs, noWindow, following)
+  private val bareHistory = CliCommand.History(
     server = DefaultServer,
-    clubs = Nil,
-    clubIdOption = None,
-    all = false,
-    since = None,
-    until = None,
-    noProgress = false,
-    detach = false
+    clubs = noClubs,
+    crawl = CliCommand.Crawl(full = false, includeFinished = false, refresh = false, refreshMinHours = None),
+    following = following
   )
+  private val bareRecruit = CliCommand.Recruit(
+    server = DefaultServer,
+    club = noClub,
+    scouting = CliCommand.Scouting(
+      criteriaNameOption = None,
+      target = None,
+      cumulative = false,
+      sourceClubs = Nil,
+      timeLimitMinutes = None,
+      explore = None
+    ),
+    stdout = false,
+    report = false,
+    runIdOption = None,
+    noProgress = false
+  )
+  private val bareStats = CliCommand.Stats(DefaultServer, noClub, noWindow, minGames = None, limit = None, csv = false)
+
+  private def historyWith(crawl: CliCommand.Crawl => CliCommand.Crawl) =
+    bareHistory.copy(crawl = crawl(bareHistory.crawl))
+
+  private def recruitWith(scouting: CliCommand.Scouting => CliCommand.Scouting) =
+    bareRecruit.copy(scouting = scouting(bareRecruit.scouting))
 
   override def spec: Spec[Any, Any] = suite("TestCliParser")(
     test("membership parses comma-separated --club and defaults the server") {
       parsed("membership", "--club", "team-alpha,team-beta").map { c =>
         assertTrue(
           c.contains(
-            membership.copy(clubs = List("team-alpha", "team-beta"))
+            membership.copy(clubs = noClubs.copy(slugs = List("team-alpha", "team-beta")))
           )
         )
       }
@@ -46,8 +71,8 @@ object TestCliParser extends ZIOSpecDefault {
     // Kept for `ClubResolver` to refuse: dropped here, a blank --club would read as one left out (#568).
     test("membership and history keep a blank name in --club, a trailing one included") {
       def clubsOf(args: String*) = parsed(args*).map(_.collect {
-        case m: CliCommand.Membership => m.clubs
-        case h: CliCommand.History    => h.clubs
+        case m: CliCommand.Membership => m.clubs.slugs
+        case h: CliCommand.History    => h.clubs.slugs
       })
       for {
         blank    <- clubsOf("membership", "--club", "")
@@ -63,7 +88,7 @@ object TestCliParser extends ZIOSpecDefault {
     },
     test("membership --all parses with no explicit clubs") {
       parsed("membership", "--all").map { c =>
-        assertTrue(c.contains(membership.copy(all = true)))
+        assertTrue(c.contains(membership.copy(clubs = noClubs.copy(all = true))))
       }
     },
     test("use-club parses the slug (local, no server)") {
@@ -126,8 +151,8 @@ object TestCliParser extends ZIOSpecDefault {
         m <- parsed("membership", "--club-id", "621")
         s <- parsed("stats", "--club-id", "621")
       } yield assertTrue(
-        m.contains(membership.copy(clubIdOption = Some(621L))),
-        s.contains(CliCommand.Stats(DefaultServer, None, Some(621L), None, None, None, None, false))
+        m.contains(membership.copy(clubs = noClubs.copy(clubIdOption = Some(621L)))),
+        s.contains(bareStats.copy(club = noClub.copy(clubIdOption = Some(621L))))
       )
     },
     test("--club-id parses on every command that names a club, the operand of club add/remove/show included") {
@@ -140,10 +165,10 @@ object TestCliParser extends ZIOSpecDefault {
         show     <- parsed("club", "show", "--club-id", "621")
       } yield assertTrue(
         show.contains(CliCommand.ClubsShow(DefaultServer, None, Some(621L))),
-        list.contains(CliCommand.BlacklistList(DefaultServer, None, Some(621L))),
-        remove.contains(CliCommand.BlacklistRemove(DefaultServer, None, Some(621L), "alice")),
+        list.contains(CliCommand.BlacklistList(DefaultServer, ClubChoice(None, Some(621L)))),
+        remove.contains(CliCommand.BlacklistRemove(DefaultServer, ClubChoice(None, Some(621L)), "alice")),
         schedule.exists {
-          case s: CliCommand.ScheduleAdd => s.clubIdOption.contains(621L) && s.clubOption.isEmpty
+          case s: CliCommand.ScheduleAdd => s.club == ClubChoice(None, Some(621L))
           case _                         => false
         },
         add.contains(CliCommand.ClubsAdd(DefaultServer, None, Some(621L))),
@@ -157,7 +182,10 @@ object TestCliParser extends ZIOSpecDefault {
       parsed("membership", "--no-progress", "--club", "team-alpha").map { c =>
         assertTrue(
           c.contains(
-            membership.copy(clubs = List("team-alpha"), noProgress = true)
+            membership.copy(
+              clubs = noClubs.copy(slugs = List("team-alpha")),
+              following = following.copy(noProgress = true)
+            )
           )
         )
       }
@@ -168,10 +196,10 @@ object TestCliParser extends ZIOSpecDefault {
         h <- parsed("history", "--detach", "--club", "team-alpha")
       } yield assertTrue(
         m.contains(
-          membership.copy(clubs = List("team-alpha"), detach = true)
+          membership.copy(clubs = noClubs.copy(slugs = List("team-alpha")), following = following.copy(detach = true))
         ),
         h.contains(
-          CliCommand.History(DefaultServer, List("team-alpha"), None, false, false, false, false, None, false, true)
+          bareHistory.copy(clubs = noClubs.copy(slugs = List("team-alpha")), following = following.copy(detach = true))
         )
       )
     },
@@ -179,9 +207,12 @@ object TestCliParser extends ZIOSpecDefault {
       for {
         both  <- parsed("membership", "--since", "2026-11-01", "--until", "2026-12-01", "--all")
         since <- parsed("membership", "--since", "2026-11-01")
-        dates = List(both, since).map(_.collect { case m: CliCommand.Membership => (m.since, m.until) })
+        dates = List(both, since).map(_.collect { case m: CliCommand.Membership => m.window })
       } yield assertTrue(
-        dates == List(Some((Some("2026-11-01"), Some("2026-12-01"))), Some((Some("2026-11-01"), None)))
+        dates == List(
+          Some(CliCommand.DateWindow(since = Some("2026-11-01"), until = Some("2026-12-01"))),
+          Some(CliCommand.DateWindow(since = Some("2026-11-01"), until = None))
+        )
       )
     },
     test("stats parses its dates, thresholds and --csv") {
@@ -200,14 +231,10 @@ object TestCliParser extends ZIOSpecDefault {
           "--csv"
         )
       } yield assertTrue(
-        bare.contains(CliCommand.Stats(DefaultServer, Some("team-alpha"), None, None, None, None, None, csv = false)),
+        bare.contains(bareStats.copy(club = noClub.copy(slugOption = Some("team-alpha")))),
         full.contains(
-          CliCommand.Stats(
-            server = DefaultServer,
-            clubOption = None,
-            clubIdOption = None,
-            since = Some("2026-11-01"),
-            until = Some("2026-12-01"),
+          bareStats.copy(
+            window = CliCommand.DateWindow(since = Some("2026-11-01"), until = Some("2026-12-01")),
             minGames = Some(0),
             limit = Some(5),
             csv = true
@@ -225,21 +252,8 @@ object TestCliParser extends ZIOSpecDefault {
       parsed("recruit", "--target", "5", "--no-explore", "--source-clubs", "x,y", "--club", "team-alpha").map { c =>
         assertTrue(
           c.contains(
-            CliCommand.Recruit(
-              server = DefaultServer,
-              clubOption = Some("team-alpha"),
-              clubIdOption = None,
-              criteriaNameOption = None,
-              target = Some(5),
-              cumulative = false,
-              sourceClubs = List("x", "y"),
-              timeLimitMinutes = None,
-              explore = Some(false),
-              stdout = false,
-              report = false,
-              runIdOption = None,
-              noProgress = false
-            )
+            recruitWith(_.copy(target = Some(5), sourceClubs = List("x", "y"), explore = Some(false)))
+              .copy(club = noClub.copy(slugOption = Some("team-alpha")))
           )
         )
       }
@@ -247,14 +261,14 @@ object TestCliParser extends ZIOSpecDefault {
     test("recruit's --criteria names the criteria to use") {
       parsed("recruit", "--criteria", "strict").map { c =>
         assertTrue(c.exists {
-          case recruit: CliCommand.Recruit => recruit.criteriaNameOption.contains("strict")
+          case recruit: CliCommand.Recruit => recruit.scouting.criteriaNameOption.contains("strict")
           case _                           => false
         })
       }
     },
     test("recruit keeps a blank name in --source-clubs, a trailing one included") {
       def sourcesOf(value: String) = parsed("recruit", "--source-clubs", value).map(_.collect {
-        case recruit: CliCommand.Recruit => recruit.sourceClubs
+        case recruit: CliCommand.Recruit => recruit.scouting.sourceClubs
       })
       for {
         blank    <- sourcesOf("")
@@ -263,20 +277,12 @@ object TestCliParser extends ZIOSpecDefault {
     },
     test("recruit with no --club parses to None") {
       parsed("recruit").map { c =>
-        assertTrue(
-          c.contains(
-            CliCommand.Recruit(DefaultServer, None, None, None, None, false, Nil, None, None, false, false, None, false)
-          )
-        )
+        assertTrue(c.contains(bareRecruit))
       }
     },
     test("recruit --stdout sets stdout") {
       parsed("recruit", "--stdout").map { c =>
-        assertTrue(
-          c.contains(
-            CliCommand.Recruit(DefaultServer, None, None, None, None, false, Nil, None, None, true, false, None, false)
-          )
-        )
+        assertTrue(c.contains(bareRecruit.copy(stdout = true)))
       }
     },
     test("recruit --report parses, with an optional run-id argument") {
@@ -284,35 +290,56 @@ object TestCliParser extends ZIOSpecDefault {
         r <- parsed("recruit", "--report")
         n <- parsed("recruit", "--report", "42")
       } yield assertTrue(
-        r.contains(
-          CliCommand.Recruit(DefaultServer, None, None, None, None, false, Nil, None, None, false, true, None, false)
-        ),
-        n.contains(
-          CliCommand.Recruit(
-            server = DefaultServer,
-            clubOption = None,
-            clubIdOption = None,
-            criteriaNameOption = None,
-            target = None,
-            cumulative = false,
-            sourceClubs = Nil,
-            timeLimitMinutes = None,
-            explore = None,
-            stdout = false,
-            report = true,
-            runIdOption = Some(42),
-            noProgress = false
-          )
-        )
+        r.contains(bareRecruit.copy(report = true)),
+        n.contains(bareRecruit.copy(report = true, runIdOption = Some(42)))
       )
     },
     test("history flags parse") {
       parsed("history", "--full", "--include-finished", "--club", "team-alpha").map { c =>
         assertTrue(
           c.contains(
-            CliCommand.History(DefaultServer, List("team-alpha"), None, false, true, true, false, None, false, false)
+            historyWith(_.copy(full = true, includeFinished = true))
+              .copy(clubs = noClubs.copy(slugs = List("team-alpha")))
           )
         )
+      }
+    },
+    // Neighbouring switches share a type, so a swap in the parser would compile: each is set alone.
+    test("each history switch sets its own field") {
+      for {
+        none     <- parsed("history")
+        full     <- parsed("history", "--full")
+        finished <- parsed("history", "--include-finished")
+        refresh  <- parsed("history", "--refresh")
+        hours    <- parsed("history", "--refresh-min-hours", "6")
+        all      <- parsed("history", "--all")
+      } yield assertTrue(
+        none.contains(bareHistory),
+        full.contains(historyWith(_.copy(full = true))),
+        finished.contains(historyWith(_.copy(includeFinished = true))),
+        refresh.contains(historyWith(_.copy(refresh = true))),
+        hours.contains(historyWith(_.copy(refreshMinHours = Some(6)))),
+        all.contains(bareHistory.copy(clubs = noClubs.copy(all = true)))
+      )
+    },
+    test("each recruit switch sets its own field") {
+      for {
+        none       <- parsed("recruit")
+        cumulative <- parsed("recruit", "--cumulative")
+        stdout     <- parsed("recruit", "--stdout")
+        report     <- parsed("recruit", "--report")
+        noProgress <- parsed("recruit", "--no-progress")
+      } yield assertTrue(
+        none.contains(bareRecruit),
+        cumulative.contains(recruitWith(_.copy(cumulative = true))),
+        stdout.contains(bareRecruit.copy(stdout = true)),
+        report.contains(bareRecruit.copy(report = true)),
+        noProgress.contains(bareRecruit.copy(noProgress = true))
+      )
+    },
+    test("recruit's --target and --time-limit-minutes each set their own field") {
+      parsed("recruit", "--target", "5", "--time-limit-minutes", "7").map { c =>
+        assertTrue(c.contains(recruitWith(_.copy(target = Some(5), timeLimitMinutes = Some(7)))))
       }
     },
     test("blacklist add parses usernames and options") {
@@ -321,8 +348,7 @@ object TestCliParser extends ZIOSpecDefault {
           c.contains(
             CliCommand.BlacklistAdd(
               server = DefaultServer,
-              clubOption = Some("team-alpha"),
-              clubIdOption = None,
+              club = noClub.copy(slugOption = Some("team-alpha")),
               usernames = List("u1", "u2"),
               reason = Some("spam"),
               months = Some(3)
@@ -337,15 +363,17 @@ object TestCliParser extends ZIOSpecDefault {
         named   <- parsed("recruitment-criteria", "show", "--json", "weekend")
         unnamed <- CriteriaCommand.criteriaName(None)
       } yield assertTrue(
-        bare.contains(CliCommand.CriteriaShow(DefaultServer, None, None, json = false, nameOption = None)),
-        named.contains(CliCommand.CriteriaShow(DefaultServer, None, None, json = true, nameOption = Some("weekend"))),
+        bare.contains(CliCommand.CriteriaShow(DefaultServer, noClub, json = false, nameOption = None)),
+        named.contains(CliCommand.CriteriaShow(DefaultServer, noClub, json = true, nameOption = Some("weekend"))),
         unnamed == "default"
       )
     },
     test("recruitment-criteria set takes --file and a criteria name") {
       parsed("recruitment-criteria", "set", "--club", "team-alpha", "--file", "c.json", "weekend").map { c =>
         assertTrue(
-          c.contains(CliCommand.CriteriaSet(DefaultServer, Some("team-alpha"), None, Some("c.json"), Some("weekend")))
+          c.contains(
+            CliCommand.CriteriaSet(DefaultServer, ClubChoice(Some("team-alpha"), None), Some("c.json"), Some("weekend"))
+          )
         )
       }
     },
@@ -356,12 +384,8 @@ object TestCliParser extends ZIOSpecDefault {
             CliCommand.ScheduleAdd(
               server = DefaultServer,
               kind = "Recruitment",
-              intervalHours = Some(24),
-              cron = None,
-              tz = None,
-              misfire = None,
-              clubOption = Some("team-alpha"),
-              clubIdOption = None,
+              trigger = CliCommand.Trigger(intervalHours = Some(24), cron = None, tz = None, misfire = None),
+              club = noClub.copy(slugOption = Some("team-alpha")),
               params = None
             )
           )
@@ -386,12 +410,13 @@ object TestCliParser extends ZIOSpecDefault {
             CliCommand.ScheduleAdd(
               server = DefaultServer,
               kind = "ClubData",
-              intervalHours = None,
-              cron = Some("0 9 * * MON"),
-              tz = Some("Europe/London"),
-              misfire = Some("catch_up"),
-              clubOption = None,
-              clubIdOption = None,
+              trigger = CliCommand.Trigger(
+                intervalHours = None,
+                cron = Some("0 9 * * MON"),
+                tz = Some("Europe/London"),
+                misfire = Some("catch_up")
+              ),
+              club = noClub,
               params = None
             )
           )
@@ -482,8 +507,7 @@ object TestCliParser extends ZIOSpecDefault {
         clubs = Nil,
         clubIdOption = None,
         minAgeHours = None,
-        noProgress = false,
-        detach = false
+        following = following
       )
       for {
         none  <- parsed("admin", "club-data")
@@ -492,8 +516,14 @@ object TestCliParser extends ZIOSpecDefault {
         blank <- parsed("admin", "club-data", "--club=")
       } yield assertTrue(
         none.contains(bare),
-        named.contains(bare.copy(clubs = List("team-alpha", "team-beta"), minAgeHours = Some(24), detach = true)),
-        byId.contains(bare.copy(clubIdOption = Some(621L), noProgress = true)),
+        named.contains(
+          bare.copy(
+            clubs = List("team-alpha", "team-beta"),
+            minAgeHours = Some(24),
+            following = following.copy(detach = true)
+          )
+        ),
+        byId.contains(bare.copy(clubIdOption = Some(621L), following = following.copy(noProgress = true))),
         blank.contains(bare.copy(clubs = List(""))) // kept, for ClubResolver to refuse
       )
     },
@@ -511,8 +541,7 @@ object TestCliParser extends ZIOSpecDefault {
         server = DefaultServer,
         forceSkipped = false,
         upgradeRefs = false,
-        noProgress = false,
-        detach = false
+        following = following
       )
       for {
         none    <- parsed("admin", "match-ref")
@@ -520,8 +549,8 @@ object TestCliParser extends ZIOSpecDefault {
         upgrade <- parsed("admin", "match-ref", "--upgrade-refs", "--detach")
       } yield assertTrue(
         none.contains(bare),
-        force.contains(bare.copy(forceSkipped = true, noProgress = true)),
-        upgrade.contains(bare.copy(upgradeRefs = true, detach = true))
+        force.contains(bare.copy(forceSkipped = true, following = following.copy(noProgress = true))),
+        upgrade.contains(bare.copy(upgradeRefs = true, following = following.copy(detach = true)))
       )
     },
     test("completion parses the shell argument (no server)") {
@@ -591,8 +620,9 @@ object TestCliParser extends ZIOSpecDefault {
         zeroLimit      <- parse("recruit", "--time-limit-minutes", "0").exit.map(_.isFailure)
       } yield assertTrue(
         lowest.exists {
-          case recruit: CliCommand.Recruit => recruit.target.contains(1) && recruit.timeLimitMinutes.contains(1)
-          case _                           => false
+          case recruit: CliCommand.Recruit =>
+            recruit.scouting.target.contains(1) && recruit.scouting.timeLimitMinutes.contains(1)
+          case _ => false
         },
         zeroTarget,
         negativeTarget,
@@ -629,7 +659,7 @@ object TestCliParser extends ZIOSpecDefault {
         negative <- parse("history", "--refresh-min-hours=-1", "--club", "team-alpha").exit.map(_.isFailure)
       } yield assertTrue(
         zero.exists {
-          case history: CliCommand.History => history.refreshMinHours.contains(0)
+          case history: CliCommand.History => history.crawl.refreshMinHours.contains(0)
           case _                           => false
         },
         negative

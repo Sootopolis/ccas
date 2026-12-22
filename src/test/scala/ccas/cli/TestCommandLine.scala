@@ -133,7 +133,7 @@ object TestCommandLine extends ZIOSpecDefault {
         switch.contains("--club needs a value"),
         joined.exists {
           case add: CliCommand.BlacklistAdd =>
-            add.reason.contains("--club") && add.clubOption.contains("team-beta") && add.usernames == List("alice")
+            add.reason.contains("--club") && add.club.slugOption.contains("team-beta") && add.usernames == List("alice")
           case _ => false
         }
       )
@@ -149,7 +149,7 @@ object TestCommandLine extends ZIOSpecDefault {
       } yield assertTrue(
         jobs.contains("'ccas jobs' has no option --limt; did you mean --limit?"),
         blacklist.contains("--club must come before 'alice': options go before arguments"),
-        valid.contains(CliCommand.BlacklistList(CliCommand.DefaultServer, Some("team-beta"), None))
+        valid.contains(CliCommand.BlacklistList(CliCommand.DefaultServer, ClubChoice(Some("team-beta"), None)))
       )
     },
     test("an option in the wrong case is refused, not dropped") {
@@ -190,7 +190,10 @@ object TestCommandLine extends ZIOSpecDefault {
         one.contains(CliCommand.Use(Some("--clear"), clear = false)),
         two.exists {
           case add: CliCommand.BlacklistAdd =>
-            add.clubOption.contains("team-alpha") && add.usernames == List("-alice-", "--reason") && add.reason.isEmpty
+            add.club.slugOption.contains("team-alpha") && add.usernames == List(
+              "-alice-",
+              "--reason"
+            ) && add.reason.isEmpty
           case _ => false
         },
         mixed.exists {
@@ -208,10 +211,10 @@ object TestCommandLine extends ZIOSpecDefault {
         url   <- parsed("jobs --server=http://named.test/?a=b")
         clubs <- parsed("membership --club team-alpha,team-beta")
       } yield assertTrue(
-        dash.contains(CliCommand.BlacklistList(CliCommand.DefaultServer, Some("-team-beta"), None)),
+        dash.contains(CliCommand.BlacklistList(CliCommand.DefaultServer, ClubChoice(Some("-team-beta"), None))),
         url.contains(CliCommand.Jobs("http://named.test/?a=b", None)),
         clubs.exists {
-          case membership: CliCommand.Membership => membership.clubs == List("team-alpha", "team-beta")
+          case membership: CliCommand.Membership => membership.clubs.slugs == List("team-alpha", "team-beta")
           case _                                 => false
         }
       )

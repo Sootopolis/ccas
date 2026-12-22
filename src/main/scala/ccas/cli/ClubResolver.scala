@@ -27,6 +27,12 @@ object ClubTarget {
   def of(club: ClubRef): ClubTarget = ClubTarget(ClubQuery.ById(club.clubId), club.label)
 }
 
+/** The club a command names by option, as typed: `--club`, `--club-id`, either or neither. */
+final case class ClubChoice(slugOption: Option[String], clubIdOption: Option[Long])
+
+/** The clubs a multi-club command names by option, as typed: `--club a,b`, `--club-id` and `--all`. */
+final case class ClubsChoice(slugs: List[String], clubIdOption: Option[Long], all: Boolean)
+
 /** Resolves a command's club target(s) from the parsed request and the config's `current_club`. Pure and free of the
   * HTTP client (the `--all` expansion is injected as a `fetchManaged` thunk), so it is testable without a server.
   *
@@ -53,15 +59,11 @@ object ClubResolver {
   val OperandIdError    = "a slug and --club-id are mutually exclusive; the id already names the club"
   val BlankOperandError = "the slug beside --club-id is blank; leave it out to go by the id"
 
-  def single(
-    explicit: Option[String],
-    clubIdOption: Option[Long],
-    currentClubOption: Option[String]
-  ): IO[CliError, ClubTarget] =
-    optional(explicit, clubIdOption).someOrElseZIO(currentTarget(currentClubOption))
+  def single(choice: ClubChoice, currentClubOption: Option[String]): IO[CliError, ClubTarget] =
+    optional(choice).someOrElseZIO(currentTarget(currentClubOption))
 
-  def optional(explicit: Option[String], clubIdOption: Option[Long]): IO[CliError, Option[ClubTarget]] =
-    named(explicit.toList, clubIdOption).map(_.map(_.head))
+  def optional(choice: ClubChoice): IO[CliError, Option[ClubTarget]] =
+    named(choice.slugOption.toList, choice.clubIdOption).map(_.map(_.head))
 
   def named(explicit: List[String], clubIdOption: Option[Long]): IO[CliError, Option[NonEmptyChunk[ClubTarget]]] =
     refuseBlank("--club", explicit) *> {
@@ -110,20 +112,18 @@ object ClubResolver {
 
   def multi(
     fetchManaged: => Task[List[ClubRef]],
-    explicit: List[String],
-    clubIdOption: Option[Long],
-    all: Boolean,
+    choice: ClubsChoice,
     currentClubOption: Option[String]
   ): Task[NonEmptyChunk[ClubTarget]] =
-    refuseBlank("--club", explicit) *> {
-      (clubIdOption, NonEmptyChunk.fromIterableOption(explicit)) match {
-        case (Some(_), _) if all    => ZIO.fail(CliError(ClubIdAllError, 2))
-        case (Some(_), Some(_))     => ZIO.fail(CliError(ClubIdError, 2))
-        case (Some(clubId), None)   => ZIO.succeed(NonEmptyChunk.single(ClubTarget.byId(ClubId(clubId))))
-        case (None, Some(_)) if all => ZIO.fail(CliError(BothError, 2))
-        case (None, None) if all    => fetchManaged.flatMap(managedTargets)
-        case (None, Some(slugs))    => ZIO.succeed(slugs.map(bySlug))
-        case (None, None)           => currentTarget(currentClubOption).map(NonEmptyChunk.single)
+    refuseBlank("--club", choice.slugs) *> {
+      (choice.clubIdOption, NonEmptyChunk.fromIterableOption(choice.slugs)) match {
+        case (Some(_), _) if choice.all    => ZIO.fail(CliError(ClubIdAllError, 2))
+        case (Some(_), Some(_))            => ZIO.fail(CliError(ClubIdError, 2))
+        case (Some(clubId), None)          => ZIO.succeed(NonEmptyChunk.single(ClubTarget.byId(ClubId(clubId))))
+        case (None, Some(_)) if choice.all => ZIO.fail(CliError(BothError, 2))
+        case (None, None) if choice.all    => fetchManaged.flatMap(managedTargets)
+        case (None, Some(slugs))           => ZIO.succeed(slugs.map(bySlug))
+        case (None, None)                  => currentTarget(currentClubOption).map(NonEmptyChunk.single)
       }
     }
 

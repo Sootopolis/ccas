@@ -140,13 +140,9 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
 
   private val membership = CliCommand.Membership(
     server = FakeCcasServer.Url,
-    clubs = List("team-alpha"),
-    clubIdOption = None,
-    all = false,
-    since = None,
-    until = None,
-    noProgress = false,
-    detach = true
+    clubs = ClubsChoice(slugs = List("team-alpha"), clubIdOption = None, all = false),
+    window = CliCommand.DateWindow(since = None, until = None),
+    following = CliCommand.Following(noProgress = false, detach = true)
   )
 
   private val clubData = CliCommand.AdminClubData(
@@ -154,16 +150,14 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     clubs = Nil,
     clubIdOption = None,
     minAgeHours = None,
-    noProgress = false,
-    detach = true
+    following = CliCommand.Following(noProgress = false, detach = true)
   )
 
   private val matchRef = CliCommand.AdminMatchRef(
     server = FakeCcasServer.Url,
     forceSkipped = false,
     upgradeRefs = false,
-    noProgress = false,
-    detach = true
+    following = CliCommand.Following(noProgress = false, detach = true)
   )
 
   /** What a command left behind. `cachedOption` is `None` when there is no clubs cache at all. */
@@ -201,7 +195,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     ZIO.attemptBlocking(Option.when(Files.exists(file))(Files.readAllLines(file).asScala.toList))
 
   private def listBlacklist(clubOption: Option[String]): CliCommand.BlacklistList =
-    CliCommand.BlacklistList(server = FakeCcasServer.Url, clubOption = clubOption, clubIdOption = None)
+    CliCommand.BlacklistList(server = FakeCcasServer.Url, club = ClubChoice(clubOption, None))
 
   private def addClub(slug: String): CliCommand.ClubsAdd =
     CliCommand.ClubsAdd(server = FakeCcasServer.Url, slugOption = Some(slug), clubIdOption = None)
@@ -212,10 +206,8 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
   private val allTimeStats: CliCommand.Stats =
     CliCommand.Stats(
       server = FakeCcasServer.Url,
-      clubOption = Some("team-alpha"),
-      clubIdOption = None,
-      since = None,
-      until = None,
+      club = ClubChoice(slugOption = Some("team-alpha"), clubIdOption = None),
+      window = CliCommand.DateWindow(since = None, until = None),
       minGames = None,
       limit = None,
       csv = false
@@ -380,8 +372,8 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       }
     ),
     test("membership sends its dates") {
-      val dated   = membership.copy(since = Some("2026-11-01"), until = Some("2026-12-01"))
-      val options = MembershipOptions(since = dated.since, until = dated.until)
+      val dated   = membership.copy(window = CliCommand.DateWindow(Some("2026-11-01"), Some("2026-12-01")))
+      val options = MembershipOptions(since = dated.window.since, until = dated.window.until)
       val submit  = membershipSubmit(byAlphaName, ClubResolution.Known(alpha), options, "job-8")
       for {
         wiring <- TempWiring(Routes(submit, managedClubs(Nil)))
@@ -490,7 +482,11 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
         val (since, until) = (Some("2026-11-01"), Some("2026-12-01T06:00:00Z"))
         for {
           wiring <- TempWiring(Routes(stats(byAlphaName, since, until, players(3)), managedClubs(Nil)))
-          ran <- run(wiring, None, allTimeStats.copy(since = since, until = until, minGames = Some(2), limit = Some(1)))
+          ran <- run(
+            wiring,
+            None,
+            allTimeStats.copy(window = CliCommand.DateWindow(since, until), minGames = Some(2), limit = Some(1))
+          )
           expected = StatsReport
             .period(players(3), Some(2), Some(1))
             .lines("team-alpha, 2026-11-01 to 2026-12-01T06:00:00Z")

@@ -73,14 +73,15 @@ object TestRecruitConfirm extends ZIOSpecDefault {
   private def recruit: CliCommand.Recruit =
     CliCommand.Recruit(
       server = FakeCcasServer.Url,
-      clubOption = Some("team-alpha"),
-      clubIdOption = None,
-      criteriaNameOption = None,
-      target = None,
-      cumulative = false,
-      sourceClubs = Nil,
-      timeLimitMinutes = None,
-      explore = None,
+      club = ClubChoice(slugOption = Some("team-alpha"), clubIdOption = None),
+      scouting = CliCommand.Scouting(
+        criteriaNameOption = None,
+        target = None,
+        cumulative = false,
+        sourceClubs = Nil,
+        timeLimitMinutes = None,
+        explore = None
+      ),
       stdout = false,
       report = false,
       runIdOption = None,

@@ -29,14 +29,15 @@ object TestRecruitReport extends ZIOSpecDefault {
   private def recruit(stdout: Boolean): CliCommand.Recruit =
     CliCommand.Recruit(
       server = FakeCcasServer.Url,
-      clubOption = None,
-      clubIdOption = None,
-      criteriaNameOption = None,
-      target = None,
-      cumulative = false,
-      sourceClubs = Nil,
-      timeLimitMinutes = None,
-      explore = None,
+      club = ClubChoice(slugOption = None, clubIdOption = None),
+      scouting = CliCommand.Scouting(
+        criteriaNameOption = None,
+        target = None,
+        cumulative = false,
+        sourceClubs = Nil,
+        timeLimitMinutes = None,
+        explore = None
+      ),
       stdout = stdout,
       report = true,
       runIdOption = Some(152),

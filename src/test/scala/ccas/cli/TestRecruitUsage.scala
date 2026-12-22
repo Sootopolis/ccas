@@ -8,7 +8,7 @@ object TestRecruitUsage extends ZIOSpecDefault {
   override def spec: Spec[Any, Nothing] = suite("TestRecruitUsage")(
     test("a run id without --report is refused, since it would launch a fresh scout instead") {
       val refused =
-        Dispatcher.recruitUsageError(report = false, runIdOption = Some(42), clubOption = None, clubIdOption = None)
+        Dispatcher.recruitUsageError(report = false, runIdOption = Some(42), club = ClubChoice(None, None))
       assertTrue(refused.isDefined)
     },
     test("a run id beside --club or --club-id is refused rather than silently overriding the club") {
@@ -17,15 +17,13 @@ object TestRecruitUsage extends ZIOSpecDefault {
           .recruitUsageError(
             report = true,
             runIdOption = Some(42),
-            clubOption = Some("team-alpha"),
-            clubIdOption = None
+            club = ClubChoice(Some("team-alpha"), None)
           )
           .isDefined,
         Dispatcher.recruitUsageError(
           report = true,
           runIdOption = Some(42),
-          clubOption = None,
-          clubIdOption = Some(621L)
+          club = ClubChoice(None, Some(621L))
         ).isDefined
       )
     },
@@ -34,17 +32,15 @@ object TestRecruitUsage extends ZIOSpecDefault {
         Dispatcher.recruitUsageError(
           report = true,
           runIdOption = Some(42),
-          clubOption = None,
-          clubIdOption = None
+          club = ClubChoice(None, None)
         ).isEmpty,
         Dispatcher
-          .recruitUsageError(report = true, runIdOption = None, clubOption = Some("team-alpha"), clubIdOption = None)
+          .recruitUsageError(report = true, runIdOption = None, club = ClubChoice(Some("team-alpha"), None))
           .isEmpty,
         Dispatcher.recruitUsageError(
           report = false,
           runIdOption = None,
-          clubOption = None,
-          clubIdOption = Some(621L)
+          club = ClubChoice(None, Some(621L))
         ).isEmpty
       )
     }
