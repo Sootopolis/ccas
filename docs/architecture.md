@@ -48,6 +48,8 @@ Phases: **Initialise** (reconcile membership, load state, reset pending statuses
 
 Entities that cannot be resolved are recorded rather than dropped: an unresolvable team club URL goes to `unresolved_match_club` (and if *neither* team resolves to the target club the match is marked `Unidentified` — data saved, BFS expansion skipped), and an unresolvable board username goes to `unresolved_board_player` with the board row saved under a `None` player ID. Both are retried at the start of each run and patched in place on success.
 
+A daily match whose page fails with an internal-error 404 has its new results read from its stored boards instead ([a match page can fail while its boards answer](chess-com-api.md#a-match-page-can-fail-while-its-boards-answer)). It stays in `history_pending_match` as `BoardsRead`, or as `ApiError` if any of those boards could not be read or another run read the page meanwhile, until a later run reads its page.
+
 ### `RecruitmentCriteriaApp`
 
 No entry point of its own: `ccas recruitment-criteria show | set | list` reaches it through the routes, and the CLI calls a criteria set's alias its name.

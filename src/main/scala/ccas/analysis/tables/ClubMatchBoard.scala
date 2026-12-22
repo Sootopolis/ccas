@@ -131,6 +131,15 @@ object ClubMatchBoard {
       }
     }
 
+  /** Stores `item`'s scores and fair-play flags on its row, leaving the player ids as stored. */
+  def updateResult(item: ClubMatchBoard): ZIO[PostgresClient, SQLException, Int] =
+    connectZIO {
+      sql"""UPDATE club_match_board
+            SET team1_fair_play = ${item.team1FairPlay}, team2_fair_play = ${item.team2FairPlay},
+                team1_score_x2 = ${item.team1ScoreX2}, team2_score_x2 = ${item.team2ScoreX2}
+            WHERE match_id = ${item.matchId} AND board = ${item.board}""".update.run()
+    }
+
   def deleteMatch(matchId: ClubMatchId): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
       sql"DELETE FROM club_match_board WHERE match_id = $matchId".update.run()

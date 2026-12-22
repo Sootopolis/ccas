@@ -24,6 +24,7 @@ private[history] object HistoryUtils {
     matchesSeeded: Int = 0,
     matchesProcessed: Int,
     matchesFailed: Int,
+    matchesReadFromBoards: Int,
     matchesAborted: Int,
     matchesUnidentified: Int,
     matchesBoardsUpdated: Int,
@@ -66,6 +67,7 @@ private[history] object HistoryUtils {
     val wavesStarted: Ref[Int],
     val matchesProcessed: Ref[Int],
     val matchesFailed: Ref[Int],
+    val matchesReadFromBoards: Ref[Int],
     val matchesAborted: Ref[Int],
     val matchesUnidentified: Ref[Int],
     val playersDiscovered: Ref[Int],
@@ -96,6 +98,7 @@ private[history] object HistoryUtils {
         wavesStarted               <- Ref.make(0)
         matchesProcessed           <- Ref.make(0)
         matchesFailed              <- Ref.make(0)
+        matchesReadFromBoards      <- Ref.make(0)
         matchesAborted             <- Ref.make(0)
         matchesUnidentified        <- Ref.make(0)
         playersDiscovered          <- Ref.make(0)
@@ -119,6 +122,7 @@ private[history] object HistoryUtils {
         wavesStarted,
         matchesProcessed,
         matchesFailed,
+        matchesReadFromBoards,
         matchesAborted,
         matchesUnidentified,
         playersDiscovered,

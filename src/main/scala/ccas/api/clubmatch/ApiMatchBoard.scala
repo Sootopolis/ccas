@@ -17,6 +17,9 @@ final case class ApiMatchBoard(boardScores: Map[Username, Double], games: Chunk[
   /** Every player on the board, once each. */
   def usernames: List[Username] = games.toList.flatMap(_.usernames).distinct
 
+  /** The player's score on the board, doubled so that it stays whole: 0 for a player it doesn't list. */
+  def scoreX2(username: Username): Short = (boardScores.getOrElse(username, 0.0) * 2).round.toShort
+
   /** The game `white` played with White against `black`. Either name identifies it, since a board can know a renamed
     * player by a newer name than the match page does.
     */

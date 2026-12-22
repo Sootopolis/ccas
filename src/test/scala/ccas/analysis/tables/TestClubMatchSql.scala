@@ -28,6 +28,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
     testClubMatchRefFindOrInfer,
     testClubMatchBoardInsertAndSelect,
     testClubMatchBoardNullableGameFields,
+    testReplacingOneBoardsResults,
     testClubMatchBoardDeleteMatch,
     testSightingsOfAClubsMatches,
     testHistoryPendingMatchInsert,
@@ -414,6 +415,43 @@ object TestClubMatchSql extends ZIOSpecDefault {
       board3.team1FairPlay
     )
   }
+
+  private def testReplacingOneBoardsResults =
+    test("a board's result and games are replaced without touching its players or the match's other boards") {
+      def game(board: ClubMatchBoard, team1IsWhite: Boolean) = ClubMatchGame(
+        matchId = board.matchId,
+        board = board.board,
+        team1IsWhite = team1IsWhite,
+        gameIdOption = None,
+        startTime = None,
+        endTime = None,
+        winner = None,
+        detail = None,
+        team1Rating = None,
+        team2Rating = None
+      )
+      // A match of its own, which it deletes: the tests around it count the shared one's boards.
+      val clubMatch =
+        matchFinished.copy(matchId = ClubMatchId(1682), team1ClubIdOption = None, team2ClubIdOption = None)
+      val replaced = boardA.copy(matchId = clubMatch.matchId)
+      val other    = boardB.copy(matchId = clubMatch.matchId)
+      val scored   = replaced.copy(team1FairPlay = true, team2FairPlay = true, team1ScoreX2 = 1, team2ScoreX2 = 3)
+      for {
+        _       <- ZIO.foreachDiscard(List(player0, player1))(Player.insertIfNew)
+        _       <- ClubMatch.upsert(clubMatch) *> ClubMatchBoard.insertBatch(List(replaced, other))
+        _       <- ClubMatchGame.insertBatch(List(game(replaced, true), game(replaced, false), game(other, true)))
+        updated <- ClubMatchBoard.updateResult(scored.copy(team1PlayerIdOption = None, team2PlayerIdOption = None))
+        deleted <- ClubMatchGame.deleteBoard(replaced.matchId, replaced.board)
+        boards  <- ClubMatchBoard.selectMatch(clubMatch.matchId)
+        games   <- ClubMatchGame.selectMatch(clubMatch.matchId)
+        _       <- ClubMatchBoard.deleteMatch(clubMatch.matchId)
+        _       <- connectZIO(sql"DELETE FROM club_match WHERE match_id = ${clubMatch.matchId}".update.run())
+      } yield assertTrue(
+        (updated, deleted) == (1, 2),
+        boards.toSet == Set(scored, other),
+        games == List(game(other, true))
+      )
+    }
 
   private def testClubMatchBoardDeleteMatch = test("ClubMatchBoard deleteMatch") {
     for {
