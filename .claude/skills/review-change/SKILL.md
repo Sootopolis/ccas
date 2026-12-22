@@ -44,34 +44,37 @@ Start the bug hunt with the built-in `/code-review`, at an effort level scaled t
 - documentation and comments up to date and to `docs/documentation-standard.md`; `python3 scripts/check-docs.py` covers the mechanical half
 - the conventions in `CLAUDE.md` and in each `.claude/rules/` file whose `paths` cover a changed file — read those, since a diff does not load them — and whether each method lives where a caller would look for it; `sbt lint` covers formatting, the ones scalafix enforces and members no production code calls
 
-Then run the affected suites, or the full suite when the change is wide.
-
 ## 4. Fix, then ask
 
 Fix findings inside the change straight away, then review what the fixes touched: a fix has a blast radius too. When a fix for an important finding, `/code-review`'s or your own, changed production logic, run `/code-review` once more over the whole diff; fixes to nits, wording, comments or tests alone don't call for it (#517: four rated second passes found nothing important). If that pass changes production code again, say so and ask rather than going round again.
 
-Ask before acting on anything you are unsure of, any judgement call, and anything that reaches beyond the change, such as a codebase-wide sweep, a refactor of untouched code or an audit. Those are often deferred to an issue.
+Ask before acting on anything you are unsure of, any judgement call, and anything that reaches beyond the change, such as a codebase-wide sweep, a refactor of untouched code or an audit. Those are often deferred to an issue. Where an answer could change the code, ask before the report, with the second review's offer in the same call; the rest wait for the report.
+
+For a large change, offer a second review by a fresh agent that sees only the diff, the issue and the plan, since this review shares the author's blind spots. Recommend it when the change reaches an area Workflow step 1 names, or concurrency; otherwise recommend against. Make the offer in a line or two, and handle its findings like any others.
+
+Once no more fixes are coming, run the affected suites, or the full suite when the change is wide, and the injected faults again for any code changed since they last ran.
 
 ## 5. Report
 
+Report once, when every review has finished: #681's summary was buried under its second review. If anything changes after the report, the message that asks about landing opens with the three lines below, what changed and where, and the commit message if it differs, all brought up to date, then says what is new.
+
 Open with three lines: what the operator will see differ; the state (suite green or red, findings fixed, questions open); and whether it is ready to ship once those are answered. Label every finding **blocking**, **non-blocking**, **nit** or **question**, so the report can be skimmed for what matters. Then:
 
-- judgement calls and questions, each in plain terms with a recommendation
-- the before-shipping check (CLAUDE.md, Workflow, step 4): open questions, follow-ups worth an issue, and anything the plan promised that has not landed
 - the change as it now stands: what changed and where, then a table of the plan's promises (each change, test and doc it named), each with where it landed or why it departed, departures the review itself made included. #509's review missed two unlanded promises that only a second reviewer found
 - what was found and fixed, one line each, `/simplify`'s fixes included
 - the level this review ran at; recommend changing the session's level only when more building follows in this session (CLAUDE.md, Workflow, Effort)
-- for a large change, an offer of a second review by a fresh agent that sees only the diff, the issue and the plan, since this review shares the author's blind spots. Recommend it when the change reaches an area Workflow step 1 names, or concurrency; otherwise recommend against.
+- the few places worth the user's own reading, as `file:line`
+- a draft commit message, to `/land`'s rules for one (step 1), since "Land now" publishes it
+- the before-shipping check (CLAUDE.md, Workflow, step 4): follow-ups worth an issue, and anything the plan promised that has not landed
+- the judgement calls and questions still open, each in plain terms with a recommendation
 
 Under a **Reference** heading, last:
 
 - what was run, and the result
 - for each new test, the fault injected into the code it guards and the failure that followed, so the user can trust a test by its name
 - for a bug fix, the change that introduced the bug and, if `/review-change` reviewed it (merged from #319 on), the `escape` label added to the issue
-- the few places worth the user's own reading, as `file:line`
 - for each step on trial that ran (CLAUDE.md, Workflow), one line of data point in its issue's measure, which `/land` posts there
-- a draft commit message, to `/land`'s rules for one (step 1), so the user has read it before shipping
 
-End with one `AskUserQuestion` call: the report's questions, and a last one for the next step, offering "Land now" (recommended when nothing blocks), the second review where offered, and "Hold". "Land now" is the go-ahead for `/land` (CLAUDE.md, Git).
+End with one `AskUserQuestion` call: the report's questions, and a last one for the next step, offering "Land now" (recommended when nothing blocks) and "Hold". That last question says in its own text what would land and its state, since the dialog can hide the report. "Land now" is the go-ahead for `/land` (CLAUDE.md, Git).
 
 Leave the changes uncommitted (CLAUDE.md, Git), unless the answer is "Land now", which starts `/land`.
