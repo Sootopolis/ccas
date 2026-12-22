@@ -79,7 +79,7 @@ ccas recruit --target 30 --club team-alpha
 ccas recruit --report             # the last run: its criteria, counts, rejections and invites
 ccas blacklist list --club team-alpha
 ccas recruitment-criteria show    # the criteria recruit judges by; 'set' edits them
-ccas stats --since 2026-11-01 --until 2026-12-01   # who scored most; no dates means all-time
+ccas stats --since 2026-11-01 --until 2026-12-01   # who scored most in daily games that ended in November; no dates means all-time
 ccas stats --csv > stats.csv      # every player, for a spreadsheet
 ccas --help              # full command tree
 ccas <command> --help    # per-command flags

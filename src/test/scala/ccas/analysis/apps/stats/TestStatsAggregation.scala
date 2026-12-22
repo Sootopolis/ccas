@@ -1,7 +1,5 @@
 package ccas.analysis.apps.stats
 
-import java.time.Instant
-
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
 import ccas.analysis.apps.stats.StatsUtils.PlayerBoardStats
@@ -72,7 +70,6 @@ object TestStatsAggregation extends ZIOSpecDefault {
   private val player2 = PlayerId.wrap(2L)
   private val match1  = ClubMatchId.wrap(100L)
   private val match2  = ClubMatchId.wrap(200L)
-  private val now     = Some(Instant.parse("2026-01-15T12:00:00Z"))
 
   private val displayNames = Map(
     player1 -> "alice",
@@ -87,7 +84,7 @@ object TestStatsAggregation extends ZIOSpecDefault {
     ourFP: Boolean = false,
     oppFP: Boolean = false
   ): ClubBoard =
-    ClubBoard(matchId, now, playerId, ourFP, oppFP, g1, g2)
+    ClubBoard(matchId, playerId, ourFP, oppFP, g1, g2)
 
   private def suiteAggregate = suite("aggregate")(
     testEmptyInput,
