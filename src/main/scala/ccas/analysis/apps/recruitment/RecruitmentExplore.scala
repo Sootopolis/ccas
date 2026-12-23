@@ -8,7 +8,6 @@ import zio.{RIO, Task, UIO, ZIO}
 import ccas.analysis.apps.{withPlayerRenameRecovery, ClubSlugRenameResolver}
 import ccas.analysis.tables.*
 import ccas.api.club.{ApiClub, ApiClubMembers}
-import ccas.api.misc.enums.ClubMatchStatus
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
 import ccas.api.player.*
 import ccas.utils.ApiConcurrency
@@ -404,17 +403,9 @@ private[recruitment] object RecruitmentExplore {
 
   def discoverMatchBoardOpponents(clubId: ClubId): RIO[PostgresClient, List[SourceDescriptor]] =
     for {
-      matchIds <- ClubMatch.selectMatchIdsForClub(clubId)
-      matches <- ZIO.foreach(matchIds.toList)(ClubMatch.selectId).map(
-        _.flatten.filter(_.status == ClubMatchStatus.Finished)
-      )
-      boards <- ZIO.foreach(matches)(m => ClubMatchBoard.selectMatch(m.matchId))
-      opponentIds = matches.zip(boards).flatMap { (m, bs) =>
-        val isTeam1 = m.team1ClubIdOption.contains(clubId)
-        bs.flatMap(b => if (isTeam1) b.team2PlayerIdOption else b.team1PlayerIdOption)
-      }.toSet
-      usernames <- PlayerName.selectCurrentNames(opponentIds).map(_.values.toList)
-      _         <- ZIO.logInfo(s"Match board opponents strategy found ${usernames.size} players")
+      opponentIds <- ClubMatchBoard.selectOpponentIdsForClub(clubId)
+      usernames   <- PlayerName.selectCurrentNames(opponentIds).map(_.values.toList)
+      _           <- ZIO.logInfo(s"Match board opponents strategy found ${usernames.size} players")
     } yield
       if (usernames.isEmpty) Nil
       else List(UsernameSource("match-board-opponents", usernames))

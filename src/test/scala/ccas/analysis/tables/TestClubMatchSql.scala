@@ -31,6 +31,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
     testReplacingOneBoardsResults,
     testClubMatchBoardDeleteMatch,
     testSightingsOfAClubsMatches,
+    testOpponentsOfAClubsFinishedMatches,
     testHistoryPendingMatchInsert,
     testHistoryPendingMatchCount,
     testHistoryPendingMatchBatch,
@@ -463,6 +464,21 @@ object TestClubMatchSql extends ZIOSpecDefault {
     )
   }
 
+  private def matchBetween(id: Long, team1: Option[Club], team2: Option[Club]): ClubMatch =
+    matchFinished.copy(
+      matchId = ClubMatchId(id),
+      team1ClubIdOption = team1.map(_.clubId),
+      team2ClubIdOption = team2.map(_.clubId)
+    )
+
+  private def boardBetween(id: Long, number: Short, team1: Option[Player], team2: Option[Player]): ClubMatchBoard =
+    boardA.copy(
+      matchId = ClubMatchId(id),
+      board = number,
+      team1PlayerIdOption = team1.map(_.playerId),
+      team2PlayerIdOption = team2.map(_.playerId)
+    )
+
   /** A match not yet started has no sighting, the other team's club can be unresolved, and a player only ever met
     * against the club has none.
     */
@@ -471,19 +487,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
       val opponent =
         Player(PlayerId(62), Times.t0, Username("only-against"), PlayerStatusCategory.Active, None, Times.t0)
       def clubMatch(id: Long, team1: Option[Club], team2: Option[Club], startTime: Option[Instant]) =
-        matchFinished.copy(
-          matchId = ClubMatchId(id),
-          startTime = startTime,
-          team1ClubIdOption = team1.map(_.clubId),
-          team2ClubIdOption = team2.map(_.clubId)
-        )
-      def board(id: Long, number: Short, team1: Option[Player], team2: Option[Player]) =
-        boardA.copy(
-          matchId = ClubMatchId(id),
-          board = number,
-          team1PlayerIdOption = team1.map(_.playerId),
-          team2PlayerIdOption = team2.map(_.playerId)
-        )
+        matchBetween(id, team1 = team1, team2 = team2).copy(startTime = startTime)
       val matches = List(
         clubMatch(id = 1501, team1 = Some(clubA), team2 = Some(clubB), startTime = Some(Times.t0)),
         clubMatch(id = 1502, team1 = None, team2 = Some(clubA), startTime = Some(Times.t1)),
@@ -492,12 +496,12 @@ object TestClubMatchSql extends ZIOSpecDefault {
         clubMatch(id = 1505, team1 = Some(clubA), team2 = Some(clubB), startTime = Some(Times.t3))
       )
       val boards = List(
-        board(id = 1501, number = 1, team1 = Some(player0), team2 = Some(player1)),
-        board(id = 1501, number = 2, team1 = None, team2 = Some(player1)),
-        board(id = 1502, number = 1, team1 = Some(player1), team2 = Some(player0)),
-        board(id = 1503, number = 1, team1 = Some(player1), team2 = Some(player0)),
-        board(id = 1504, number = 1, team1 = Some(player0), team2 = Some(player1)),
-        board(id = 1505, number = 1, team1 = Some(player1), team2 = Some(opponent))
+        boardBetween(id = 1501, number = 1, team1 = Some(player0), team2 = Some(player1)),
+        boardBetween(id = 1501, number = 2, team1 = None, team2 = Some(player1)),
+        boardBetween(id = 1502, number = 1, team1 = Some(player1), team2 = Some(player0)),
+        boardBetween(id = 1503, number = 1, team1 = Some(player1), team2 = Some(player0)),
+        boardBetween(id = 1504, number = 1, team1 = Some(player0), team2 = Some(player1)),
+        boardBetween(id = 1505, number = 1, team1 = Some(player1), team2 = Some(opponent))
       )
       def sighting(player: Player, at: Instant, forClub: Boolean) =
         ClubMatchBoard.Sighting(playerId = player.playerId, startTime = at, forClub = forClub)
@@ -522,6 +526,44 @@ object TestClubMatchSql extends ZIOSpecDefault {
         ),
         ownIds == Set(player0.playerId, player1.playerId)
       )).ensuring(cleanUp.orDie)
+    }
+
+  /** The other team's club can be unresolved, and so can the player across the board. */
+  private def testOpponentsOfAClubsFinishedMatches =
+    test("a club's opponents are the players across from it on the boards of its finished matches") {
+      def player(id: Long, name: String) =
+        Player(PlayerId(id), Times.t0, Username(name), PlayerStatusCategory.Active, None, Times.t0)
+      val own             = player(70, "own-player")
+      val metAsTeam1      = player(71, "met-as-team-1")
+      val metAsTeam2      = player(72, "met-as-team-2")
+      val metWhileRunning = player(73, "met-while-running")
+      val neverMet        = player(74, "never-met")
+      val players         = List(own, metAsTeam1, metAsTeam2, metWhileRunning, neverMet)
+      val running         = ClubMatchStatus.InProgress
+      val matches = List(
+        matchBetween(id = 1511, team1 = Some(clubA), team2 = Some(clubB)),
+        matchBetween(id = 1512, team1 = None, team2 = Some(clubA)),
+        matchBetween(id = 1513, team1 = Some(clubA), team2 = Some(clubB)).copy(status = running),
+        matchBetween(id = 1514, team1 = Some(clubB), team2 = Some(clubA)).copy(status = running),
+        matchBetween(id = 1515, team1 = Some(clubB), team2 = None)
+      )
+      val boards = List(
+        boardBetween(id = 1511, number = 1, team1 = Some(own), team2 = Some(metAsTeam2)),
+        boardBetween(id = 1511, number = 2, team1 = Some(own), team2 = None),
+        boardBetween(id = 1512, number = 1, team1 = Some(metAsTeam1), team2 = Some(own)),
+        boardBetween(id = 1512, number = 2, team1 = None, team2 = Some(own)),
+        boardBetween(id = 1513, number = 1, team1 = Some(own), team2 = Some(metWhileRunning)),
+        boardBetween(id = 1514, number = 1, team1 = Some(metWhileRunning), team2 = Some(own)),
+        boardBetween(id = 1515, number = 1, team1 = Some(neverMet), team2 = Some(neverMet))
+      )
+      val cleanUp = connectZIO(sql"DELETE FROM club_match WHERE match_id BETWEEN 1511 AND 1515".update.run())
+      (for {
+        _           <- ZIO.foreachDiscard(List(clubA, clubB))(Club.upsert)
+        _           <- Player.writeBatch(inserted = players, updated = Nil)
+        _           <- ZIO.foreachDiscard(matches)(ClubMatch.upsert)
+        _           <- ClubMatchBoard.insertBatch(boards)
+        opponentIds <- ClubMatchBoard.selectOpponentIdsForClub(clubA.clubId)
+      } yield assertTrue(opponentIds == Set(metAsTeam1.playerId, metAsTeam2.playerId))).ensuring(cleanUp.orDie)
     }
 
   // --- HistoryPendingMatch tests ---
