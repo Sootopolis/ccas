@@ -15,6 +15,12 @@ Steps 1, 2, 5 and 6 reach production through its MCP server (see the last sectio
 
 Anything else aimed at the production server or database, `ccas server status` and `ccas server down` included, the user runs in a terminal opened in the `main` worktree, never through `!`. A connection string must not pass through the chat, and Claude's shell and `!` commands carry the environment the session started with: in the `wip` tree that is direnv's, whose `DATABASE_URL` and `SERVER_PORT` point at the local database and server. `printenv DIRENV_DIR` prints nothing when it is absent.
 
+**When the user asks Claude to do these steps**, from a phone say, Claude may take the backup and stop or boot the production server (2026-10-17, #684). The request must name the action: approval to migrate doesn't cover them.
+- **Clear the `wip` tree's settings on every command**: `env -C <main worktree> -u DATABASE_URL -u SERVER_PORT -u CCAS_BODY_STORE_BACKEND -u CCAS_BODY_STORE_FS_ROOT -u CCAS_OUTPUT_DIR -u DIRENV_DIR <command>`, with any other setting `env | cut -d= -f1` shows direnv has added. Print names only, never values.
+- **Check the database named before going on**: `scripts/backup-neon.sh` says what it dumped, `ccas server up --detach` what it serves.
+- **Before stopping a server, check no job is running** (`/api/jobs`). `ccas server down` refuses a remote database without a terminal, and a foreground server always; then send `kill -INT` to the pid listening on its port, once its command line shows the main worktree's build.
+- **Verify the backup** by restoring it into a throwaway database and comparing row counts with production.
+
 ## 1. Write the script
 
 - **Find what production lacks before writing.** Compare the code's `createTable`s against a read-only query of production (`to_regclass`, `information_schema`, the constraint by name). A new table appears at the next boot, but the script creates it too whenever its own steps need it, such as a backfill or a foreign key.
@@ -37,7 +43,7 @@ First settle which schedules should fire when the new build boots (README, Troub
 
 ## 4. Back up
 
-The user takes the production backup (see the last section), in a terminal opened in the `main` worktree (step 0).
+The user takes the production backup (see the last section), in a terminal opened in the `main` worktree, or asks Claude to (step 0).
 
 ## 5. Migrate
 

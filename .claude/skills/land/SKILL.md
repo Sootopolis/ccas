@@ -102,7 +102,7 @@ The `ccas` launcher on `PATH` runs the build staged in the base worktree, so a m
   - not `SERVER_PORT`, which Claude's shell may have inherited from the `wip` tree, where it names the local server's port.
 - **Restarting is the user's call**, and before booting:
   - Ask whether the schedules that came due while the server was down should fire at boot, and whether the machine needs keeping awake: README, Troubleshooting ("A scheduled job fires late, or not at all") has both.
-  - Boot from a terminal opened in the base worktree, not from Claude's shell or a `!` command, which carry the session's starting environment: started in the `wip` tree, that includes direnv's local `DATABASE_URL`, `SERVER_PORT` and body-store settings (`/migrate`, step 0).
+  - Boot from a terminal opened in the base worktree, or, when the user asks Claude to, as `/migrate` step 0 says; never otherwise from Claude's shell or a `!` command, which carry the session's starting environment: started in the `wip` tree, that includes direnv's local `DATABASE_URL`, `SERVER_PORT` and body-store settings (`/migrate`, step 0).
 
 ## 7. Dispose of the shipped branch
 **The working model is throwaway branches.** One branch per PR, cut from base, deleted after merge. `wip` is a *local-only parking branch* for the worktree — it is never pushed and has no upstream (`origin` holds `main` alone). That is deliberate: a published branch would have to be force-pushed to recycle, because squash-merge gives `main` a new SHA and the branch then diverges. Unpublished, recycling is a local fast-forward nobody has to approve.
