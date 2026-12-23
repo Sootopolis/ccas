@@ -139,8 +139,7 @@ object HistoryApp {
               .seedFromClubMatches(
                 ctx.client,
                 ctx.clubId,
-                ctx.clubSlug,
-                ctx.seedClubMatchesUnchanged
+                ctx.clubSlug
               )
           _ <- seedClubRef.set(seedClub)
           _ <- ZIO.logInfo(s"  Club matches endpoint: $seedClub new match IDs")
@@ -154,7 +153,6 @@ object HistoryApp {
               queriedIds = init.queriedIds,
               memberNames = init.memberNames,
               excludeMatchIds = excludeMatchIds,
-              unchangedPlayerCounter = ctx.seedPlayerMatchesUnchanged,
               progress = memberSeedRef
             )
           _ <- ZIO.logInfo(
@@ -224,8 +222,6 @@ object HistoryApp {
         matchesProcessed = stats.matchesProcessed,
         playersDiscovered = stats.playersDiscovered,
         refreshMatchUnchanged = stats.refreshMatchUnchanged,
-        seedClubMatchesUnchanged = stats.seedClubMatchesUnchanged,
-        seedPlayerMatchesUnchanged = stats.seedPlayerMatchesUnchanged,
         abortedMatches = stats.matchesAborted
       )
       _ <- logSummary(outcome, stats, startedAt, completedAt)
@@ -256,9 +252,9 @@ object HistoryApp {
       )
       _ <- ZIO.logInfo(s"Waves: ${stats.waveCount}")
       _ <- ZIO.logInfo(s"Pending remaining: ${stats.pendingRemaining}")
-      _ <- ZIO.logInfo(
-        s"Unchanged skips: refresh=${stats.refreshMatchUnchanged} | seedClub=${stats.seedClubMatchesUnchanged} | seedPlayer=${stats.seedPlayerMatchesUnchanged}"
-      )
+      _ <- ZIO.whenDiscard(stats.refreshMatchUnchanged > 0) {
+        ZIO.logInfo(s"Refreshed matches unchanged since last read: ${stats.refreshMatchUnchanged}")
+      }
     } yield ()
   }
 }

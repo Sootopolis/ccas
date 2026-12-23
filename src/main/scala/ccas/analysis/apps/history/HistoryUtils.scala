@@ -34,9 +34,7 @@ private[history] object HistoryUtils {
     playersFailed: Int,
     waveCount: Int,
     pendingRemaining: Int = 0,
-    refreshMatchUnchanged: Int,
-    seedClubMatchesUnchanged: Int,
-    seedPlayerMatchesUnchanged: Int
+    refreshMatchUnchanged: Int
   ) {
 
     /** These stats with Phase 2's seeding totals. */
@@ -74,9 +72,7 @@ private[history] object HistoryUtils {
     val playersKnown: Ref[Int],
     val playersFailed: Ref[Int],
     val matchesBoardsUpdated: Ref[Int],
-    val refreshMatchUnchanged: Ref[Int],
-    val seedClubMatchesUnchanged: Ref[Int],
-    val seedPlayerMatchesUnchanged: Ref[Int]
+    val refreshMatchUnchanged: Ref[Int]
   )
 
   object ProcessingContext {
@@ -88,26 +84,24 @@ private[history] object HistoryUtils {
       initialCrawledPlayers: Set[PlayerId]
     ): ZIO[Any, Nothing, ProcessingContext] =
       for {
-        matchCache                 <- Ref.make(Map.empty[ClubMatchId, Promise[Throwable, ApiDailyMatch]])
-        liveMatchCache             <- Ref.make(Map.empty[ClubMatchId, Promise[Throwable, ApiLiveMatch]])
-        discoveryCache             <- Ref.make(Map.empty[String, Promise[Throwable, Option[DiscoveredPlayer]]])
-        clubCache                  <- Ref.make(Map.empty[String, Promise[Throwable, Option[ClubId]]])
-        knownPlayers               <- Ref.make(initialKnownPlayers)
-        crawledPlayers             <- Ref.make(initialCrawledPlayers)
-        newPlayers                 <- Ref.make(Set.empty[DiscoveredPlayer])
-        wavesStarted               <- Ref.make(0)
-        matchesProcessed           <- Ref.make(0)
-        matchesFailed              <- Ref.make(0)
-        matchesReadFromBoards      <- Ref.make(0)
-        matchesAborted             <- Ref.make(0)
-        matchesUnidentified        <- Ref.make(0)
-        playersDiscovered          <- Ref.make(0)
-        playersKnown               <- Ref.make(0)
-        playersFailed              <- Ref.make(0)
-        matchesBoardsUpdated       <- Ref.make(0)
-        refreshMatchUnchanged      <- Ref.make(0)
-        seedClubMatchesUnchanged   <- Ref.make(0)
-        seedPlayerMatchesUnchanged <- Ref.make(0)
+        matchCache            <- Ref.make(Map.empty[ClubMatchId, Promise[Throwable, ApiDailyMatch]])
+        liveMatchCache        <- Ref.make(Map.empty[ClubMatchId, Promise[Throwable, ApiLiveMatch]])
+        discoveryCache        <- Ref.make(Map.empty[String, Promise[Throwable, Option[DiscoveredPlayer]]])
+        clubCache             <- Ref.make(Map.empty[String, Promise[Throwable, Option[ClubId]]])
+        knownPlayers          <- Ref.make(initialKnownPlayers)
+        crawledPlayers        <- Ref.make(initialCrawledPlayers)
+        newPlayers            <- Ref.make(Set.empty[DiscoveredPlayer])
+        wavesStarted          <- Ref.make(0)
+        matchesProcessed      <- Ref.make(0)
+        matchesFailed         <- Ref.make(0)
+        matchesReadFromBoards <- Ref.make(0)
+        matchesAborted        <- Ref.make(0)
+        matchesUnidentified   <- Ref.make(0)
+        playersDiscovered     <- Ref.make(0)
+        playersKnown          <- Ref.make(0)
+        playersFailed         <- Ref.make(0)
+        matchesBoardsUpdated  <- Ref.make(0)
+        refreshMatchUnchanged <- Ref.make(0)
       } yield new ProcessingContext(
         client,
         clubId,
@@ -129,9 +123,7 @@ private[history] object HistoryUtils {
         playersKnown,
         playersFailed,
         matchesBoardsUpdated,
-        refreshMatchUnchanged,
-        seedClubMatchesUnchanged,
-        seedPlayerMatchesUnchanged
+        refreshMatchUnchanged
       )
   }
 }

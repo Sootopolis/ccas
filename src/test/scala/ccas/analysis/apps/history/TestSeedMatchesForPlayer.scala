@@ -2,6 +2,7 @@ package ccas.analysis.apps.history
 
 import java.time.{Instant, LocalDateTime, ZoneOffset}
 
+import com.augustnagro.magnum.sql
 import zio.{Ref, RIO, ZIO}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
@@ -9,8 +10,10 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.*
+import ccas.api.player.ApiPlayerMatches
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
+import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestSeedMatchesForPlayer extends ZIOSpecDefault {
 
@@ -30,9 +33,12 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
   private val username2 = Username("carol")
   private val player2   = Player(playerId2, t0, username2, PlayerStatusCategory.Active, None, t0)
 
-  private def playerMatchesJson(matchIds: List[Long]): String = {
-    val entries = matchIds.map { id =>
-      s"""{"name":"M","url":"https://www.chess.com/club/matches/$id","@id":"https://api.chess.com/pub/match/$id","club":"https://api.chess.com/pub/club/${clubSlug.value}","results":null,"board":null}"""
+  /** A match list with each club's finished matches. */
+  private def playerMatchesJson(matchIdsByClub: (ClubSlug, List[Long])*): String = {
+    val entries = matchIdsByClub.flatMap { case (slug, matchIds) =>
+      matchIds.map { id =>
+        s"""{"name":"M","url":"https://www.chess.com/club/matches/$id","@id":"https://api.chess.com/pub/match/$id","club":"https://api.chess.com/pub/club/${slug.value}","results":null,"board":null}"""
+      }
     }
     s"""{"finished":[${entries.mkString(",")}],"in_progress":[],"registered":[]}"""
   }
@@ -57,7 +63,9 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
   }
 
   override def spec: Spec[Any, Throwable] = suite("seedMatchesForPlayer")(
-    testUnchangedResponseSkipsInsertsButStillStamps,
+    testReadsAListAnotherJobCached,
+    testEachClubQueuesItsOwnMatches,
+    testUnreadableListIsNotMarkedRead,
     testActiveOnlyExcludesKnownSeedsNew
   ).provideShared(
     FreshSchemaLayer("test_seed_matches_player", Tables.ensureTables)
@@ -70,13 +78,12 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
     */
   private def testActiveOnlyExcludesKnownSeedsNew =
     test("excludeMatchIds skips already-known matches but still seeds new ones") {
-      val json    = playerMatchesJson(List(8001, 8002)) // both finished; 8001 already known, 8002 new
+      val json    = playerMatchesJson(clubSlug -> List(8001, 8002)) // both finished; 8001 already known, 8002 new
       val knownId = ClubMatchId(8001)
       for {
         _       <- Club.upsert(club)
         _       <- Player.insertIfNew(player2)
         counter <- Ref.make(0)
-        skipCtr <- Ref.make(0)
         client  <- fakeChessComClientCounting(json, counter)
         seeded <- HistorySeeding.seedMatchesForPlayer(
           client = client,
@@ -84,8 +91,7 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
           clubSlug = clubSlug,
           playerId = playerId2,
           username = username2,
-          excludeMatchIds = Set(knownId),
-          unchangedCounter = skipCtr
+          excludeMatchIds = Set(knownId)
         )
         pending <- HistoryPendingMatch.selectClub(clubId)
         _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
@@ -96,52 +102,86 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
       )
     }
 
-  /** The unchanged branch must **skip** the per-player insert pipeline but **still** stamp
-    * `HistoryMemberQuery` — otherwise the wave loop would re-query the player every iteration. This test wipes
-    * both side effects after the first call so the second call's behaviour is visible on its own.
-    */
-  private def testUnchangedResponseSkipsInsertsButStillStamps =
-    test("second call with unchanged response skips inserts but still stamps HistoryMemberQuery") {
-      val json = playerMatchesJson(List(5001, 5002, 5003))
+  private def seed(client: ChessComClient, forClub: Club): RIO[PostgresClient, Int] =
+    HistorySeeding.seedMatchesForPlayer(
+      client = client,
+      clubId = forClub.clubId,
+      clubSlug = forClub.slug,
+      playerId = playerId,
+      username = username,
+      excludeMatchIds = Set.empty
+    )
+
+  /** The matches queued for `forClub` and the players marked read for it, both then cleared for the next test. */
+  private def takeResults(forClub: Club): RIO[PostgresClient, (Set[ClubMatchId], Set[PlayerId])] =
+    for {
+      pending <- HistoryPendingMatch.selectClub(forClub.clubId)
+      queried <- HistoryMemberQuery.selectClubPlayerIds(forClub.clubId)
+      _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(forClub.clubId, p.matchId, p.isLive))
+      _       <- HistoryMemberQuery.deleteClub(forClub.clubId)
+    } yield (pending.map(_.matchId).toSet, queried)
+
+  private def testReadsAListAnotherJobCached =
+    test("a member's list another job cached is read, and its matches queued") {
       for {
+        _       <- clearCache
         _       <- Club.upsert(club)
         _       <- Player.insertIfNew(player)
         counter <- Ref.make(0)
-        skipCtr <- Ref.make(0)
-        client  <- fakeChessComClientCounting(json, counter)
-        first <- HistorySeeding.seedMatchesForPlayer(
-          client = client,
-          clubId = clubId,
-          clubSlug = clubSlug,
-          playerId = playerId,
-          username = username,
-          excludeMatchIds = Set.empty,
-          unchangedCounter = skipCtr
-        )
-        pendingAfterFirst <- HistoryPendingMatch.selectClub(clubId)
-        // Clear both side effects so the second call has to re-materialise anything it does.
-        _ <- ZIO.foreachDiscard(pendingAfterFirst)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
-        _ <- HistoryMemberQuery.deleteClub(clubId)
-        second <- HistorySeeding.seedMatchesForPlayer(
-          client = client,
-          clubId = clubId,
-          clubSlug = clubSlug,
-          playerId = playerId,
-          username = username,
-          excludeMatchIds = Set.empty,
-          unchangedCounter = skipCtr
-        )
-        pendingAfterSecond <- HistoryPendingMatch.selectClub(clubId)
-        queriedAfterSecond <- HistoryMemberQuery.selectClubPlayerIds(clubId)
+        client  <- fakeChessComClientCounting(playerMatchesJson(clubSlug -> List(5001, 5002)), counter)
+        // Another job's fetch: the list is in the cache before History first asks for it.
+        _                  <- client.get[ApiPlayerMatches](ApiPlayerMatches.getUrl(username))
+        seeded             <- seed(client, club)
+        (pending, queried) <- takeResults(club)
         netCalls           <- counter.get
-        skipCount          <- skipCtr.get
       } yield assertTrue(
-        first == 3,
-        second == 0,
-        pendingAfterSecond.isEmpty,            // unchanged branch took the skip — no re-insert
-        queriedAfterSecond.contains(playerId), // stamp still fired — bookkeeping preserved
-        netCalls == 1,                         // within max-age → Fresh; second call never hit the route
-        skipCount == 1                         // exactly the second (Fresh) call recorded a skip
+        seeded == 2,
+        pending == Set(ClubMatchId(5001), ClubMatchId(5002)),
+        queried == Set(playerId),
+        netCalls == 1 // within max-age, so History's own read came from the cache
       )
     }
+
+  private def testEachClubQueuesItsOwnMatches =
+    test("two clubs sharing a member each queue their own matches from that member's list") {
+      val other = Club(ClubId(701), t0, ClubSlug("other-club"), "Other Club", None, None, None)
+      val json  = playerMatchesJson(clubSlug -> List(6001), other.slug -> List(6002, 6003))
+      for {
+        _                            <- clearCache
+        _                            <- Club.upsert(club)
+        _                            <- Club.upsert(other)
+        _                            <- Player.insertIfNew(player)
+        counter                      <- Ref.make(0)
+        client                       <- fakeChessComClientCounting(json, counter)
+        _                            <- seed(client, club)
+        _                            <- seed(client, other)
+        (pending, queried)           <- takeResults(club)
+        (otherPending, otherQueried) <- takeResults(other)
+      } yield assertTrue(
+        pending == Set(ClubMatchId(6001)),
+        otherPending == Set(ClubMatchId(6002), ClubMatchId(6003)),
+        queried == Set(playerId),
+        otherQueried == Set(playerId)
+      )
+    }
+
+  private def testUnreadableListIsNotMarkedRead =
+    test("a member whose list can't be read is not marked as read") {
+      val routes: Routes[Any, Response] = Routes(
+        Method.GET / "pub" / "player" / string("username") / "matches" -> handler { (_: String, _: Request) =>
+          Response.status(Status.InternalServerError)
+        }
+      )
+      for {
+        _                  <- clearCache
+        _                  <- Club.upsert(club)
+        _                  <- Player.insertIfNew(player)
+        client             <- TestChessComClientSupport.fakeClient(routes)
+        exit               <- seed(client, club).exit
+        (pending, queried) <- takeResults(club)
+      } yield assertTrue(exit.isFailure, pending.isEmpty, queried.isEmpty)
+    }
+
+  // Each test serves its own list under the one member's URL, so none may start from another's cached copy.
+  private val clearCache = connectZIO(sql"DELETE FROM api_response_cache".update.run())
 }

@@ -39,9 +39,9 @@ The inline apps bypass `JobRunner` deliberately: `StatsApp` only reads the datab
 
 The options of `ccas history`, which submits one club per job:
 
-- **Default (active-only, incremental)** — queries only members whose match lists have not been fetched, and re-queues only actively-changing matches (Registration + InProgress). Stored-Finished matches are not re-fetched, since Finished data is effectively immutable, but genuinely-new matches of any status are still ingested via the listing endpoints. Cheapest mode; use for scheduled runs.
+- **Default (active-only, incremental)** — queries only members whose match lists have not been read for this club, and re-queues only actively-changing matches (Registration + InProgress). Stored-Finished matches are not re-fetched, since Finished data is effectively immutable, but genuinely-new matches of any status are still ingested via the listing endpoints. Cheapest mode; use for scheduled runs.
 - **`--include-finished`** — also re-queues stored matches that finished within the 90-day stale window. Use periodically to pick up rare organiser corrections.
-- **`--full`** — clears member query history so every member's match list is re-fetched.
+- **`--full`** — clears member query history so every member's match list is read again, whether or not it has changed.
 - **`--refresh`** — after BFS, re-fetches settled matches (finished and past the stale window) straight from `club_match`, bypassing the pending table. With `--refresh-min-hours N`, only those whose `fetchedAt` is older than N hours. Resumability falls out of that filter: a refreshed match has a new `fetchedAt` and is skipped next time, while a *failed* one keeps its old `fetchedAt` and is retried.
 
 Phases: **Initialise** (reconcile membership, load state, reset pending statuses, create a `HistoryRun`) → **Seed** (collect match IDs into `history_pending_match` from the club matches endpoint, the match list of every player with a member row or a board on the club's side, and stale existing matches; retry previously unresolved clubs and board players) → **Process** (BFS wave loop: fetch and persist in parallel batches, record unknown players, seed the match lists of players met on the club's side, repeat until no pending matches remain) → **Refresh** (only with `--refresh`) → **Finalise** (mark the run complete, log stats).
