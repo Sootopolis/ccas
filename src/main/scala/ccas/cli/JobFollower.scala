@@ -35,14 +35,27 @@ final class JobFollower(
 ) {
 
   def followJob(jobId: String): Task[Int] =
-    followWith(jobId, sink = line => Console.printLine(line).orDie, bars = showProgress)
+    followWith(jobId, logsToStderr = false, owned = true)
 
-  // Follow a job, optionally rendering its live progress bars above the streamed log lines. When not `bars`, log lines
-  // go straight to `sink` (the pre-bars behaviour: `--stdout` routes to stderr, everything else stdout) and the reconnect
-  // notice to stderr. When `bars`, delegate to `withBars`. `interpret` maps the raw follow outcome to an exit code.
-  private def followWith(jobId: String, sink: String => UIO[Unit], bars: Boolean): Task[Int] =
-    if (!bars) { followResult(jobId, sink, stderrNotice).flatMap(interpret(jobId, _)) }
-    else { withBars(jobId) }
+  /** Follows a job this command didn't start: an interrupt stops the following and leaves the job running. When
+    * `logsToStderr`, its log goes there, with no bars, as [[handleClub]]'s does.
+    */
+  def watchJob(jobId: String, logsToStderr: Boolean): Task[Int] =
+    followWith(jobId, logsToStderr, owned = false)
+
+  private def printer(toStderr: Boolean): String => UIO[Unit] =
+    if (toStderr) { line => Console.printLineError(line).orDie }
+    else { line => Console.printLine(line).orDie }
+
+  /** Follows a job to its exit code, with its live progress bars above the streamed log lines when the terminal supports
+    * them. With `logsToStderr`, stdout is kept clean for the command's own output, so there are no bars. Without bars, the
+    * reconnect notice goes to stderr. An interrupt cancels an `owned` job.
+    */
+  private def followWith(jobId: String, logsToStderr: Boolean, owned: Boolean): Task[Int] =
+    if (showProgress && !logsToStderr) { withBars(jobId, owned) }
+    else {
+      followResult(jobId, printer(logsToStderr), printer(toStderr = true), owned).flatMap(interpret(jobId, _))
+    }
 
   // Bars branch: draw progress bars from `/api/jobs/{id}/progress` above the log lines. The progress consumer runs on a
   // scope-owned fiber (`forkScoped`, so it can't leak in the window between fork and cleanup registration) and
@@ -51,12 +64,12 @@ final class JobFollower(
   // terminal status, so the final message lands on a quiescent terminal (not jammed onto a bar line). The one-time
   // reconnect notice for the *log* follow routes through `renderer.logLine` (the render lock), so it can't tear a live
   // bar redraw either. Both log lines and bars write through the one display's lock, so they never interleave mid-line.
-  private def withBars(jobId: String): Task[Int] =
+  private def withBars(jobId: String, owned: Boolean): Task[Int] =
     ZIO.scoped {
       for {
         renderer <- ClientProgressRenderer.make
         progress <- consumeProgress(jobId, renderer).forkScoped
-        result <- followResult(jobId, renderer.logLine, renderer.logLine)
+        result <- followResult(jobId, renderer.logLine, renderer.logLine, owned)
           .onExit(_ => progress.interrupt *> renderer.clear)
         code <- interpret(jobId, result)
       } yield code
@@ -79,18 +92,23 @@ final class JobFollower(
   // a terminal status: Some(Right)=EOF/terminal, Some(Left)=gave up after maxReconnects, None=timed out. `notice`
   // sinks the one-time reconnect message.
   //
-  // Ctrl-C during a follow cancels the server job (#170). `.onInterrupt` is attached OUTSIDE `.timeout` on purpose,
-  // so a genuine `maxWait` expiry — which interrupts `follow` internally and returns `None` — does NOT trip it; only
-  // a real interruption of this whole effect does. It fires while the CLI's `Client` scope is still open, so the POST
-  // lands during teardown. Deliberately not scoped over `interpret`: at EOF the job is already terminal.
+  // Ctrl-C during a follow cancels an `owned` server job (#170). `.onInterrupt` is attached OUTSIDE `.timeout` on
+  // purpose, so a genuine `maxWait` expiry — which interrupts `follow` internally and returns `None` — does NOT trip
+  // it; only a real interruption of this whole effect does. It fires while the CLI's `Client` scope is still open, so
+  // the POST lands during teardown. Not scoped over `interpret`: at EOF the job is already terminal.
   private def followResult(
     jobId: String,
     onLine: String => UIO[Unit],
-    notice: String => UIO[Unit]
-  ): Task[Option[Either[String, Unit]]] =
+    notice: String => UIO[Unit],
+    owned: Boolean
+  ): Task[Option[Either[String, Unit]]] = {
+    val interrupted =
+      if (owned) { cancelOnInterrupt(jobId, notice) }
+      else { notice(s"$jobId: left running; follow it with 'ccas logs $jobId'") }
     Ref.make(0).flatMap { printed =>
-      follow(jobId, onLine, printed, notice).timeout(maxWait).onInterrupt(cancelOnInterrupt(jobId, notice))
+      follow(jobId, onLine, printed, notice).timeout(maxWait).onInterrupt(interrupted)
     }
+  }
 
   // Best-effort cancel of the followed job when the follow is interrupted (Ctrl-C). The notice routes through the
   // follow's `notice` sink — the render-lock-safe `renderer.logLine` in bars mode, stderr otherwise — so it can't tear a
@@ -111,8 +129,6 @@ final class JobFollower(
       case Some(Left(cause)) => streamLost(jobId, cause).as(1)
       case None              => stillRunning(jobId).as(1)
     }
-
-  private val stderrNotice: String => UIO[Unit] = line => Console.printLineError(line).orDie
 
   /** Follow the log stream, auto-reconnecting across a mid-stream drop (#161). Each (re)connect replays the log from
     * the start of the file (`FileTail.subscribe` begins at offset 0), so [[skipReplay]] drops the lines already shown
@@ -253,22 +269,17 @@ final class JobFollower(
     onComplete: String => Task[Unit]
   ): Task[Int] =
     JobFollower.whenSubmitted(label, failure, jobIdOption) { id =>
-      val printLine: String => UIO[Unit] =
-        if (logsToStderr) { line => Console.printLineError(line).orDie }
-        else { line => Console.printLine(line).orDie }
-      // `--stdout` (logsToStderr) keeps stdout clean for the username payload, so no bars there; an interactive run
-      // gets bars when the terminal supports them.
       for {
         _    <- CompletionCache.appendJob(recentJobsFile, id)
-        _    <- printLine(s"$label submitted: $id")
-        code <- followWith(jobId = id, sink = printLine, bars = showProgress && !logsToStderr)
+        _    <- printer(logsToStderr)(s"$label submitted: $id")
+        code <- followWith(id, logsToStderr, owned = true)
         _    <- ZIO.whenDiscard(code == 0)(onComplete(id))
       } yield code
     }
 
   /** Batch submit result (membership, history): follow each club's job in turn, fail overall if any job failed. */
-  def handleBatch(results: List[ClubJobResult]): Task[Int] =
-    ZIO.foreach(results)(handleClub(_, logsToStderr = false, _ => ZIO.unit)).map(JobFollower.overallExitCode)
+  def handleBatch(results: List[ClubJobResult], logsToStderr: Boolean): Task[Int] =
+    ZIO.foreach(results)(handleClub(_, logsToStderr, _ => ZIO.unit)).map(JobFollower.overallExitCode)
 }
 
 object JobFollower {

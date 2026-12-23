@@ -18,6 +18,7 @@ object TestStatsApp extends ZIOSpecDefault {
     testMemberStatsTeam2Perspective,
     testMemberStatsMatchesButNoBoards,
     testPlayerOfPeriodFilters,
+    testUnidentifiedBoardsCountedApart,
     testPeriodParsesBothDates,
     testPeriodAbsentIsAllTime,
     testPeriodHalfGivenOrUnreadable,
@@ -44,6 +45,12 @@ object TestStatsApp extends ZIOSpecDefault {
   private val matchId2 = ClubMatchId(1002L)
   private val matchId3 = ClubMatchId(1003L)
   private val pid2     = PlayerId.wrap(2L)
+
+  private def answer(clubId: ClubId, periodOption: Option[Period]) =
+    StatsApp.answer(clubId, periodOption, lastRunStartedAtOption = None, runningJobIdOption = None)
+
+  private def contributions(clubId: ClubId, periodOption: Option[Period]) =
+    answer(clubId, periodOption).map(_.contributions)
 
   private def testMemberStatsReturnsResult = test("all-time contributions count each player's boards and results") {
     for {
@@ -79,7 +86,7 @@ object TestStatsApp extends ZIOSpecDefault {
           ClubMatchGame(matchId1, 1, true, None, None, None, Some(BoardGameWinner.Team1), None, None, None)
         )
       )
-      result <- StatsApp.contributions(clubId, None)
+      result <- contributions(clubId, None)
     } yield assertTrue(
       result.size == 1,
       result.head.displayName == "alice",
@@ -92,7 +99,7 @@ object TestStatsApp extends ZIOSpecDefault {
     val emptySlug = ClubSlug("empty-club")
     for {
       _      <- Club.upsert(Club(ClubId(300), Times.t0, emptySlug, "Empty Club", None, None, None))
-      result <- StatsApp.contributions(ClubId(300), None)
+      result <- contributions(ClubId(300), None)
     } yield assertTrue(result.isEmpty)
   }
 
@@ -135,7 +142,7 @@ object TestStatsApp extends ZIOSpecDefault {
             ClubMatchGame(matchId3, 1, true, None, None, None, Some(BoardGameWinner.Team2), None, None, None)
           )
         )
-        result <- StatsApp.contributions(team2Id, None)
+        result <- contributions(team2Id, None)
       } yield assertTrue(
         result.size == 1,
         result.head.displayName == "dave",
@@ -167,7 +174,7 @@ object TestStatsApp extends ZIOSpecDefault {
             processedBodyHash = None
           )
         )
-        result <- StatsApp.contributions(noBoardId, None)
+        result <- contributions(noBoardId, None)
       } yield assertTrue(result.isEmpty)
     }
 
@@ -212,13 +219,62 @@ object TestStatsApp extends ZIOSpecDefault {
           )
         )
       )
-      result <- StatsApp.contributions(clubId, Some(Period(Times.t0, Times.t2)))
+      result <- contributions(clubId, Some(Period(Times.t0, Times.t2)))
     } yield assertTrue(
       result.size == 1,
       result.head.raw.boards == 1, // only matchId1's game is in range
       result.head.raw.wins == 1
     )
   }
+
+  private def testUnidentifiedBoardsCountedApart =
+    test("a board of ours with no identified player is counted apart, and only when a game of it ended in the period") {
+      val unknownClub = ClubId(600)
+      // Boards 1 and 2 ended a game in and after the period; board 3 has none finished.
+      def board(number: Short) = ClubMatchBoard(ClubMatchId(3001L), number, None, false, None, false, 1, 1)
+      def game(number: Short, end: Instant) =
+        ClubMatchGame(
+          matchId = ClubMatchId(3001L),
+          board = number,
+          team1IsWhite = true,
+          gameIdOption = None,
+          startTime = None,
+          endTime = Some(end.getEpochSecond),
+          winner = Some(BoardGameWinner.Team1),
+          detail = None,
+          team1Rating = None,
+          team2Rating = None
+        )
+      for {
+        _ <- Club.upsert(Club(unknownClub, Times.t0, ClubSlug("unknown-players"), "Unknown", None, None, None))
+        _ <- ClubMatch.upsert(
+          ClubMatch(
+            matchId = ClubMatchId(3001L),
+            name = "Match U",
+            status = ClubMatchStatus.Finished,
+            timeClass = TimeClass.Daily,
+            startTime = Some(Times.t0),
+            endTime = Some(Times.t3),
+            boards = 3,
+            team1ClubIdOption = Some(unknownClub),
+            team1ScoreX2 = 4,
+            team2ClubIdOption = None,
+            team2ScoreX2 = 0,
+            fetchedAt = Times.t3,
+            processedBodyHash = None
+          )
+        )
+        _       <- ClubMatchBoard.insertBatch(List(board(1), board(2), board(3)))
+        _       <- ClubMatchGame.insertBatch(List(game(1, Times.t1), game(2, Times.t2)))
+        period  <- answer(unknownClub, Some(Period(Times.t0, Times.t2)))
+        allTime <- answer(unknownClub, None)
+      } yield assertTrue(
+        period.unidentifiedBoards == List(ClubMatchId(3001L)),
+        allTime.unidentifiedBoards == List(ClubMatchId(3001L), ClubMatchId(3001L)),
+        period.contributions.isEmpty,
+        allTime.contributions.isEmpty
+      )
+    }
 
   private def testPeriodParsesBothDates = test("period reads a date or an instant for each end") {
     StatsApp.period(Some("2025-06-01"), Some("2025-07-01T00:00:00Z")).map { periodOption =>

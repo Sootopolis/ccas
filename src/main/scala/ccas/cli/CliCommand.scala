@@ -120,8 +120,10 @@ object CliCommand {
     window: DateWindow,
     minGames: Option[Int],
     limit: Option[Int],
-    csv: Boolean
-  ) extends ServerCommand
+    csv: Boolean,
+    update: Boolean,
+    noProgress: Boolean
+  ) extends FollowingCommand
   final case class Jobs(server: String, limit: Option[Int])                 extends ServerCommand
   final case class Logs(server: String, jobId: String, noProgress: Boolean) extends FollowingCommand
   final case class Cancel(server: String, jobId: String)                    extends ServerCommand
@@ -485,13 +487,25 @@ object CliCommand {
         (intOptAtLeast("limit", 1) ??
           s"Show only the first N players (default ${StatsReport.DefaultLimit}; with --csv, all)") ++
         (Options.boolean("csv") ?? "Print CSV instead of a table") ++
-        clubChoiceOpt
+        (Options.boolean("update") ??
+          ("Have History read the club's matches first, unless it already covers the date window; Ctrl-C cancels the " +
+            "job, unless it was already running")) ++
+        noProgressOpt ++ clubChoiceOpt
     ).withHelp(
       "Show each player's results in the club's daily matches, all-time or for the games that ended in a date window, " +
         "best first"
     )
-      .map { case (server, window, minGames, limit, csv, club) =>
-        Stats(server = server, club = club, window = window, minGames = minGames, limit = limit, csv = csv)
+      .map { case (server, window, minGames, limit, csv, update, noProgress, club) =>
+        Stats(
+          server = server,
+          club = club,
+          window = window,
+          minGames = minGames,
+          limit = limit,
+          csv = csv,
+          update = update,
+          noProgress = noProgress
+        )
       }
 
   private def jobs(default: String): Command[CliCommand] =

@@ -1,6 +1,7 @@
 package ccas.cli
 
 import java.nio.file.{Files, Path}
+import java.time.Instant
 
 import scala.jdk.CollectionConverters.*
 
@@ -10,7 +11,7 @@ import zio.json.{DecoderOps, JsonDecoder}
 import zio.test.{assertTrue, Spec, TestAspect, TestConsole, ZIOSpecDefault}
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
-import ccas.analysis.apps.stats.StatsReport
+import ccas.analysis.apps.stats.{StatsAnswer, StatsCoverage, StatsReport}
 import ccas.analysis.apps.stats.StatsUtils.{MemberContribution, PlayerBoardStats}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
 import ccas.cli.config.{CliConfig, ConfigWriter, CurrentClubRef}
@@ -105,7 +106,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       }
     }
 
-  // Answers only the dates it expects, as it does the club.
+  // Answers only the dates it expects, as it does the club, with figures that leave nothing out.
   private def stats(
     asked: ClubQuery,
     since: Option[String],
@@ -113,8 +114,15 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     players: List[MemberContribution]
   ): Route[Any, Nothing] =
     Method.GET / "api" / "stats" -> handler { (req: Request) =>
-      val answer = FakeCcasServer.json(ClubResult(asked.describe, ClubResolution.Known(alpha), Some(players)))
-      val dated  = req.queryParam("since") == since && req.queryParam("until") == until
+      val coverage = StatsCoverage(
+        windowEndOption = until.map(_ => Instant.parse("2026-12-01T06:00:00Z")),
+        lastRunStartedAtOption = Some(Instant.parse("2026-12-02T08:30:00Z")),
+        unreadMatches = Nil,
+        runningJobIdOption = None
+      )
+      val figures = StatsAnswer(players, unidentifiedBoards = Nil, coverage)
+      val answer  = FakeCcasServer.json(ClubResult(asked.describe, ClubResolution.Known(alpha), Some(figures)))
+      val dated   = req.queryParam("since") == since && req.queryParam("until") == until
       paramsNaming(req).map(queryOption => onlyFor(asked, answer)(queryOption.filter(_ => dated)))
     }
 
@@ -210,7 +218,9 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       window = CliCommand.DateWindow(since = None, until = None),
       minGames = None,
       limit = None,
-      csv = false
+      csv = false,
+      update = false,
+      noProgress = false
     )
 
   private def players(count: Int): List[MemberContribution] =
@@ -452,7 +462,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
           lines = ran.out.map(_.stripLineEnd)
         } yield assertTrue(
           ran.code == ExitCode.success,
-          lines.take(2) == Vector("team-alpha, all time", "25 players"),
+          lines.take(2) == Vector("team-alpha, all time, complete to 2026-12-01 20:30 UTC", "25 players"),
           lines.count(_.contains("player-")) == 20,
           lines(lines.size - 2).contains("TOTAL"),
           lines.last == "… 5 more; raise --limit, or use --csv for all"

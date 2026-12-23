@@ -84,7 +84,7 @@ object TestStatsAggregation extends ZIOSpecDefault {
     ourFP: Boolean = false,
     oppFP: Boolean = false
   ): ClubBoard =
-    ClubBoard(matchId, playerId, ourFP, oppFP, g1, g2)
+    ClubBoard(matchId, Some(playerId), ourFP, oppFP, g1, g2)
 
   private def suiteAggregate = suite("aggregate")(
     testEmptyInput,
@@ -97,8 +97,14 @@ object TestStatsAggregation extends ZIOSpecDefault {
     testMultiplePlayersAggregatedSeparately,
     testMultipleBoardsForSamePlayerSummed,
     testUnknownPlayerGetsFallbackUsername,
+    testUnidentifiedPlayerIsNobody,
     testSortedByUsernameCaseInsensitively
   )
+
+  private def testUnidentifiedPlayerIsNobody = test("a board with no identified player is in nobody's figures") {
+    val rows = List(board(player1), board(player1).copy(playerIdOption = None))
+    assertTrue(StatsUtils.aggregate(rows, displayNames) == StatsUtils.aggregate(rows.take(1), displayNames))
+  }
 
   private def testEmptyInput = test("empty input") {
     val result = StatsUtils.aggregate(Nil, displayNames)

@@ -15,15 +15,21 @@ import ccas.utils.sql.PostgresClient.connectZIO
   *
   * For matches where the club was team2, game winners are flipped (`Team1<->Team2`) and score/fairplay columns are
   * swapped, so consumers can always treat `Team1` as "us" regardless of the original match orientation.
+  *
+  * @param playerIdOption
+  *   our player, or none while History can't tell who they are (`unresolved_board_player`).
   */
 final case class ClubBoard(
   matchId: ClubMatchId,
-  playerId: PlayerId,
+  @SqlName("player_id") playerIdOption: Option[PlayerId],
   ourFairPlay: Boolean,
   oppFairPlay: Boolean,
   game1Winner: Option[BoardGameWinner],
   game2Winner: Option[BoardGameWinner]
-) derives DbCodec
+) derives DbCodec {
+
+  def hasResult: Boolean = game1Winner.isDefined || game2Winner.isDefined
+}
 
 object ClubBoard {
 
@@ -37,7 +43,7 @@ object ClubBoard {
             JOIN club_match cm ON cm.match_id = b.match_id
             LEFT JOIN club_match_game g1 ON g1.match_id = b.match_id AND g1.board = b.board AND g1.team1_is_white = true
             LEFT JOIN club_match_game g2 ON g2.match_id = b.match_id AND g2.board = b.board AND g2.team1_is_white = false
-            WHERE cm.team1_club_id = $clubId AND b.team1_player_id IS NOT NULL
+            WHERE cm.team1_club_id = $clubId
               AND (cm.status = 'Finished'
                 OR (cm.status = 'InProgress' AND (g1.winner IS NOT NULL OR g2.winner IS NOT NULL)))
 
@@ -50,10 +56,28 @@ object ClubBoard {
             JOIN club_match cm ON cm.match_id = b.match_id
             LEFT JOIN club_match_game g1 ON g1.match_id = b.match_id AND g1.board = b.board AND g1.team1_is_white = true
             LEFT JOIN club_match_game g2 ON g2.match_id = b.match_id AND g2.board = b.board AND g2.team1_is_white = false
-            WHERE cm.team2_club_id = $clubId AND b.team2_player_id IS NOT NULL
+            WHERE cm.team2_club_id = $clubId
               AND (cm.status = 'Finished'
                 OR (cm.status = 'InProgress' AND (g1.winner IS NOT NULL OR g2.winner IS NOT NULL)))"""
         .query[ClubBoard].run().toList
+    }
+
+  /** The club's running matches, started before `until`, with a result stored without its end date, which
+    * [[selectClubBoardsInPeriod]] leaves out while the match runs. The page of its board could not be read, or still
+    * showed the game as running; the next History run tries it again.
+    */
+  def selectRunningWithUndatedResult(
+    clubId: ClubId,
+    until: Instant
+  ): ZIO[PostgresClient, SQLException, List[ClubMatchId]] =
+    connectZIO {
+      sql"""SELECT cm.match_id FROM club_match cm
+            WHERE (cm.team1_club_id = $clubId OR cm.team2_club_id = $clubId)
+              AND cm.status = 'InProgress' AND COALESCE(cm.start_time < $until, true)
+              AND EXISTS (
+                SELECT 1 FROM club_match_game g
+                WHERE g.match_id = cm.match_id AND g.winner IS NOT NULL AND g.end_time IS NULL)"""
+        .query[ClubMatchId].run().toList
     }
 
   /** The club's boards with a game that ended from `since` up to, but not at, `until`, normalised to our-team
@@ -83,7 +107,7 @@ object ClubBoard {
             SELECT b.match_id, b.team1_player_id, b.team1_fair_play, b.team2_fair_play, e.winner1, e.winner2
             FROM ended e
             JOIN club_match_board b ON b.match_id = e.match_id AND b.board = e.board
-            WHERE e.team1_club_id = $clubId AND b.team1_player_id IS NOT NULL
+            WHERE e.team1_club_id = $clubId
 
             UNION ALL
 
@@ -92,7 +116,7 @@ object ClubBoard {
                    CASE e.winner2 WHEN 'Team1' THEN 'Team2' WHEN 'Team2' THEN 'Team1' ELSE e.winner2 END
             FROM ended e
             JOIN club_match_board b ON b.match_id = e.match_id AND b.board = e.board
-            WHERE e.team2_club_id = $clubId AND b.team2_player_id IS NOT NULL"""
+            WHERE e.team2_club_id = $clubId"""
         .query[ClubBoard].run().toList
     }
 }

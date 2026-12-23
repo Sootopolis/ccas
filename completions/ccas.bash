@@ -101,7 +101,7 @@ _ccas() {
         list) opts="--server --club --club-id" ;;
         *) COMPREPLY=(); return ;;
       esac ;;
-    stats) opts="--server --since --until --min-games --limit --csv --club --club-id" ;;
+    stats) opts="--server --since --until --min-games --limit --csv --update --no-progress --club --club-id" ;;
     jobs) opts="--server --limit" ;;
     logs) opts="--server --no-progress"; pos="jobid" ;;
     cancel) opts="--server"; pos="jobid" ;;

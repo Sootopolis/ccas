@@ -28,9 +28,9 @@ final case class StatsTable(
   def lines(title: String): List[String] = {
     val enough =
       Option.when(minGames > 0 && players > 0)(
-        s", ${StatsTable.grouped(eligible)} with at least ${StatsTable.counted(minGames, "game")}"
+        s", ${StatsTable.grouped(eligible)} with at least ${StatsTable.counted(minGames, "game", "games")}"
       )
-    val counts = StatsTable.counted(players, "player") + enough.getOrElse("")
+    val counts = StatsTable.counted(players, "player", "players") + enough.getOrElse("")
     val hidden = eligible - rows.size
     val more   = Option.when(hidden > 0)(s"… ${StatsTable.grouped(hidden)} more; raise --limit, or use --csv for all")
     val table = if (rows.isEmpty) { Nil }
@@ -53,9 +53,9 @@ object StatsTable {
   /** A column's name, and whether it holds numbers, which line up on the right. */
   final case class Heading(name: String, isNumber: Boolean)
 
-  private def counted(n: Int, noun: String): String =
-    if (n == 1) { s"1 $noun" }
-    else { s"${grouped(n)} ${noun}s" }
+  private[ccas] def counted(n: Int, one: String, many: String): String =
+    if (n == 1) { s"1 $one" }
+    else { s"${grouped(n)} $many" }
 
   private def grouped(n: Int): String = "%,d".formatLocal(Locale.ROOT, n)
 

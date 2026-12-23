@@ -12,6 +12,7 @@ import ccas.analysis.tables.subtypes.{HistoryRunId, JobRunId}
 import ccas.api.misc.subtypes.*
 import ccas.utils.{display, ProgressDisplay}
 import ccas.utils.client.ChessComClient
+import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
 /** Discovers and persists a chess club's match history by crawling the Chess.com API.
@@ -78,6 +79,9 @@ object HistoryApp {
 
   /** Orchestrates the 4-phase discover workflow for a club's match history. `includeFinished = false` is the
     * active-only fast path (Registration + InProgress); `true` also re-queues already-stored recently-Finished matches.
+    *
+    * A run that can't read the club's own match list does the rest of its work, then fails, since a completed run is
+    * taken to have read that list (`StatsCoverage`).
     */
   def discover(
     clubSlug: ClubSlug,
@@ -134,15 +138,13 @@ object HistoryApp {
             if (includeFinished) { ClubMatch.selectSettledMatchIdsForClub(ctx.clubId) }
             else { ClubMatch.selectMatchIdsForClub(ctx.clubId) }
 
-          seedClub <-
-            HistorySeeding
-              .seedFromClubMatches(
-                ctx.client,
-                ctx.clubId,
-                ctx.clubSlug
-              )
+          clubList <- HistorySeeding.seedFromClubMatches(ctx.client, ctx.clubId, ctx.clubSlug).either
+          seedClub = clubList.getOrElse(0)
           _ <- seedClubRef.set(seedClub)
-          _ <- ZIO.logInfo(s"  Club matches endpoint: $seedClub new match IDs")
+          _ <- clubList.fold(
+            error => ZIO.logWarning(s"  Failed to fetch club matches: ${error.safeMessage}"),
+            seeded => ZIO.logInfo(s"  Club matches endpoint: $seeded new match IDs")
+          )
 
           memberSeed <-
             HistorySeeding.seedFromMemberMatches(
@@ -185,7 +187,14 @@ object HistoryApp {
           // Complete + summary + flag commit atomically: an interrupt can't split them (leaving the run marked complete
           // but unlogged, or finalisedRef unset). logSummary lands the completion summary in the per-job log for HTTP-
           // and scheduler-submitted jobs too — the silent-tail gap membership #130 closed for reconcile.
-          _ <- (completeRun("Complete", init.runId, init.startedAt, stats) *> finalisedRef.set(true)).uninterruptible
+          outcome = clubList.fold(_ => "Incomplete", _ => "Complete")
+          _ <- (completeRun(outcome, init.runId, init.startedAt, stats) *> finalisedRef.set(true)).uninterruptible
+          _ <- ZIO.fromEither(clubList).mapError { error =>
+            Exception(
+              s"Could not read the club's match list, so new matches may be missing (${error.safeMessage}); " +
+                "the rest of the run finished"
+            )
+          }
         } yield ()
       }.onInterrupt {
         ZIO.whenZIODiscard(finalisedRef.get.negate) {

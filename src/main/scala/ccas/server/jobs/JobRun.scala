@@ -77,6 +77,24 @@ object JobRun {
       }
     }
 
+  /** The club's running job of `kind`, if any. */
+  def selectRunning(kind: JobKind, clubId: ClubId): ZIO[PostgresClient, SQLException, Option[JobRun]] =
+    connectZIO {
+      val running = JobRunStatus.Running
+      sql"SELECT $selectCols FROM job_run WHERE kind = $kind AND club_id = $clubId AND status = $running"
+        .query[JobRun].run().headOption
+    }
+
+  /** The latest started of the club's jobs of `kind` that ran to completion. */
+  def selectLastCompleted(kind: JobKind, clubId: ClubId): ZIO[PostgresClient, SQLException, Option[JobRun]] =
+    connectZIO {
+      val completed = JobRunStatus.Completed
+      sql"""SELECT $selectCols FROM job_run
+            WHERE kind = $kind AND club_id = $clubId AND status = $completed
+            ORDER BY started_at DESC LIMIT 1"""
+        .query[JobRun].run().headOption
+    }
+
   def selectRecent(limit: Int): ZIO[PostgresClient, SQLException, List[JobRun]] =
     connectZIO {
       sql"SELECT $selectCols FROM job_run ORDER BY started_at DESC LIMIT $limit"

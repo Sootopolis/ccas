@@ -168,7 +168,8 @@ private[history] object HistorySeeding {
     )
 
   /** Fetches the club's match listing endpoint and inserts any not-yet-known match IDs as pending. A listing the cache
-    * already held is read all the same: another job may have put it there, unread by us (#684).
+    * already held is read all the same: another job may have put it there, unread by us (#684). Fails when the listing
+    * can't be read, since new matches may then be missing.
     */
   private[history] def seedFromClubMatches(
     client: ChessComClient,
@@ -177,11 +178,7 @@ private[history] object HistorySeeding {
   ): RIO[ProgressDisplay & PostgresClient, Int] = {
     def fetch(slug: ClubSlug): RIO[PostgresClient, Int] =
       client.get[ApiClubMatches](ApiClubMatches.getUrl(slug)).flatMap(insertPendingFromClubMatches(clubId, _))
-    fetch(clubSlug)
-      .withClubSlugRenameRecovery(client, clubSlug, Some(clubId))(fetch)
-      .catchAll { error =>
-        ZIO.logWarning(s"  Failed to fetch club matches: ${error.safeMessage}").as(0)
-      }
+    fetch(clubSlug).withClubSlugRenameRecovery(client, clubSlug, Some(clubId))(fetch)
   }
 
   private def insertPendingFromClubMatches(

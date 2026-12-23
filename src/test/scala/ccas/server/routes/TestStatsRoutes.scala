@@ -8,10 +8,11 @@ import zio.json.DecoderOps
 import zio.test.{assertTrue, Spec, TestAspect, TestClock, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.{ClubQuery, ClubResolution, NamedClub}
-import ccas.analysis.apps.stats.StatsUtils.MemberContribution
+import ccas.analysis.apps.stats.StatsAnswer
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.{BoardGameWinner, ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
+import ccas.server.ServerTables
 import ccas.utils.client.{ChessComClient, TestChessComClientSupport}
 import ccas.utils.errors.ErrorResponse
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
@@ -39,7 +40,7 @@ object TestStatsRoutes extends ZIOSpecDefault {
   ) @@ TestAspect.before(TestClock.setTime(now))).provideShared(
     FreshSchemaLayer(
       schema = "test_stats_routes",
-      onInit = Tables.ensureTables *> seed
+      onInit = ServerTables.ensureTables *> seed
     ),
     TestChessComClientSupport.dummyLayer,
     ZTestLogger.default,
@@ -97,13 +98,17 @@ object TestStatsRoutes extends ZIOSpecDefault {
       .fromEither(URL.decode(path))
       .flatMap(url => StatsRoutes.routes.runZIO(Request(method = Method.GET, url = url)))
 
-  private def ask(query: ClubQuery, since: Option[String], until: Option[String]) =
+  private[routes] def ask(
+    query: ClubQuery,
+    since: Option[String],
+    until: Option[String]
+  ): RIO[Scope & ChessComClient & PostgresClient, Response] =
     get(StatsRoutes.path(query, since, until))
 
-  private def result(response: Response): Task[ClubResult[List[MemberContribution]]] =
+  private[routes] def result(response: Response): Task[ClubResult[StatsAnswer]] =
     response.body.asString.flatMap { body =>
       ZIO
-        .fromEither(body.fromJson[ClubResult[List[MemberContribution]]])
+        .fromEither(body.fromJson[ClubResult[StatsAnswer]])
         .mapError(message => new IllegalStateException(s"${response.status}: $message"))
     }
 
@@ -117,8 +122,10 @@ object TestStatsRoutes extends ZIOSpecDefault {
         january <- ask(byName, Some("2026-01-01"), Some("2026-02-01T00:00:00Z")).flatMap(result)
       } yield assertTrue(
         allTime.resolution == ClubResolution.Known(club),
-        allTime.resultOption.exists(_.map(_.displayName) == List("alice", "bob")),
-        january.resultOption.exists(_.map(mc => (mc.displayName, mc.raw.games, mc.raw.wins)) == List(("alice", 1, 1)))
+        allTime.resultOption.exists(_.contributions.map(_.displayName) == List("alice", "bob")),
+        january.resultOption.exists(
+          _.contributions.map(mc => (mc.displayName, mc.raw.games, mc.raw.wins)) == List(("alice", 1, 1))
+        )
       )
     }
 
