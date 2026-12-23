@@ -94,7 +94,9 @@ Active clubs have reported timestamps more than twelve years old. Use the latest
 
 `/pub/club/{slug}/matches` can return 500 for weeks while the club's profile works, so one failing endpoint says nothing about the other. Do not expect a JSON body: on 2026-11-02 the 500 carried an HTML page from Cloudflare headed `421 Misdirected Request`.
 
-*`botvinnik-chess-school`, on nearly every sweep since at least 2026-10-12 ([#236](https://github.com/Sootopolis/ccas/issues/236)).*
+A player's `/pub/player/{username}/matches` can fail the same way. Their monthly game archives then still show which matches they played: each match game carries the match's URL in `match`, and its name in the PGN's `Event`. They don't say which club the player was on the side of.
+
+*`botvinnik-chess-school`, on nearly every sweep since at least 2026-10-12 ([#236](https://github.com/Sootopolis/ccas/issues/236)). One player's list, on every run from at least 2026-11-23 to 2026-12-23, while their profile, stats, clubs, tournaments and 100 archives answered; they had played 16,442 matches ([#684](https://github.com/Sootopolis/ccas/issues/684)).*
 
 ## Club matches
 
@@ -127,6 +129,12 @@ A cancelled match that still answers has `status: finished`, so `finished` does 
 `/pub/player/{username}/matches` gives each match's `name`, `url`, `@id`, `club` and `board`, and the player's `results`, but no start or end time. It cannot say what happened in a period; the player's game archives can.
 
 *Seen in the one response at `data/test/api/playerMatches.json`, 2026-11-03 ([#414](https://github.com/Sootopolis/ccas/issues/414)).*
+
+### A player's match list and archives differ at the edges
+
+The list includes finished matches where the player was on the team but got no board, with `results` and `board` null; the archives can't show those. The archives can show a match the list leaves out: one whose page reads `"status": "closed"`, which `ClubMatchStatus` does not decode.
+
+*Observed 2026-12-23, five players with working lists: 511 of the 512 matches in their archives were on their lists, the other being closed match 427610, played in 2014. 34 of 478 finished matches listed had no board.*
 
 ### A board names a running game's players by URL
 
