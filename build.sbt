@@ -109,6 +109,10 @@ Test / testOptions += {
 addCommandAlias("lint", "scalafmtCheckAll; scalafmtSbtCheck; scalafixAll --check; findUnused")
 addCommandAlias("lintFix", "scalafmtAll; scalafmtSbt; scalafixAll")
 
+// Compiling formats the sources first, so a diff is formatted before anyone reads it. Never in CI, which has to report
+// an unformatted file rather than fix its own copy.
+ThisBuild / scalafmtOnCompile := !sys.env.contains("CI")
+
 lazy val root = (project in file("."))
   .enablePlugins(BuildInfoPlugin, JavaAppPackaging, Snapshot4sPlugin)
   .settings(FindUnused.settings)
