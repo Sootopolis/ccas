@@ -13,13 +13,12 @@ anywhere inside the block. The waiver is honoured and counted; `--report` lists 
 A rule waived often is a rule that is wrong, and that is the point: the waivers are
 the evidence the next review runs on, so nobody has to argue from taste.
 
-*Correctness* rules are pointer resolution and ADR currency. A broken pointer is never
-a judgement call, so those are NOT waivable and no marker suppresses them.
+*Correctness* rules are pointer resolution, a link's heading included, and ADR currency.
+A broken pointer is never a judgement call, so those are NOT waivable and no marker
+suppresses them.
 
 Run with --report for the review agenda: live measurements against the standard's
-Baseline, every waiver with its reason, and which rules currently have no tension at
-all -- a rule that never fires and is never waived costs reading attention and buys
-nothing, so the review should consider deleting it.
+Baseline, the ADRs over their review budget, and every waiver with its reason.
 """
 import glob, os, re, sys
 
@@ -27,10 +26,14 @@ MAX_LINE_BLOCK = 8       # consecutive `//` lines
 MAX_DOC_BLOCK = 15       # scaladoc / block comment
 MAX_CLAUDE_WORDS = 2500  # section 6
 MAX_RULE_WORDS = 750     # section 6, for each file under .claude/rules/
+MAX_ADR_WORDS = 1200     # section 6; a review number, which --report shows and nothing enforces
 RULES_DIR = os.path.join('.', '.claude', 'rules')
 RULE_PATTERN = re.compile(r'\s*-\s+"([^"]+)"(?:\s+#.*)?')   # one `paths:` entry, double-quoted
 SKIP_DIRS = {'.git', 'target', '.bloop', '.metals', '.idea', 'out', 'logs'}
-LINK = re.compile(r'\[[^\]]*\]\(([^)#\s]+)(?:#[^)\s]*)?(?:\s+"[^"]*")?\)')
+LINK = re.compile(r'\[[^\]]*\]\(([^)#\s]*)(?:#([^)\s]*))?(?:\s+"[^"]*")?\)')   # (file, heading anchor)
+# (list bullets, marker, info string). A fence can open on a list item's line; ```x``` in prose is no fence.
+FENCE = re.compile(r'[\s>]*((?:(?:[-*+]|\d+[.)])\s+)*)(`{3,}(?=[^`]*$)|~{3,})(.*)')
+HEADING = re.compile(r' {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*')
 DOC_PATH = re.compile(r'docs/[A-Za-z0-9._/-]+\.md')
 ADR_DIR = os.path.join('.', 'docs', 'adr')
 ADR_FILE = re.compile(r'\b(\d{4}-[A-Za-z0-9-]+\.md)')
@@ -47,7 +50,6 @@ WAIVER_THRESHOLD = 5                             # section 10: at this many, the
 
 failures = []
 waivers = []      # (rule, path, line, reason)
-fired = set()     # rules that produced at least one failure or waiver this run
 
 
 def walk(ext):
@@ -95,7 +97,6 @@ def flush(path, start, buf):
         prose.append(b)
     if len(prose) <= ceiling:
         return
-    fired.add('long-block')
     if waived and waived.group(1) in WAIVABLE:
         waivers.append((waived.group(1), path, start, waived.group(2)))
         return
@@ -113,20 +114,54 @@ def flush(path, start, buf):
                     f'"docs-standard: allow long-block -- <reason>" if the ceiling is wrong here.')
 
 
+def unfenced_lines(path):
+    """A Markdown file's lines outside its code fences, where `# x` is a comment and a link is an example, and
+    the number of the line opening a fence that never closes, or None."""
+    lines, fence, opened = [], None, None
+    for n, line in enumerate(open(path).read().split('\n'), 1):
+        bullets, marker, info = m.groups() if (m := FENCE.match(line)) else ('', '', '')
+        if fence is None and marker:
+            fence, opened = marker, n
+        elif fence is None:
+            lines.append(line)
+        elif marker.startswith(fence) and not bullets and not info.strip():   # as long as the opener, and bare
+            fence, opened = None, None
+    return lines, opened
+
+
+def heading_anchors(path):
+    """The anchors GitHub gives a file's headings: the text without its markup, lower case, punctuation dropped,
+    spaces as hyphens, and `-1`, `-2`... on a repeat."""
+    anchors, seen = set(), {}
+    for heading in filter(None, map(HEADING.fullmatch, unfenced_lines(path)[0])):
+        text = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', heading.group(1))
+        slug = re.sub(r'[^\w\- ]', '', text.lower()).replace(' ', '-')
+        n = seen.get(slug, 0)
+        seen[slug] = n + 1
+        anchors.add(f'{slug}-{n}' if n else slug)
+    return anchors
+
+
 def check_pointers():
     for path in walk('.md'):
         root = os.path.dirname(path)
-        text = re.sub(r'`[^`\n]*`', '', open(path).read())   # ignore inline code spans
+        lines, unclosed = unfenced_lines(path)
+        if unclosed:
+            failures.append(f'{path}:{unclosed}: this code fence never closes, so no link after it is checked.')
+        text = re.sub(r'`[^`\n]*`', '', '\n'.join(lines))   # ignore inline code spans
         for m in LINK.finditer(text):
-            target = m.group(1)
+            target, anchor = m.groups()
             if target.startswith(('http://', 'https://', 'mailto:')):
                 continue
-            if not os.path.exists(os.path.normpath(os.path.join(root, target))):
-                fired.add('pointer'); failures.append(f'{path}: unresolved link -> {target}')
+            linked = os.path.normpath(os.path.join(root, target)) if target else path
+            if not os.path.exists(linked):
+                failures.append(f'{path}: unresolved link -> {target}')
+            elif anchor and linked.endswith('.md') and anchor not in heading_anchors(linked):
+                failures.append(f'{path}: no such heading -> {target}#{anchor}')
     for path in walk('.scala'):
         for m in DOC_PATH.finditer(open(path).read()):
             if not os.path.exists(m.group(0)):
-                fired.add('pointer'); failures.append(f'{path}: unresolved doc pointer -> {m.group(0)}')
+                failures.append(f'{path}: unresolved doc pointer -> {m.group(0)}')
 
 
 def rule_files():
@@ -135,6 +170,12 @@ def rule_files():
         for fn in sorted(files):
             if fn.endswith('.md'):
                 yield os.path.join(root, fn)
+
+
+def adr_files():
+    for fn in sorted(os.listdir(ADR_DIR)) if os.path.isdir(ADR_DIR) else []:
+        if ADR_FILE.fullmatch(fn):
+            yield os.path.join(ADR_DIR, fn)
 
 
 def word_count(path):
@@ -149,7 +190,7 @@ def check_instruction_size():
     for path, budget, advice in budgets:
         words = word_count(path)
         if words > budget:
-            fired.add('claude-size'); failures.append(f'{path}: {words} words (max {budget}). {advice}')
+            failures.append(f'{path}: {words} words (max {budget}). {advice}')
 
 
 def matches_a_file(pattern):
@@ -171,15 +212,15 @@ def check_rule_paths():
         if header[:1] != ['paths:'] or not entries or not all(entries):
             unscoped = '' if header[:1] == ['paths:'] else \
                 ' A rule without `paths:` loads in every session: put it in CLAUDE.md.'
-            fired.add('pointer'); failures.append(f'{path}: the header must be a `paths:` list, one double-quoted '
+            failures.append(f'{path}: the header must be a `paths:` list, one double-quoted '
                             f'pattern per line.{unscoped}')
             continue
         for pattern in (e.group(1) for e in entries):
             if '{' in pattern:
-                fired.add('pointer'); failures.append(f'{path}: "{pattern}" — write one pattern per line; '
+                failures.append(f'{path}: "{pattern}" — write one pattern per line; '
                                 f'this check does not expand braces.')
             elif not matches_a_file(pattern):
-                fired.add('pointer'); failures.append(f'{path}: "{pattern}" matches no file, so the rule never loads.')
+                failures.append(f'{path}: "{pattern}" matches no file, so the rule never loads.')
 
 
 def status_line(path):
@@ -201,19 +242,16 @@ def check_adr_currency():
     """Permanence is not currency: a superseded ADR still resolves, so a bare pointer into one
     hands the reader a decision that no longer holds. Require a forward link on the ADR, and require
     every citation from outside docs/adr/ to say the target is superseded."""
-    if not os.path.isdir(ADR_DIR):
-        return
     superseded = set()
-    for fn in sorted(os.listdir(ADR_DIR)):
-        if not ADR_FILE.fullmatch(fn):
-            continue
-        status = status_line(os.path.join(ADR_DIR, fn))
+    for path in adr_files():
+        fn = os.path.basename(path)
+        status = status_line(path)
         if not STATUS_DEAD.search(status):
             continue
         superseded.add(fn)
         forward = [m for m in ADR_FILE.findall(status) if m != fn]
         if not forward:
-            fired.add('adr-currency'); failures.append(f'docs/adr/{fn}: status says superseded but links to no successor. '
+            failures.append(f'docs/adr/{fn}: status says superseded but links to no successor. '
                             f'Add the link so a reader can walk to the live decision.')
     if not superseded:
         return
@@ -224,16 +262,8 @@ def check_adr_currency():
             for n, line in enumerate(open(path).read().split('\n'), 1):
                 for fn in ADR_FILE.findall(line):
                     if fn in superseded and not CITE_MARKER.search(line):
-                        fired.add('adr-currency'); failures.append(f'{path}:{n}: cites superseded ADR {fn} without saying so. '
+                        failures.append(f'{path}:{n}: cites superseded ADR {fn} without saying so. '
                                         f'Point at its successor, or say "superseded" on this line.')
-
-
-ALL_RULES = {
-    'long-block':   'judgement — comment-block ceilings',
-    'claude-size':  'judgement — CLAUDE.md and .claude/rules word budgets',
-    'pointer':      'correctness — links, cited doc paths and rule patterns resolve',
-    'adr-currency': 'correctness — superseded ADRs are marked and linked forward',
-}
 
 
 def measure():
@@ -292,10 +322,16 @@ def report():
     for k, v in measure().items():
         print(f'  {k}: {v}')
 
+    long_adrs = [(p, n) for p in adr_files() if (n := word_count(p)) > MAX_ADR_WORDS]
+    print(f'\nADRs over the review budget of {MAX_ADR_WORDS} words ({len(long_adrs)}):')
+    if not long_adrs:
+        print('  none.')
+    for path, words in long_adrs:
+        print(f'  {path} — {words}')
+
     print(f'\nWaivers ({len(waivers)}):')
     if not waivers:
-        print('  none. A judgement rule with no waivers is either well-calibrated or unexercised —')
-        print('  the difference shows in whether it ever fires at all, below.')
+        print('  none.')
     for rule, path, line, reason in sorted(waivers):
         print(f'  [{rule}] {path}:{line} — {reason}')
     by_rule = {}
@@ -305,16 +341,6 @@ def report():
         if n >= WAIVER_THRESHOLD:
             print(f'\n  {rule} waived {n}x. That is evidence the threshold is wrong, not that the')
             print('  code is. Change the number or delete the rule; do not add a sixth waiver.')
-
-    quiet = sorted(set(ALL_RULES) - fired)
-    print(f'\nRules that did not fire on this tree ({len(quiet)}):')
-    for rule in quiet:
-        print(f'  {rule} — {ALL_RULES[rule]}')
-    if quiet:
-        print('\n  One clean run proves nothing — a healthy tree is exactly when nothing fires. This')
-        print('  list is evidence only across several reviews: a rule that has never fired and has')
-        print('  never been waived over that span costs reading attention and buys nothing, so')
-        print('  delete it. The default action of a review is deletion; the document earns growth.')
 
 
 check_blocks()
