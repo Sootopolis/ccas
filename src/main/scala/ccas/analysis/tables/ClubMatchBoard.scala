@@ -6,7 +6,7 @@ import java.time.Instant
 import com.augustnagro.magnum.*
 import zio.ZIO
 
-import ccas.api.misc.enums.TimeClass
+import ccas.api.misc.enums.{ClubMatchStatus, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, PlayerId}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO}
@@ -81,6 +81,17 @@ object ClubMatchBoard {
             UNION
             SELECT b.team2_player_id FROM club_match_board b JOIN club_match m ON m.match_id = b.match_id
             WHERE m.team2_club_id = $clubId AND b.team2_player_id IS NOT NULL""".query[PlayerId].run().toSet
+    }
+
+  /** Every player who sat across from `clubId`'s side of a board in a finished match. */
+  def selectOpponentIdsForClub(clubId: ClubId): ZIO[PostgresClient, SQLException, Set[PlayerId]] =
+    connectZIO {
+      sql"""SELECT b.team2_player_id FROM club_match_board b JOIN club_match m ON m.match_id = b.match_id
+            WHERE m.team1_club_id = $clubId AND m.status = ${ClubMatchStatus.Finished} AND b.team2_player_id IS NOT NULL
+            UNION
+            SELECT b.team1_player_id FROM club_match_board b JOIN club_match m ON m.match_id = b.match_id
+            WHERE m.team2_club_id = $clubId AND m.status = ${ClubMatchStatus.Finished} AND b.team1_player_id IS NOT NULL"""
+        .query[PlayerId].run().toSet
     }
 
   /** Both players of every board of `clubId`'s started matches, for each player who sat on its side of one: no other
