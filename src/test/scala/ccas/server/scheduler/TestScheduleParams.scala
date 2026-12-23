@@ -103,12 +103,13 @@ object TestScheduleParams extends ZIOSpecDefault {
 
   private def testRecruitmentFullDecode = test("Recruitment options decode all fields including source clubs") {
     val json =
-      """{"alias":"scouts","target":100,"cumulative":true,"sourceClubs":["club-a","club-b"],"timeLimitMinutes":90,"explore":false}"""
+      """{"alias":"scouts","target":100,"cumulative":true,"lookbackHours":12,"sourceClubs":["club-a","club-b"],"timeLimitMinutes":90,"explore":false}"""
     ScheduleParams.decode(Some(json), RecruitmentOptions.Default).map { opts =>
       assertTrue(
         opts.alias.contains("scouts"),
         opts.target.contains(100),
         opts.cumulative.contains(true),
+        opts.lookbackHours.contains(12),
         opts.sourceClubs.contains(List(ClubSlug("club-a"), ClubSlug("club-b"))),
         opts.timeLimitMinutes.contains(90),
         opts.explore.contains(false)

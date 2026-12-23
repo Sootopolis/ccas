@@ -878,8 +878,8 @@ object Dispatcher {
       code <- handleRecruitResult(follower, api, result, recruit.stdout, interactiveConfirm)
     } yield code
 
-  // Deliver a completed scout's result per mode. All three route the job log to stderr so stdout carries only the
-  // username payload (clean for a pipe or a redirect):
+  // Deliver a completed scout's result per mode. The two that aren't interactive route the job log to stderr so stdout
+  // carries only the username payload (clean for a pipe or a redirect):
   //   --stdout        : bare invited usernames to stdout (auto-confirmed; for piping)
   //   interactive TTY : deferred-confirm — show the found candidates, prompt to mark them Invited and copy
   //   non-interactive : deferred, NOT invited — print the deferred list and note how to confirm (nothing burned)
@@ -893,11 +893,16 @@ object Dispatcher {
     if (stdout) { follower.handleClub(result, logsToStderr = true, onComplete = deliverInvited(api, _)) }
     else if (interactiveConfirm) {
       val alert = Attention.alert("ccas recruit")
-      follower.handleClub(result, logsToStderr = false, onComplete = confirmFlow(api, result.club, _, alert))
+      follower.handleClub(
+        result,
+        logsToStderr = false,
+        onComplete = confirmFlow(api, result.club, _, alert, copyToClipboard)
+      )
     } else { follower.handleClub(result, logsToStderr = true, onComplete = deferReport(api, _)) }
 
-  // Fetch a completed auto-confirm scout's invited usernames and print them bare to stdout. A fetch/decode failure is
-  // not propagated (the scout already succeeded and is persisted): `deliveryFailed` notes it and the command exits 0.
+  // Fetch the usernames a completed auto-confirm scout counts as invited and print them bare to stdout. A fetch/decode
+  // failure is not propagated (the scout already succeeded and is persisted): `deliveryFailed` notes it and the command
+  // exits 0.
   private def deliverInvited(api: CcasApiClient, jobId: String): Task[Unit] =
     api.getJson[InvitedUsernames](s"/api/jobs/$jobId/recruitment/invited")
       .flatMap(r => printBare(r.usernames))
@@ -910,56 +915,78 @@ object Dispatcher {
   // `<username> <profile-url>` per line — the human-review form, as `ApiPlayer.profileReviewBlock` lists players.
   private def profileUrlLine(name: String): String = ApiPlayer.profileLine(Username.wrap(name))
 
-  // Deferred-confirm flow: the scout left candidates Deferred. Show them, ask, and only then flip to Invited + copy.
-  // Declining (or a read failure defaulting to "n") leaves them Deferred — nobody is burned, and they resurface.
-  // `club` is the job's label, which for a club that ran is its slug: the prompt names the club the invites are for.
+  /** Deferred-confirm flow: the scout left candidates Deferred. Show them, ask, and only then flip to Invited + copy.
+    * Declining (or a read failure defaulting to "n") leaves them Deferred — nobody is burned, and they resurface.
+    * Until then all the run counts as invited is a cumulative run's earlier invites, which are copied with its own, or
+    * alone if it found nobody. `club` is the job's label, which for a club that ran is its slug: the prompt names the
+    * club the invites are for. `copy` takes the text to copy and what to call it.
+    */
   private[cli] def confirmFlow(
     api: CcasApiClient,
     club: String,
     jobId: String,
-    alert: String => UIO[Unit]
-  ): Task[Unit] =
-    api.getJson[InvitedUsernames](s"/api/jobs/$jobId/recruitment/found").flatMap { found =>
-      if (found.usernames.isEmpty) { Console.printLine("No candidates found.").orDie }
-      else { confirmPrompt(api, club, jobId, found.usernames, alert) }
-    }.catchAll(confirmFailed)
+    alert: String => UIO[Unit],
+    copy: (String, String) => Task[Unit]
+  ): Task[Unit] = {
+    val flow = for {
+      (found, earlier) <- api.getJson[InvitedUsernames](s"/api/jobs/$jobId/recruitment/found").map(_.usernames)
+        .zipPar(api.getJson[InvitedUsernames](s"/api/jobs/$jobId/recruitment/invited").map(_.usernames))
+      toCopy <-
+        if (found.isEmpty) { reportNoneFound(earlier.size).as(earlier) }
+        else { confirmPrompt(api, club, jobId, found, earlier.size, alert) }
+      _ <- printAndCopy(toCopy, copy)
+    } yield ()
+    flow.catchAll(confirmFailed)
+  }
 
+  private def reportNoneFound(earlierCount: Int): UIO[Unit] =
+    Console.printLine("No candidates found.").orDie *>
+      ZIO.whenDiscard(earlierCount > 0)(Console.printLine(s"Invited earlier: $earlierCount").orDie)
+
+  /** Answers with the names to copy: everyone the run counts once confirmed, and nobody if the operator declines. */
   private def confirmPrompt(
     api: CcasApiClient,
     club: String,
     jobId: String,
     names: List[String],
+    earlierCount: Int,
     alert: String => UIO[Unit]
-  ): Task[Unit] =
+  ): Task[List[String]] =
     for {
       _ <- Console.printLine(s"\nFound ${names.size} candidates:").orDie
       _ <- ZIO.foreachDiscard(names)(n => Console.printLine(s"  ${profileUrlLine(n)}").orDie)
       _ <- Console.printLine("").orDie
       // Asked minutes after the command was typed, so the operator may have looked away (#533).
       waiting = alert(s"${names.size} found for $club: confirm the invites")
+      withEarlier =
+        if (earlierCount > 0) { s" with the $earlierCount invited earlier" }
+        else { "" }
       mark <- Attention.whileWaiting(waiting, Attention.Every, Attention.Repeats) {
-        YesNo.ask(s"Mark all ${names.size} as invited to $club and copy to clipboard?", default = true)
+        YesNo.ask(s"Mark all ${names.size} as invited to $club and copy to clipboard$withEarlier?", default = true)
       }
-      _ <-
-        if (mark) { confirmAndCopy(api, jobId) }
-        else { Console.printLine(s"Left ${names.size} as deferred; they'll resurface on the next run.").orDie }
-    } yield ()
+      invited <-
+        if (mark) { confirmInvites(api, jobId, earlierCount) }
+        else {
+          Console.printLine(s"Left ${names.size} as deferred; they'll resurface on the next run.").orDie.as(Nil)
+        }
+    } yield invited
 
-  private def confirmAndCopy(api: CcasApiClient, jobId: String): Task[Unit] =
-    api.postEmpty[ConfirmResult](s"/api/jobs/$jobId/recruitment/confirm").flatMap(reportConfirmed)
+  private def confirmInvites(api: CcasApiClient, jobId: String, earlierCount: Int): Task[List[String]] =
+    for {
+      result <- api.postEmpty[ConfirmResult](s"/api/jobs/$jobId/recruitment/confirm")
+      _      <- Console.printLine(s"Marked ${result.marked} as invited.").orDie
+      _ <- ZIO.whenDiscard(earlierCount > 0) {
+        Console.printLine(s"All ${result.usernames.size}, earlier invites included:").orDie
+      }
+    } yield result.usernames
 
-  private def reportConfirmed(r: ConfirmResult): Task[Unit] =
-    if (r.usernames.isEmpty) { Console.printLine(s"Marked ${r.marked} as invited.").orDie }
-    else {
-      // Canonicalise once and share it between the printed line and the copied block so they can't diverge. The prompt
-      // already listed the players with URLs; here print just the paste-ready space-separated line and copy the full
-      // review block (space list + profile URLs) so a paste carries both.
-      val names = r.usernames.map(Username.wrap)
-      for {
-        _ <- Console.printLine(s"Marked ${r.marked} as invited.").orDie
-        _ <- Console.printLine(names.mkString(" ")).orDie
-        _ <- copyToClipboard(ApiPlayer.profileReviewBlock(names), s"${names.size} usernames + profile URLs")
-      } yield ()
+  // Canonicalise once and share it between the printed line and the copied block so they can't diverge. Print just the
+  // paste-ready space-separated line, and copy the full review block, that line + profile URLs, so a paste carries both.
+  private def printAndCopy(usernames: List[String], copy: (String, String) => Task[Unit]): Task[Unit] =
+    ZIO.whenDiscard(usernames.nonEmpty) {
+      val names = usernames.map(Username.wrap)
+      Console.printLine(names.mkString(" ")).orDie *>
+        copy(ApiPlayer.profileReviewBlock(names), s"${names.size} usernames + profile URLs")
     }
 
   // Non-interactive run with no --stdout: the server deferred the candidates (nothing invited). We can't prompt, so
@@ -985,19 +1012,20 @@ object Dispatcher {
         "Any unconfirmed candidates stay deferred and resurface on the next run."
     ).orDie
 
-  // A run id is read-only, so without `--report` it would be silently dropped and launch a fresh scout — with
-  // `--stdout`, auto-confirming that scout's invites. It also names its run outright, so a club beside it would be
-  // silently ignored. Both are refused before anything is sent.
   private def recruitmentOptions(scouting: CliCommand.Scouting): RecruitmentOptions =
     RecruitmentOptions(
       alias = scouting.criteriaNameOption,
       target = scouting.target,
       cumulative = flag(scouting.cumulative),
+      lookbackHours = scouting.lookbackHours,
       sourceClubs = Option.when(scouting.sourceClubs.nonEmpty)(scouting.sourceClubs.map(ClubSlug(_))),
       timeLimitMinutes = scouting.timeLimitMinutes,
       explore = scouting.explore
     )
 
+  // A run id is read-only, so without `--report` it would be silently dropped and launch a fresh scout — with
+  // `--stdout`, auto-confirming that scout's invites. It also names its run outright, so a club beside it would be
+  // silently ignored. Both are refused before anything is sent.
   private[cli] def recruitUsageError(report: Boolean, runIdOption: Option[Int], club: ClubChoice): Option[String] =
     if (runIdOption.isDefined && !report) { Some("a run id can only be given with --report") }
     else if (runIdOption.isDefined && (club.slugOption.isDefined || club.clubIdOption.isDefined)) {
@@ -1094,7 +1122,7 @@ object Dispatcher {
       process.waitFor() == 0
     }.orElseSucceed(false)
 
-  // No working native clipboard tool. The list was already printed by the caller (renderReport / reportConfirmed), so
+  // No working native clipboard tool. The list was already printed by the caller (renderReport / printAndCopy), so
   // don't reprint it — on a TTY emit the OSC 52 escape as a best-effort copy (works only if the terminal honours
   // it, e.g. an SSH session into kitty / tmux with `set -g set-clipboard on`) and note the caveat on stderr. ESC/BEL as
   // \u escapes per the repo's no-raw-control-bytes convention.

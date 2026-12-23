@@ -79,6 +79,7 @@ object CliCommand {
     criteriaNameOption: Option[String],
     target: Option[Int],
     cumulative: Boolean,
+    lookbackHours: Option[Int],
     sourceClubs: List[String],
     timeLimitMinutes: Option[Int],
     explore: Option[Boolean]
@@ -405,11 +406,17 @@ object CliCommand {
         ((Options.text("criteria").withPseudoName("name").optional ??
           s"Which of the club's named criteria to use (default: \"${RecruitmentAlias.Default}\")") ++
           (intOptAtLeast("target", 1) ?? s"Stop once N candidates have been found (at most ${JobCaps.MaxTarget})") ++
-          (Options.boolean("cumulative") ?? "Count candidates already found earlier today towards the target") ++
+          (Options.boolean("cumulative") ??
+            ("Count everyone invited by runs started today (UTC) towards the target, " +
+              "and list them with the new invites")) ++
+          (intOptAtLeast("lookback-hours", 1) ??
+            ("Count earlier invites as --cumulative does, but from runs started in the last N hours " +
+              s"(at most ${JobCaps.MaxLookbackHours})")) ++
           sourceClubsOpt ++
           (intOptAtLeast("time-limit-minutes", 1) ??
             s"Stop scouting after roughly N minutes (at most, and by default, ${JobCaps.MaxTimeLimitMinutes})") ++
-          exploreOpt).as(Scouting.apply) ++ clubChoiceOpt ++
+          // Not `as`, which takes six values at most.
+          exploreOpt).map(Scouting.apply.tupled) ++ clubChoiceOpt ++
         (Options.boolean("stdout") ??
           ("Print invited usernames (bare, newline-separated) to stdout for piping to a clipboard tool " +
             "(e.g. wl-copy); logs go to stderr. Auto-confirms invites")) ++

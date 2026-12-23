@@ -112,8 +112,9 @@ object JobRoutes {
     given JsonCodec[InvitedUsernames] = DeriveJsonCodec.gen
   }
 
-  /** Confirm-endpoint result: `marked` is the actual number of rows flipped Deferred→Invited (may exceed `usernames`
-    * if some invited player id doesn't resolve to a handle), `usernames` is the paste-ready resolved subset.
+  /** Confirm-endpoint result: `marked` is the number of rows flipped Deferred→Invited, `usernames` the paste-ready
+    * names of everyone the run counts. A cumulative run's include earlier invites, so there can be more names than
+    * `marked`; a player id that doesn't resolve to a handle is left out, so there can be fewer.
     */
   private[ccas] case class ConfirmResult(marked: Int, usernames: List[String])
   object ConfirmResult {
@@ -298,35 +299,35 @@ object JobRoutes {
 
   // --- Recruitment results ---
 
-  /** Invited usernames for the recruitment run linked to a job — the paste-ready payload the CLI fetches once the job
-    * is terminal (the `ccas recruit --stdout` auto-confirm path). 404 if the job id has no recruitment run. Scope is
-    * THIS run only, deliberately: a `--cumulative` top-up returns just its new invites so the operator doesn't
-    * re-paste players already invited earlier today.
+  /** The invited usernames a job's recruitment run counts, a cumulative run's earlier ones included — the paste-ready
+    * payload the CLI fetches once the job is terminal: what `ccas recruit --stdout` prints, and the earlier invites an
+    * interactive run adds to its own. 404 if the job id has no recruitment run.
     */
   private def invitedForJob(jobId: String): RIO[PostgresClient, Response] =
-    candidatesByJobResponse(jobId, RecruitmentCandidate.selectInvitedByRun)
+    candidatesByJobResponse(jobId, RecruitmentCandidate.selectCountedBy)
 
   /** Still-deferred candidates for a job's recruitment run — shown by interactive `ccas recruit` before the operator
     * confirms (a deferred-confirm run leaves everything Deferred). 404 if the job has no recruitment run.
     */
   private def foundForJob(jobId: String): RIO[PostgresClient, Response] =
-    candidatesByJobResponse(jobId, RecruitmentCandidate.selectDeferredByRun)
+    candidatesByJobResponse(jobId, run => RecruitmentCandidate.selectDeferredByRun(run.runId))
 
-  /** Confirms a deferred-confirm run: flips its Deferred candidates to Invited, records the count, returns the
-    * confirmed usernames. A re-POST finds nothing deferred (flipped = 0) and returns the same already-invited list.
+  /** Confirms a deferred-confirm run: flips its Deferred candidates to Invited, records how many, and returns the
+    * invited usernames the run counts, as [[invitedForJob]] does. A re-POST finds nothing deferred (flipped = 0) and
+    * returns the same list.
     */
   private def confirmForJob(jobId: String): RIO[PostgresClient, Response] =
     withRunForJob(jobId) { run =>
       for {
-        // Flip and count-update share one transaction so a crash can't leave candidates Invited with the run's
-        // candidates_found still 0 (which would make a later --cumulative run undercount and over-invite).
+        // Flip and count-update share one transaction, so a crash can't leave candidates Invited with the run's
+        // candidates_found still 0. Nothing reads that total: the invites themselves are counted (`selectCountedBy`).
         flipped <- withTransaction {
           for {
             f <- RecruitmentCandidate.confirmDeferredByRun(run.runId)
             _ <- ZIO.whenDiscard(f > 0)(RecruitmentRun.setCandidatesFound(run.runId, f))
           } yield f
         }
-        usernames <- RecruitmentCandidate.selectInvitedByRun(run.runId).flatMap(usernamesFor)
+        usernames <- RecruitmentCandidate.selectCountedBy(run).flatMap(usernamesFor)
       } yield jsonResponse(Status.Ok, ConfirmResult(flipped, usernames))
     }
 
@@ -369,10 +370,10 @@ object JobRoutes {
   /** 404-or-usernames for a job-linked run, selecting candidate rows with `select` (invited or deferred). */
   private def candidatesByJobResponse(
     jobId: String,
-    select: RecruitmentRunId => RIO[PostgresClient, List[RecruitmentCandidate]]
+    select: RecruitmentRun => RIO[PostgresClient, List[RecruitmentCandidate]]
   ): RIO[PostgresClient, Response] =
     withRunForJob(jobId) { run =>
-      select(run.runId).flatMap(usernamesFor).map(u => jsonResponse(Status.Ok, InvitedUsernames(u)))
+      select(run).flatMap(usernamesFor).map(u => jsonResponse(Status.Ok, InvitedUsernames(u)))
     }
 
   // --- Helpers ---

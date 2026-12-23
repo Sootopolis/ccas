@@ -34,6 +34,7 @@ object TestRecruitReport extends ZIOSpecDefault {
         criteriaNameOption = None,
         target = None,
         cumulative = false,
+        lookbackHours = None,
         sourceClubs = Nil,
         timeLimitMinutes = None,
         explore = None

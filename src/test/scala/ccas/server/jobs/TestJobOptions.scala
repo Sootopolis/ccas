@@ -3,6 +3,7 @@ package ccas.server.jobs
 import zio.ZIO
 import zio.test.{assertCompletes, assertTrue, Spec, ZIOSpecDefault}
 
+import ccas.analysis.apps.recruitment.Lookback
 import ccas.analysis.tables.RunTrigger
 import ccas.server.jobs.JobOptions.{ClubDataOptions, HistoryOptions, RecruitmentOptions}
 
@@ -26,22 +27,40 @@ object TestJobOptions extends ZIOSpecDefault {
         )
       )
     },
-    test("a recruitment target or time limit below 1 is refused before any job is built") {
+    test(
+      "lookback hours win over cumulative and are capped, and with neither a recruitment counts only its own invites"
+    ) {
+      def lookback(cumulative: Option[Boolean], hours: Option[Int]) =
+        RecruitmentOptions.Default.copy(cumulative = cumulative, lookbackHours = hours).lookbackOption
+      ZIO.succeed(
+        assertTrue(
+          lookback(cumulative = None, hours = None).isEmpty,
+          lookback(cumulative = Some(false), hours = None).isEmpty,
+          lookback(cumulative = Some(true), hours = None).contains(Lookback.Today),
+          lookback(cumulative = None, hours = Some(12)).contains(Lookback.Hours(12)),
+          lookback(cumulative = Some(true), hours = Some(12)).contains(Lookback.Hours(12)),
+          lookback(cumulative = None, hours = Some(1000)).contains(Lookback.Hours(JobCaps.MaxLookbackHours))
+        )
+      )
+    },
+    test("a recruitment target, time limit or lookback below 1 is refused before any job is built") {
       def refusal(options: RecruitmentOptions) =
         options.effect(RunTrigger.Api, autoConfirm = true, confirmedCriteriaIdOption = None).flip.map(_.getMessage)
       for {
         zeroTarget     <- refusal(RecruitmentOptions.Default.copy(target = Some(0)))
         negativeTarget <- refusal(RecruitmentOptions.Default.copy(target = Some(-5)))
         zeroLimit      <- refusal(RecruitmentOptions.Default.copy(timeLimitMinutes = Some(0)))
+        zeroLookback   <- refusal(RecruitmentOptions.Default.copy(lookbackHours = Some(0)))
       } yield assertTrue(
         zeroTarget == "'target' must be at least 1 (got 0)",
         negativeTarget == "'target' must be at least 1 (got -5)",
-        zeroLimit == "'timeLimitMinutes' must be at least 1 (got 0)"
+        zeroLimit == "'timeLimitMinutes' must be at least 1 (got 0)",
+        zeroLookback == "'lookbackHours' must be at least 1 (got 0)"
       )
     },
-    test("a recruitment target and time limit of 1 are accepted") {
+    test("a recruitment target, time limit and lookback of 1 are accepted") {
       RecruitmentOptions.Default
-        .copy(target = Some(1), timeLimitMinutes = Some(1))
+        .copy(target = Some(1), timeLimitMinutes = Some(1), lookbackHours = Some(1))
         .effect(RunTrigger.Api, autoConfirm = true, confirmedCriteriaIdOption = None)
         .as(assertCompletes)
     },

@@ -48,7 +48,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username.wrap(username)), criteria)
       rows       <- RecruitmentCandidate.selectByRun(runId)
@@ -416,7 +416,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClient(responses)
         _          <- evalCandidates(client, runId, List(Username.wrap("alice")), criteria)
         failures   <- ApiFetchFailure.selectRecent(now.minus(Duration.ofMinutes(1)))
@@ -456,7 +456,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClient(responses)
         _          <- evalCandidates(client, runId, List(Username.wrap("alice")), criteria)
         cache      <- PlayerRecruitmentCache.selectId(pid0)
@@ -497,7 +497,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedDb
       _          <- Club.upsert(Club(bannedClubId, Times.t0, ClubSlug("banned-club"), "Banned Club", None, None, None))
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username.wrap("alice")), criteria)
       cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -535,12 +535,12 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       // Seed player row for FK constraint
       _ <- seedPlayer(pid0)
       // Create a prior run with alice invited recently
-      priorRunId <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None)
+      priorRunId <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None, None)
       _ <- RecruitmentCandidate.insertIfNew(
         RecruitmentCandidate(priorRunId, pid0, Instant.now(), CandidateOutcome.Invited, None, None)
       )
       // Now evaluate alice again
-      runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client <- fakeChessComClient(Map("player/alice" -> apiPlayerJson(200, "alice")))
       _      <- evalCandidates(client, runId, List(Username("alice")), criteria)
       cands  <- RecruitmentCandidate.selectByRun(runId)
@@ -642,7 +642,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
       cached     <- PlayerRecruitmentCache.selectId(pid0)
@@ -679,7 +679,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
             )
           )
         )
-        runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client <- fakeChessComClient(responses)
         _      <- evalCandidates(client, runId, List(Username("alice")), criteria)
         cands  <- RecruitmentCandidate.selectByRun(runId)
@@ -709,7 +709,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
             )
           )
         )
-        runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client <- fakeChessComClient(responses)
         _      <- evalCandidates(client, runId, List(Username("alice")), criteria)
         cands  <- RecruitmentCandidate.selectByRun(runId)
@@ -734,7 +734,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         criteriaId <- seedCriteria(criteria)
         _          <- seedPlayer(pid0)
         _          <- board
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClient(responses)
         _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
         cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -770,7 +770,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
           trigger = RunTrigger.Cli,
           startedAt = Times.t0,
           target = None,
-          jobRunIdOption = None
+          jobRunIdOption = None,
+          countedFrom = None
         )
         former <- RecruitmentApp.formerMembersOf(clubId)
         client <- fakeChessComClient(responses)
@@ -797,7 +798,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
           trigger = RunTrigger.Cli,
           startedAt = Times.t0,
           target = None,
-          jobRunIdOption = None
+          jobRunIdOption = None,
+          countedFrom = None
         )
         former <- RecruitmentApp.formerMembersOf(clubId)
         client <- fakeChessComClient(responses)
@@ -820,7 +822,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         _ <- seedPlayer(pid0)
         _ <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
         criteriaId <- seedCriteria(criteria)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClient(responses)
         _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
         cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -837,7 +839,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _ <- seedPlayer(pid0)
       _ <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
       cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -866,7 +868,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _               <- seedDb
       criteriaId      <- seedCriteria(criteria)
-      runId           <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId           <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client          <- fakeChessComClient(responses)
       _               <- evalCandidates(client, runId, List(Username("alice")), criteria)
       cands           <- RecruitmentCandidate.selectByRun(runId)
@@ -901,7 +903,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClientProfileOnce(responses)
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
       cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -968,7 +970,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
       cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -1003,7 +1005,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedDb
       _          <- seedRenamedPlayer(pid0, "alice-old", "alice")
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses, notFound = Set("player/alice-old"))
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
     } yield runId
@@ -1062,7 +1064,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedDb
       _          <- seedRenamedPlayer(pid0, "alice-old", "alice")
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses, notFound = Set("player/alice-old"))
       _          <- evalCandidates(client, runId, List(Username("bob"), Username("alice")), criteria)
       cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -1093,7 +1095,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedDb
       _          <- seedRenamedPlayer(pid0, "knight", "alice")
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
       cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -1126,7 +1128,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses, serverErrors = Set("player/carol"))
       _          <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
       cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -1211,7 +1213,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       carolDown  <- Ref.make(true)
       client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
       runCtx     <- runContextFor(client, criteria)
@@ -1236,7 +1238,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       base       <- ZIO.service[PostgresClient]
       (failing, failDs) = FailStatementDataSource.rig(
@@ -1265,7 +1267,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _           <- seedDb
       criteriaId  <- seedCriteria(criteria)
-      runId       <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId       <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       clubFetches <- Ref.make(0)
       client      <- fakeChessComClientFailing(responses, countingFetches(s"club/$slug", clubFetches))
       base        <- ZIO.service[PostgresClient]
@@ -1297,7 +1299,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _           <- seedDb
       criteriaId  <- seedCriteria(criteria)
-      runId       <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId       <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       clubFetches <- Ref.make(0)
       client      <- fakeChessComClientFailing(responses, countingFetches(s"club/$slug", clubFetches))
       _           <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
@@ -1324,7 +1326,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedDb
       _          <- seedRenamedClub(List("old-club"), None)
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       carolDown  <- Ref.make(true)
       client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
       runCtx     <- runContextFor(client, criteria)
@@ -1358,7 +1360,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedDb
       _          <- seedRenamedClub(List("old-club", "new-club"), Some(Instant.parse("2020-01-01T00:00:00Z")))
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
       cands      <- RecruitmentCandidate.selectByRun(runId)
@@ -1391,7 +1393,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedPlayer(pid3)
       _          <- ClubAdmin.addForClub(sizableClubId, Set(pid3))
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClientFailing(responses, key => ZIO.succeed(key == "player/carol"))
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
       admins     <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
@@ -1419,7 +1421,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedDb
       _          <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("mid-club"), "Moved", Some(400), None, None))
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       carolDown  <- Ref.make(false)
       client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
       runCtx     <- runContextFor(client, criteria)
@@ -1457,7 +1459,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       carolDown  <- Ref.make(true)
       client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
       runCtx     <- runContextFor(client, criteria)
@@ -1497,7 +1499,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("partly-resolved-club"), "Partly", Some(500), None, None))
       carolDown <- Ref.make(false)
       client    <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
@@ -1542,7 +1544,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       runCtx     <- runContextFor(client, criteria)
       filters = RecruitmentFilters.buildFilterChain(criteria)
@@ -1592,7 +1594,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _               <- seedDb
       criteriaId      <- seedCriteria(criteria)
-      runId           <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId           <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client          <- fakeChessComClient(responses)
       _               <- evalCandidates(client, runId, List(Username("alice")), criteria)
       cands           <- RecruitmentCandidate.selectByRun(runId)

@@ -15,7 +15,7 @@ import ccas.api.club.{ApiClubMatches, ApiClubMembers}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.utils.{display, ProgressDisplay}
 import ccas.utils.client.ChessComClient
-import ccas.utils.errors.ConflictException
+import ccas.utils.errors.{safeMessage, ConflictException}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
 
@@ -35,7 +35,8 @@ object RecruitmentApp {
     expectedClubIdOption: Option[ClubId],
     alias: String,
     target: Option[Int],
-    cumulative: Boolean,
+    // The earlier invites counted towards the target; None counts only this run's own.
+    lookbackOption: Option[Lookback],
     sourceClubs: List[ClubSlug],
     timeLimitMinutes: Option[Int],
     explore: Boolean,
@@ -74,11 +75,32 @@ object RecruitmentApp {
       }
       resolvedTarget = target.getOrElse(DefaultTarget)
       now <- Clock.instant
-      alreadyFound <-
-        if (cumulative) RecruitmentRun.sumCandidatesFoundToday(clubId, alias, now)
-        else ZIO.succeed(0)
-      effectiveTarget = (resolvedTarget - alreadyFound) max 0
-      runId <- RecruitmentRun.insert(clubId, criteria.criteriaId, trigger, now, Some(effectiveTarget), jobRunIdOption)
+      countedFrom = lookbackOption.map(_.start(now))
+      alreadyInvited <- ZIO.foreach(countedFrom) { from =>
+        RecruitmentCandidate.selectInvitedSince(clubId, criteria.criteriaId, from = from, to = now)
+      }.map(_.getOrElse(Nil))
+      effectiveTarget = (resolvedTarget - alreadyInvited.size) max 0
+      runId <- RecruitmentRun.insert(
+        clubId = clubId,
+        criteriaId = criteria.criteriaId,
+        trigger = trigger,
+        startedAt = now,
+        target = Some(effectiveTarget),
+        jobRunIdOption = jobRunIdOption,
+        countedFrom = countedFrom
+      )
+      run = RecruitmentRun(
+        runId = runId,
+        clubId = clubId,
+        criteriaId = criteria.criteriaId,
+        trigger = trigger,
+        startedAt = now,
+        completedAt = None,
+        candidatesFound = 0,
+        target = Some(effectiveTarget),
+        jobRunIdOption = jobRunIdOption,
+        countedFrom = countedFrom
+      )
       // Just read and confirmed at the terminal, the recap is named in one line rather than shown again.
       _ <- (if (confirmedCriteriaIdOption.isDefined) { CriteriaRecap.confirmed(criteria).map(List(_)) }
             else { CriteriaRecap.of(criteria) }).flatMap(logCriteria)
@@ -86,7 +108,9 @@ object RecruitmentApp {
       // --- Shared setup ---
       targetMembers <- ApiClubMembers.get(client, effectiveSlug)
         .withClubSlugRenameRecovery(client, effectiveSlug, Some(clubId))(fresh => ApiClubMembers.get(client, fresh))
-      existingUsernames = targetMembers.toMap.keySet
+      // Found again, someone already counted would use up target without adding a name.
+      countedUsernames <- PlayerName.selectCurrentNamesOf(alreadyInvited.map(_.playerId))
+      existingUsernames = targetMembers.toMap.keySet ++ countedUsernames
 
       clubMatches <- client.get[ApiClubMatches](ApiClubMatches.getUrl(effectiveSlug))
         .withClubSlugRenameRecovery(client, effectiveSlug, Some(clubId)) { fresh =>
@@ -150,8 +174,8 @@ object RecruitmentApp {
 
       pgClient <- ZIO.service[PostgresClient]
 
-      _ <- ZIO.whenDiscard(cumulative && alreadyFound > 0) {
-        ZIO.logInfo(s"Already found $alreadyFound candidates today, effective target: $effectiveTarget")
+      _ <- ZIO.foreachDiscard(countedFrom.filter(_ => alreadyInvited.nonEmpty)) { from =>
+        ZIO.logInfo(s"Already invited since $from: ${alreadyInvited.size}, effective target: $effectiveTarget")
       }
 
       finalRun <-
@@ -159,14 +183,10 @@ object RecruitmentApp {
           ZIO.logInfo("Target already met, skipping explore") *>
             finaliseRun(
               ctx,
-              trigger = trigger,
-              startedAt = now,
-              cumulative = cumulative,
-              alreadyFound = alreadyFound,
+              run,
               label = "Recruitment Complete (target already met)",
               interrupted = false,
-              autoConfirm = autoConfirm,
-              jobRunIdOption = jobRunIdOption
+              autoConfirm = autoConfirm
             )
         } else {
           runExplorePhase(
@@ -174,13 +194,9 @@ object RecruitmentApp {
             client,
             pgClient,
             sourceClubs = sourceClubs,
+            run,
             timeLimitMinutes = timeLimitMinutes,
-            trigger = trigger,
-            startedAt = now,
-            cumulative = cumulative,
-            alreadyFound = alreadyFound,
-            autoConfirm = autoConfirm,
-            jobRunIdOption = jobRunIdOption
+            autoConfirm = autoConfirm
           )
         }
     } yield finalRun
@@ -200,13 +216,9 @@ object RecruitmentApp {
     client: ChessComClient,
     pgClient: PostgresClient,
     sourceClubs: List[ClubSlug],
+    run: RecruitmentRun,
     timeLimitMinutes: Option[Int],
-    trigger: RunTrigger,
-    startedAt: Instant,
-    cumulative: Boolean,
-    alreadyFound: Int,
-    autoConfirm: Boolean,
-    jobRunIdOption: Option[JobRunId]
+    autoConfirm: Boolean
   ): RIO[ChessComClient & PostgresClient, RecruitmentRun] =
     for {
       // --- Load deferred candidates from prior runs as a priority source ---
@@ -228,7 +240,7 @@ object RecruitmentApp {
         if (!ctx.explore) Nil
         else
           List(
-            RecruitmentExplore.discoverCandidateOpponents(client, startedAt),
+            RecruitmentExplore.discoverCandidateOpponents(client, run.startedAt),
             RecruitmentExplore.discoverMatchBoardOpponents(ctx.runCtx.clubId)
           )
 
@@ -247,14 +259,10 @@ object RecruitmentApp {
       }).onInterrupt(
         finaliseRun(
           ctx,
-          trigger = trigger,
-          startedAt = startedAt,
-          cumulative = cumulative,
-          alreadyFound = alreadyFound,
+          run,
           label = "Recruitment Interrupted",
           interrupted = true,
-          autoConfirm = autoConfirm,
-          jobRunIdOption = jobRunIdOption
+          autoConfirm = autoConfirm
         )
           .provideEnvironment(ZEnvironment(pgClient))
           .orDie
@@ -263,27 +271,20 @@ object RecruitmentApp {
       // --- Finalise ---
       finalRun <- finaliseRun(
         ctx,
-        trigger = trigger,
-        startedAt = startedAt,
-        cumulative = cumulative,
-        alreadyFound = alreadyFound,
+        run,
         label = "Recruitment Complete",
         interrupted = false,
-        autoConfirm = autoConfirm,
-        jobRunIdOption = jobRunIdOption
+        autoConfirm = autoConfirm
       )
     } yield finalRun
 
+  /** `run` is the row as it was inserted, which this closes. */
   private def finaliseRun(
     ctx: ExploreContext,
-    trigger: RunTrigger,
-    startedAt: Instant,
-    cumulative: Boolean,
-    alreadyFound: Int,
+    run: RecruitmentRun,
     label: String,
     interrupted: Boolean,
-    autoConfirm: Boolean,
-    jobRunIdOption: Option[JobRunId]
+    autoConfirm: Boolean
   ): RIO[PostgresClient, RecruitmentRun] =
     for {
       _     <- ctx.progressBar.finish
@@ -300,8 +301,6 @@ object RecruitmentApp {
         else { found }
 
       evalCount <- ctx.evalCountRef.get
-      clubId = ctx.runCtx.clubId
-      alias  = ctx.runCtx.alias
       committed <- withTransaction {
         for {
           _ <- ZIO.foreachDiscard(confirmed) { c =>
@@ -310,27 +309,18 @@ object RecruitmentApp {
           }
           heldCount  <- RecruitmentCandidate.selectHeldCountByRun(ctx.runId, found.map(_.playerId))
           rejections <- RecruitmentCandidate.selectRejectionCountsByRun(ctx.runId)
-          finalRun = RecruitmentRun(
-            runId = ctx.runId,
-            clubId = clubId,
-            criteriaId = ctx.runCtx.criteria.criteriaId,
-            trigger = trigger,
-            startedAt = startedAt,
-            completedAt = Some(completedAt),
-            candidatesFound = confirmed.size,
-            target = Some(ctx.target),
-            jobRunIdOption = jobRunIdOption
-          )
+          finalRun = run.copy(completedAt = Some(completedAt), candidatesFound = confirmed.size)
           _ <- RecruitmentRun.update(finalRun)
         } yield CommittedRun(finalRun, heldCount, rejections)
       }
-      duration = JDuration.between(startedAt, completedAt)
+      duration    = JDuration.between(run.startedAt, completedAt)
+      unconfirmed = found.size - confirmed.size
       _ <- ZIO.logInfo(s"=== $label: ${ctx.clubSlug} ===")
       _ <- ZIO.logInfo(s"Duration: ${duration.display}")
       summary = summaryLines(
         evaluated = evalCount,
         invited = confirmed.size,
-        unconfirmed = found.size - confirmed.size,
+        unconfirmed = unconfirmed,
         held = committed.heldCount,
         interrupted = interrupted
       )
@@ -338,20 +328,32 @@ object RecruitmentApp {
       _ <- ZIO.foreachDiscard(confirmed)(c => ZIO.logInfo(s"  ${c.username}"))
       // After the invited list, so its indented names can't read as rejections.
       _ <- logRejections(committed.rejections)
-      // Cumulative summary: the total across all runs started on this run's day, so one crossing midnight still counts
-      // itself. It is among them: the transaction above committed its Invited outcomes and its completed_at.
-      _ <- ZIO.whenDiscard(cumulative && alreadyFound > 0) {
+      // The run is saved by now, so failing to list them is no reason to report it as failed.
+      _ <- ZIO.foreachDiscard(run.countedFrom)(logCounted(run, _, invited = confirmed.size, unconfirmed = unconfirmed))
+        .catchAll(e => ZIO.logWarning(s"The run is saved, but its earlier invites can't be listed: ${e.safeMessage}"))
+    } yield committed.run
+
+  /** Everyone a cumulative run counts, when that is more than the `invited` it has just listed. Finds the operator has
+    * still to confirm are not among them, and the heading says so.
+    */
+  private def logCounted(
+    run: RecruitmentRun,
+    from: Instant,
+    invited: Int,
+    unconfirmed: Int
+  ): RIO[PostgresClient, Unit] =
+    for {
+      counted <- RecruitmentCandidate.selectCountedBy(run)
+      _ <- ZIO.whenDiscard(counted.size > invited) {
+        val without = if (unconfirmed > 0) { ", without this run's finds" }
+        else { "" }
         for {
-          todayCandidates  <- RecruitmentCandidate.selectInvitedToday(clubId, alias, startedAt)
-          todayResolvedMap <- PlayerName.selectCurrentNames(todayCandidates.map(_.playerId))
-          todayUsernames = todayCandidates.map { c =>
-            todayResolvedMap.getOrElse(c.playerId, Username.wrap(s"[pid=${c.playerId}]"))
-          }
-          _ <- ZIO.logInfo(s"=== Today's Total: ${todayUsernames.size} ===")
-          _ <- ZIO.foreachDiscard(todayUsernames)(u => ZIO.logInfo(s"  $u"))
+          names <- Player.selectDisplayNames(counted.map(_.playerId))
+          _     <- ZIO.logInfo(s"=== Invited since $from$without: ${counted.size} ===")
+          _     <- ZIO.foreachDiscard(counted.flatMap(c => names.get(c.playerId)))(name => ZIO.logInfo(s"  $name"))
         } yield ()
       }
-    } yield committed.run
+    } yield ()
 
   /** A run's counts, each passing candidate in one of them: invited, found but not yet invited, or held for the next
     * run. A run confirms all its finds or none, so beside unconfirmed finds `Invited` could only say 0, and is left out.
