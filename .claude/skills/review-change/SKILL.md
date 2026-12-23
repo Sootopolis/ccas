@@ -31,7 +31,7 @@ For every symbol, setting, column, JSON field, CLI option and behaviour the chan
 
 ## 3. Check
 
-Start the bug hunt with the built-in `/code-review`, at an effort level scaled to the change. It runs in the background, so carry on meanwhile, but don't inject faults then: it reads the working tree, and would review the broken copy. Nor run the suite: it may run its own against the same `ccas_test`, and each run resets the other's schemas. Verify each finding it returns before acting on it: a wrong one is rejected in the report with its reason, and the rest are fixed in step 4 like any other. It knows nothing of this repo beyond what it reads, so then check the change and everything step 2 found for at least:
+Start the bug hunt with the built-in `/code-review`, at an effort level scaled to the change and with `--include-nits --include-pre-existing`, since it leaves both out by default (#708's nits included false claims in its comments and README). It runs in the background, so carry on meanwhile, but don't inject faults then: it reads the working tree, and would review the broken copy. Nor run the suite: it may run its own against the same `ccas_test`, and each run resets the other's schemas. Verify each finding it returns before acting on it: a wrong one is rejected in the report with its reason, and the rest are fixed in step 4 like any other. It knows nothing of this repo beyond what it reads, so then check the change and everything step 2 found for at least:
 
 - bugs, including the edge cases no test reaches
 - security, when the change alters the server's HTTP routes, the handling of a secret, or what a shell script does: run the built-in `/security-review` as well. Its diff covers commits only (seen 2026-12-05), so when it comes back empty, apply its method to the working-tree diff yourself; once it shows uncommitted work, drop this workaround
@@ -46,7 +46,7 @@ Start the bug hunt with the built-in `/code-review`, at an effort level scaled t
 
 ## 4. Fix, then ask
 
-Fix findings inside the change straight away, then review what the fixes touched: a fix has a blast radius too. When a fix for an important finding, `/code-review`'s or your own, changed production logic, run `/code-review` once more over the whole diff; fixes to nits, wording, comments or tests alone don't call for it (#517: four rated second passes found nothing important). If that pass changes production code again, say so and ask rather than going round again.
+Fix findings inside the change straight away, then review what the fixes touched: a fix has a blast radius too. When a fix for an important or pre-existing finding, `/code-review`'s or your own, changed production logic, run `/code-review` once more, with the same flags, over the whole diff; fixes to nits, wording, comments or tests alone don't call for it (#517: four rated second passes found nothing important). If that pass changes production code again, say so and ask rather than going round again.
 
 Ask before acting on anything you are unsure of, any judgement call, and anything that reaches beyond the change, such as a codebase-wide sweep, a refactor of untouched code or an audit. Those are often deferred to an issue. Where an answer could change the code, ask before the report, with the second review's offer in the same call; the rest wait for the report.
 
