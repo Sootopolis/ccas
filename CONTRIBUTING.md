@@ -34,6 +34,8 @@ sbt lint
 sbt lintFix
 ```
 
+Compiling through sbt also runs scalafmt on the sources first, except files git does not track yet: `git add -N` a new file to include it.
+
 ## IntelliJ
 
 Set the Scala code style's formatter to Scalafmt (Settings → Editor → Code Style → Scala), so that Reformat Code runs scalafmt with `.scalafmt.conf`. Optimize Imports is IntelliJ's own and may order imports differently; `sbt lint` catches any it leaves.
