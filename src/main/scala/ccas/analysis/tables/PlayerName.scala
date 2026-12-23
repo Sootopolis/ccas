@@ -114,7 +114,7 @@ object PlayerName {
     }
 
   /** The names `playerIds` hold now, in their order, leaving out any that holds none: a list to paste into invites,
-    * where a `[pid=N]` placeholder would be no use.
+    * where what [[Player.selectDisplayNames]] calls such a player would be no use.
     */
   def selectCurrentNamesOf(playerIds: List[PlayerId]): ZIO[PostgresClient, SQLException, List[Username]] =
     selectCurrentNames(playerIds).map(names => playerIds.flatMap(names.get))

@@ -150,6 +150,7 @@ private[recruitment] case class ExploreContext(
   evaluatedRef: Ref[Set[Username]],
   evalCountRef: Ref[Int],
   target: Int,
+  /** Nobody here is scouted: the club's members, and those a cumulative run already counts. */
   existingUsernames: Set[Username],
   /** Un-evaluated usernames from grim-abandoned explore sources. `replenish` subtracts these so an abandoned
     * candidate-opponents source is not rediscovered from the (never-cleared) `discoveredOpponents` accumulator.

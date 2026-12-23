@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 import com.augustnagro.magnum.sql
+import org.postgresql.util.PSQLState
 import zio.{Clock, Scheduler, Trace, UIO, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
@@ -14,9 +15,10 @@ import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{ApiFetchFailure, BodyStore}
-import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
-import ccas.utils.sql.PostgresClient.{connectZIO, withTransaction}
+import ccas.utils.client.{ApiFetchFailure, BodyStore, ChessComClient}
+import ccas.utils.sql.{FailStatementDataSource, FreshSchemaLayer, PostgresClient}
+import ccas.utils.sql.FailStatementDataSource.Stage
+import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestRecruitmentAppCore extends ZIOSpecDefault {
 
@@ -89,7 +91,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         loaded     <- RecruitmentRun.selectId(runId)
       } yield assertTrue(
         runId.value > 0L,
@@ -104,9 +106,9 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         _ <- RecruitmentRun.update(
-          RecruitmentRun(runId, clubId, criteriaId, RunTrigger.Cli, Times.t0, Some(Times.t1), 5, None, None)
+          RecruitmentRun(runId, clubId, criteriaId, RunTrigger.Cli, Times.t0, Some(Times.t1), 5, None, None, None)
         )
         loaded <- RecruitmentRun.selectId(runId)
       } yield assertTrue(
@@ -118,8 +120,8 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(makeCriteria())
-        _          <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        runId2     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t1, None, None)
+        _          <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
+        runId2     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t1, None, None, None)
         latest     <- RecruitmentRun.selectLatest(clubId)
       } yield assertTrue(
         latest.isDefined,
@@ -132,7 +134,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedPlayer(pid0)
         _          <- seedPlayer(pid1)
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         _ <- RecruitmentCandidate
           .insertIfNew(
             RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.Invited, None, None)
@@ -157,7 +159,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedPlayer(pid0)
         _          <- seedPlayer(pid1)
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         _ <- RecruitmentCandidate
           .insertIfNew(
             RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.Invited, None, None)
@@ -179,7 +181,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedPlayer(pid1)
         _          <- seedPlayer(pid2)
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         // Insert out of player_id order; the query must return them ascending regardless.
         _ <- ZIO.foreachDiscard(List(pid2, pid0, pid1)) { pid =>
           RecruitmentCandidate.insertIfNew(
@@ -189,79 +191,46 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         invited <- RecruitmentCandidate.selectInvitedByRun(runId)
       } yield assertTrue(invited.map(_.playerId) == List(pid0, pid1, pid2))
     },
-    test("RecruitmentCandidate selectInvitedToday dedups by player, latest invite wins") {
+    test("a player invited by two runs in the period is listed once, by the later invite") {
       for {
         _          <- seedDb
-        _          <- seedPlayer(pid0)
-        _          <- seedPlayer(pid1)
-        _          <- seedPlayer(pid2)
-        criteriaId <- seedCriteria(makeCriteria()) // seeds alias "default" -> criteriaId
-        nowT    = Instant.parse("2026-11-18T12:00:00Z")
-        earlier = nowT.minusSeconds(120)
-        // Two completed runs today for the same club/alias.
-        runA <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, nowT, None, None)
-        _ <- RecruitmentRun.update(
-          RecruitmentRun(runA, clubId, criteriaId, RunTrigger.Cli, nowT, Some(nowT), 0, None, None)
-        )
-        runB <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, nowT, None, None)
-        _ <- RecruitmentRun.update(
-          RecruitmentRun(runB, clubId, criteriaId, RunTrigger.Cli, nowT, Some(nowT), 0, None, None)
-        )
-        // pid0 invited in BOTH runs (the duplicate); pid1 only in A; pid2 only in B.
-        _ <- RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runA, pid0, earlier, CandidateOutcome.Invited, None, None)
-        )
-        _ <- RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runB, pid0, nowT, CandidateOutcome.Invited, None, None)
-        )
-        _ <- RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runA, pid1, earlier, CandidateOutcome.Invited, None, None)
-        )
-        _ <- RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runB, pid2, nowT, CandidateOutcome.Invited, None, None)
-        )
-        invited <- RecruitmentCandidate.selectInvitedToday(clubId, "default", nowT)
-        pid0Row = invited.find(_.playerId == pid0)
+        _          <- ZIO.foreachDiscard(List(pid0, pid1, pid2))(seedPlayer)
+        criteriaId <- seedCriteria(makeCriteria())
+        _          <- runInviting(clubId, criteriaId, noon.minusSeconds(120), pid0, pid1)
+        laterRun   <- runInviting(clubId, criteriaId, noon, pid0, pid2)
+        invited    <- RecruitmentCandidate.selectInvitedSince(clubId, criteriaId, from = midnight, to = noon)
       } yield assertTrue(
-        // one row per player, ascending by player_id (pid0 not duplicated)
         invited.map(_.playerId) == List(pid0, pid1, pid2),
-        // surviving pid0 row is the later-evaluated one, from run B
-        pid0Row.exists(_.runId == runB)
+        invited.find(_.playerId == pid0).exists(_.runId == laterRun)
       )
     },
-    // 29 March 2026 is 23 hours long in Europe/London. A day bound added in SQL follows the session's zone, so with the
-    // session set to London it would drop the run at 23:30 UTC.
-    test(
-      "sumCandidatesFoundToday and selectInvitedToday count only runs started on the UTC day of the instant given, " +
-        "on a clock-change day too"
-    ) {
-      val now      = Instant.parse("2026-03-29T12:00:00Z")
-      val midnight = Instant.parse("2026-03-29T00:00:00Z")
-      // A completed run that found `found` candidates and invited `invited`.
-      def completedRun(criteriaId: Long, startedAt: Instant, found: Int, invited: PlayerId) =
-        for {
-          runId <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, startedAt, None, None)
-          _ <- RecruitmentRun.update(
-            RecruitmentRun(runId, clubId, criteriaId, RunTrigger.Cli, startedAt, Some(startedAt), found, None, None)
-          )
-          _ <- RecruitmentCandidate.insertIfNew(
-            RecruitmentCandidate(runId, invited, startedAt, CandidateOutcome.Invited, None, None)
-          )
-        } yield ()
+    test("invites are counted from the period's start up to the run's own start, both included") {
       for {
         _          <- seedDb
         _          <- ZIO.foreachDiscard(List(pid0, pid1, pid2, pid3))(seedPlayer)
         criteriaId <- seedCriteria(makeCriteria())
-        _          <- completedRun(criteriaId, midnight.minusNanos(1000), found = 1, invited = pid0)
-        _          <- completedRun(criteriaId, midnight, found = 2, invited = pid1)
-        _ <- completedRun(criteriaId, midnight.plus(Duration.ofMinutes(23 * 60 + 30)), found = 4, invited = pid2)
-        _ <- completedRun(criteriaId, midnight.plus(Duration.ofDays(1)), found = 8, invited = pid3)
-        (found, invited) <- withTransaction {
-          connectZIO(sql"SET LOCAL TIME ZONE 'Europe/London'".update.run()) *>
-            (RecruitmentRun.sumCandidatesFoundToday(clubId, "default", now) <*>
-              RecruitmentCandidate.selectInvitedToday(clubId, "default", now))
-        }
-      } yield assertTrue(found == 6, invited.map(_.playerId) == List(pid1, pid2))
+        _          <- runInviting(clubId, criteriaId, midnight.minusMillis(1), pid0)
+        _          <- runInviting(clubId, criteriaId, midnight, pid1)
+        _          <- runInviting(clubId, criteriaId, noon, pid2)
+        _          <- runInviting(clubId, criteriaId, noon.plusMillis(1), pid3)
+        invited    <- RecruitmentCandidate.selectInvitedSince(clubId, criteriaId, from = midnight, to = noon)
+      } yield assertTrue(invited.map(_.playerId) == List(pid1, pid2))
+    },
+    test("invites under an earlier version of the same criteria count, and other criteria's or another club's don't") {
+      for {
+        _         <- seedDb
+        _         <- Club.upsert(Club(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club", None, None, None))
+        _         <- ZIO.foreachDiscard(List(pid0, pid1, pid2, pid3))(seedPlayer)
+        earlier   <- seedCriteria(makeCriteria())
+        current   <- seedCriteria(makeCriteria())
+        others    <- seedNamedCriteria(clubId, "other", makeCriteria())
+        elsewhere <- seedNamedCriteria(sourceClubId, "default", makeCriteria())
+        _         <- runInviting(clubId, earlier, noon, pid0)
+        _         <- runInviting(clubId, current, noon, pid1)
+        _         <- runInviting(clubId, others, noon, pid2)
+        _         <- runInviting(sourceClubId, elsewhere, noon, pid3)
+        invited   <- RecruitmentCandidate.selectInvitedSince(clubId, current, from = midnight, to = noon)
+      } yield assertTrue(invited.map(_.playerId) == List(pid0, pid1))
     },
     test("CandidateOutcome enum round-trip for all variants") {
       val enumPids = CandidateOutcome.values.toList.zipWithIndex.map((_, i) => PlayerId.wrap(250L + i))
@@ -270,7 +239,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _ <- ZIO.foreachDiscard(enumPids)(seedPlayer)
         outcomes = CandidateOutcome.values.toList
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         _ <- ZIO.foreachDiscard(outcomes.zip(enumPids)) { (outcome, pid) =>
           RecruitmentCandidate
             .insertIfNew(
@@ -296,7 +265,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedDb
         _          <- seedPlayer(pid0)
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         exit <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.RejectedFromCache, None, None)
         ).exit
@@ -308,7 +277,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedDb
         _          <- seedPlayer(pid0)
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         exit <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runId, pid0, Times.t0, CandidateOutcome.Error, None, None)
         ).exit
@@ -322,7 +291,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedDb
         _          <- ZIO.foreachDiscard(enumPids)(seedPlayer)
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         _ <- ZIO.foreachDiscard(reasons.zip(enumPids)) { (reason, pid) =>
           RecruitmentCandidate.insertIfNew(
             RecruitmentCandidate(runId, pid, Times.t0, CandidateOutcome.Rejected, Some(reason), None)
@@ -336,8 +305,8 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedDb
         _          <- seedPlayer(pid0)
         criteriaId <- seedCriteria(makeCriteria())
-        runId1     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        runId2     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t1, None, None)
+        runId1     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
+        runId2     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t1, None, None, None)
         _ <- RecruitmentCandidate
           .insertIfNew(
             RecruitmentCandidate(runId1, pid0, Times.t0, CandidateOutcome.Invited, None, None)
@@ -359,7 +328,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- Club.upsert(otherClub)
         _          <- seedPlayer(pid0)
         criteriaId <- seedCriteria(makeCriteria())
-        otherRunId <- RecruitmentRun.insert(sourceClubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        otherRunId <- RecruitmentRun.insert(sourceClubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         _ <- RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(otherRunId, pid0, Times.t0, CandidateOutcome.Invited, None, None)
         )
@@ -372,22 +341,16 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
     },
     test("RecruitmentCandidate selectInvitesByClub returns every invite each player had, and only this club's") {
       val otherClub = Club(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club", None, None, None)
-      def invited(runId: RecruitmentRunId, playerId: PlayerId, at: Instant) =
-        RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runId, playerId, at, CandidateOutcome.Invited, None, None)
-        )
       for {
         _          <- seedDb
         _          <- Club.upsert(otherClub)
         _          <- ZIO.foreachDiscard(List(pid0, pid1, pid2))(seedPlayer(_))
         criteriaId <- seedCriteria(makeCriteria())
-        first      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
-        second     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t1, None, None)
-        other      <- RecruitmentRun.insert(sourceClubId, criteriaId, RunTrigger.Cli, Times.t2, None, None)
-        _       <- invited(first, pid0, Times.t0) *> invited(second, pid0, Times.t1) *> invited(first, pid1, Times.t0)
-        _       <- invited(other, pid1, Times.t2) *> invited(other, pid2, Times.t2)
-        invites <- RecruitmentCandidate.selectInvitesByClub(List(pid0, pid1, pid2), clubId)
-        none    <- RecruitmentCandidate.selectInvitesByClub(Nil, clubId)
+        _          <- runInviting(clubId, criteriaId, Times.t0, pid0, pid1)
+        _          <- runInviting(clubId, criteriaId, Times.t1, pid0)
+        _          <- runInviting(sourceClubId, criteriaId, Times.t2, pid1, pid2)
+        invites    <- RecruitmentCandidate.selectInvitesByClub(List(pid0, pid1, pid2), clubId)
+        none       <- RecruitmentCandidate.selectInvitesByClub(Nil, clubId)
       } yield assertTrue(
         invites.map(invite => invite.playerId -> invite.evaluatedAt) ==
           List(pid0 -> Times.t0, pid0 -> Times.t1, pid1 -> Times.t0),
@@ -536,27 +499,25 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         runAfter.get.candidatesFound == 2
       )
     },
-    test("--cumulative: Today's Total lists each of today's invites once, this run's included") {
+    test("a cumulative run's total lists each of the day's invites once, its own included") {
       for {
         _       <- seedDb
         _       <- seedCriteria(makeCriteria())
         clientA <- fakeChessComClient(cumulativeResponses("candidate-a", 200))
         clientB <- fakeChessComClient(cumulativeResponses("candidate-b", 201))
         // Both runs on one day, pinned so the suite running across midnight can't split them.
-        runB <- ZIO.withClock(SettableClock(new AtomicReference(Instant.parse("2026-11-18T12:00:00Z")))) {
-          runRecruit(clientA, sourceClubs = List(ClubSlug("source-club")), target = Some(3), cumulative = true) *>
-            runRecruit(clientB, sourceClubs = List(ClubSlug("source-club")), target = Some(3), cumulative = true)
+        runB <- ZIO.withClock(SettableClock(new AtomicReference(noon))) {
+          recruitFromSource(clientA, Some(Lookback.Today)) *>
+            recruitFromSource(clientB, Some(Lookback.Today))
         }
-        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
-        todaysTotal = logged.dropWhile(!_.startsWith("=== Today's Total"))
+        total <- loggedTotal
       } yield assertTrue(
         // Run A's find counts towards the target, leaving run B two to find.
         runB.target.contains(2),
-        todaysTotal.headOption.contains("=== Today's Total: 2 ==="),
-        todaysTotal.drop(1).takeWhile(_.startsWith("  ")) == List("  candidate-a", "  candidate-b")
+        total == List(s"=== Invited since $midnight: 2 ===", "  candidate-a", "  candidate-b")
       )
     }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
-    test("--cumulative: a run that crosses midnight lists its own invites under the day it started") {
+    test("a cumulative run that crosses midnight lists its own invites under the day it started") {
       val clockRef      = new AtomicReference(Instant.parse("2026-11-18T23:58:00Z"))
       val afterMidnight = Instant.parse("2026-11-19T00:01:00Z")
       for {
@@ -569,15 +530,116 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
           username => ZIO.succeed(if (username == "candidate-b") { clockRef.set(afterMidnight) })
         )
         _ <- ZIO.withClock(SettableClock(clockRef)) {
-          runRecruit(clientA, sourceClubs = List(ClubSlug("source-club")), target = Some(3), cumulative = true) *>
+          recruitFromSource(clientA, Some(Lookback.Today)) *>
             ZIO.succeed(clockRef.set(Instant.parse("2026-11-18T23:59:00Z"))) *>
-            runRecruit(clientB, sourceClubs = List(ClubSlug("source-club")), target = Some(3), cumulative = true)
+            recruitFromSource(clientB, Some(Lookback.Today))
+        }
+        total <- loggedTotal
+      } yield assertTrue(
+        total == List(s"=== Invited since $midnight: 2 ===", "  candidate-a", "  candidate-b")
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
+    test("a run after midnight with lookback hours counts the invites made before it") {
+      val clockRef = new AtomicReference(Instant.parse("2026-11-18T23:50:00Z"))
+      for {
+        _       <- seedDb
+        _       <- seedCriteria(makeCriteria())
+        clientA <- fakeChessComClient(cumulativeResponses("candidate-a", 200))
+        clientB <- fakeChessComClient(cumulativeResponses("candidate-b", 201))
+        runB <- ZIO.withClock(SettableClock(clockRef)) {
+          recruitFromSource(clientA, None) *>
+            ZIO.succeed(clockRef.set(Instant.parse("2026-11-19T08:00:00Z"))) *>
+            recruitFromSource(clientB, Some(Lookback.Hours(12)))
+        }
+        counted <- RecruitmentCandidate.selectCountedBy(runB)
+        logged  <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        runB.target.contains(2),
+        counted.map(_.playerId) == List(PlayerId(200), PlayerId(201)),
+        logged.contains("Already invited since 2026-11-18T20:00:00Z: 1, effective target: 2"),
+        logged.contains("=== Invited since 2026-11-18T20:00:00Z: 2 ===")
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
+    test("a cumulative run passes over the players it already counts, whom any other run may find again") {
+      val both = cumulativeResponses("candidate-a", 200) ++ cumulativeResponses("candidate-b", 201) +
+        ("club/source-club/members" -> apiClubMembersJson(
+          List("candidate-a", "candidate-b").map(_ -> Times.t0.getEpochSecond)
+        ))
+      for {
+        _            <- seedDb
+        _            <- seedCriteria(makeCriteria())
+        clientA      <- fakeChessComClient(cumulativeResponses("candidate-a", 200))
+        clientBoth   <- fakeChessComClient(both)
+        _            <- recruitFromSource(clientA, None)
+        cumulative   <- recruitFromSource(clientBoth, Some(Lookback.Hours(1)))
+        other        <- recruitFromSource(clientBoth, None)
+        byCumulative <- RecruitmentCandidate.selectInvitedByRun(cumulative.runId)
+        byOther      <- RecruitmentCandidate.selectInvitedByRun(other.runId)
+      } yield assertTrue(
+        byCumulative.map(_.playerId) == List(PlayerId(201)),
+        byOther.map(_.playerId) == List(PlayerId(200), PlayerId(201))
+      )
+    },
+    test("a run whose invites are saved ends normally when its earlier invites can't be listed") {
+      for {
+        _       <- seedDb
+        _       <- seedCriteria(makeCriteria())
+        clientA <- fakeChessComClient(cumulativeResponses("candidate-a", 200))
+        clientB <- fakeChessComClient(cumulativeResponses("candidate-b", 201))
+        _       <- recruitFromSource(clientA, None)
+        base    <- ZIO.service[PostgresClient]
+        (failing, failDs) = FailStatementDataSource.rig(
+          base,
+          _.startsWith("SELECT p.player_id, p.username, n.player_id IS NOT NULL"),
+          Stage.Execute,
+          PSQLState.UNIQUE_VIOLATION.getState
+        )
+        run     <- recruitFromSource(clientB, Some(Lookback.Hours(1))).updateService[PostgresClient](_ => failing)
+        invited <- RecruitmentCandidate.selectInvitedByRun(run.runId)
+        logged  <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        failDs.fired,
+        run.completedAt.isDefined,
+        invited.map(_.playerId) == List(PlayerId(201)),
+        logged.contains("The run is saved, but its earlier invites can't be listed: injected failure")
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
+    test("a cumulative run stores where its count starts, and any other run stores none") {
+      for {
+        _      <- seedDb
+        _      <- seedCriteria(makeCriteria())
+        client <- fakeChessComClient(cumulativeResponses("candidate-a", 200))
+        (plain, cumulative) <- ZIO.withClock(SettableClock(new AtomicReference(noon))) {
+          runRecruit(client) <*> runRecruit(client, lookbackOption = Some(Lookback.Today))
+        }
+        storedPlain      <- RecruitmentRun.selectId(plain.runId)
+        storedCumulative <- RecruitmentRun.selectId(cumulative.runId)
+      } yield assertTrue(
+        storedPlain.exists(_.countedFrom.isEmpty),
+        storedCumulative.exists(_.countedFrom.contains(midnight)),
+        cumulative.countedFrom.contains(midnight)
+      )
+    },
+    test("an unconfirmed run's total leaves out its own finds, and says so") {
+      for {
+        _       <- seedDb
+        _       <- seedCriteria(makeCriteria())
+        clientA <- fakeChessComClient(cumulativeResponses("candidate-a", 200))
+        clientB <- fakeChessComClient(cumulativeResponses("candidate-b", 201))
+        _ <- ZIO.withClock(SettableClock(new AtomicReference(noon))) {
+          recruitFromSource(clientA, None) *>
+            runRecruit(
+              clientB,
+              sourceClubs = List(ClubSlug("source-club")),
+              autoConfirm = false,
+              lookbackOption = Some(Lookback.Today)
+            )
         }
         logged <- ZTestLogger.logOutput.map(_.map(_.message()))
-        todaysTotal = logged.dropWhile(!_.startsWith("=== Today's Total"))
+        total  <- loggedTotal
       } yield assertTrue(
-        todaysTotal.headOption.contains("=== Today's Total: 2 ==="),
-        todaysTotal.drop(1).takeWhile(_.startsWith("  ")) == List("  candidate-a", "  candidate-b")
+        logged.contains("Found, not yet invited: 1"),
+        total == List(s"=== Invited since $midnight, without this run's finds: 1 ===", "  candidate-a")
       )
     }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
     test("a recruit run logs its criteria before evaluating anyone") {
@@ -711,7 +773,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedPlayer(pid0)
         _          <- seedPlayer(pid1)
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Api, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Api, Times.t0, None, None, None)
         _ <- ZIO.foreachDiscard(List(pid0, pid1)) { pid =>
           RecruitmentCandidate.insertIfNew(
             RecruitmentCandidate(runId, pid, Times.t0, CandidateOutcome.Invited, None, None)
@@ -730,7 +792,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedDb
         _          <- ZIO.foreachDiscard(List(pid0, pid1, pid2))(seedPlayer)
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Api, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Api, Times.t0, None, None, None)
         _ <- ZIO.foreachDiscard(
           List(pid0 -> CandidateOutcome.Invited, pid1 -> CandidateOutcome.Deferred, pid2 -> CandidateOutcome.Deferred)
         ) { (pid, outcome) =>
@@ -744,9 +806,9 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       for {
         _     <- seedDb
         ranOn <- seedCriteria(makeCriteria().copy(maxClubs = Some(40)))
-        runId <- RecruitmentRun.insert(clubId, ranOn, RunTrigger.Cli, Times.t0, None, None)
+        runId <- RecruitmentRun.insert(clubId, ranOn, RunTrigger.Cli, Times.t0, None, None, None)
         _ <- RecruitmentRun.update(
-          RecruitmentRun(runId, clubId, ranOn, RunTrigger.Cli, Times.t0, Some(Times.t1), 0, None, None)
+          RecruitmentRun(runId, clubId, ranOn, RunTrigger.Cli, Times.t0, Some(Times.t1), 0, None, None, None)
         )
         // The alias moves on after the run, as a later `set` would move it; `seedCriteria` stamps its row now.
         latest   <- RecruitmentCriteria.insert(makeCriteria().copy(maxClubs = Some(10)))
@@ -785,7 +847,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedPlayer(PlayerId(999))
         _          <- seedMatchWithBoard(refMatchId, Some(clubId), candidatePid, PlayerId(999))
         client     <- fakeChessComClient(responses)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None, None)
         _          <- evalCandidates(client, runId, List(Username("ref-db-player")), criteria)
         ref        <- PlayerMatchRef.selectId(candidatePid)
       } yield assertTrue(
@@ -818,7 +880,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
         client     <- fakeChessComClient(responses)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None, None)
         _          <- evalCandidates(client, runId, List(Username("ref-api-player")), criteria)
         ref        <- PlayerMatchRef.selectId(candidatePid)
       } yield assertTrue(
@@ -874,7 +936,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
         client     <- fakeChessComClient(responses)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None, None)
         invited    <- evalCandidates(client, runId, List(Username("ref-fail-player")), criteria)
         ref        <- PlayerMatchRef.selectId(candidatePid)
       } yield assertTrue(
@@ -883,6 +945,30 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       )
     }
   )
+
+  private val midnight = Instant.parse("2026-11-18T00:00:00Z")
+  private val noon     = Instant.parse("2026-11-18T12:00:00Z")
+
+  /** A run started at `startedAt` that invited `playerIds` then. */
+  private def runInviting(clubId: ClubId, criteriaId: Long, startedAt: Instant, playerIds: PlayerId*) =
+    for {
+      runId <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, startedAt, None, None, None)
+      _ <- ZIO.foreachDiscard(playerIds) { playerId =>
+        RecruitmentCandidate.insertIfNew(
+          RecruitmentCandidate(runId, playerId, startedAt, CandidateOutcome.Invited, None, None)
+        )
+      }
+    } yield runId
+
+  private def recruitFromSource(client: ChessComClient, lookbackOption: Option[Lookback]) =
+    runRecruit(client, sourceClubs = List(ClubSlug("source-club")), target = Some(3), lookbackOption = lookbackOption)
+
+  /** The heading a cumulative run logs over everyone it counts, then the names under it. */
+  private def loggedTotal: UIO[List[String]] =
+    ZTestLogger.logOutput.map { entries =>
+      val total = entries.map(_.message()).toList.dropWhile(!_.startsWith("=== Invited since"))
+      total.take(1) ++ total.drop(1).takeWhile(_.startsWith("  "))
+    }
 
   private def cumulativeResponses(candidate: String, playerId: Long) = Map(
     s"club/$clubSlug"         -> apiClubJson(clubId.value, clubSlug.value),

@@ -37,7 +37,7 @@ object TestRecruitmentAppNetworkOutage extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- TestChessComClientSupport.networkDownClient
         discovered <- Ref.make(Set.empty[Username])
         failed     <- Ref.make(Set.empty[ClubSlug])
@@ -82,7 +82,7 @@ object TestRecruitmentAppNetworkOutage extends ZIOSpecDefault {
         for {
           _          <- seedDb
           criteriaId <- seedCriteria(criteria)
-          runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+          runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
           client     <- fakeChessComClientWithOutage(responses, _.url.path.encode == path)
           exit       <- evalCandidates(client, runId, List(Username("alice")), criteria).exit
           candidates <- RecruitmentCandidate.selectByRun(runId)
@@ -105,7 +105,7 @@ object TestRecruitmentAppNetworkOutage extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClientWithOutage(responses, _.url.path.encode == s"/pub/match/$matchId")
         exit       <- evalCandidates(client, runId, List(Username("ref-outage")), criteria).exit
       } yield assertTrue(isOutage(exit))

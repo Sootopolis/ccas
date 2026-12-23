@@ -245,6 +245,9 @@ object TestRoutes extends ZIOSpecDefault {
     testRecruitmentWithZeroTargetReturns400,
     testRecruitmentInvitedAndFound,
     testRecruitmentConfirmFlipsDeferred,
+    testRecruitmentConfirmCumulative,
+    testRecruitmentInvitedCumulativeFoundNobody,
+    testRecruitmentOwnInvitesOnly,
     testRecruitmentReport,
     testUnhandledErrorReturns500AndLogsCause
   )
@@ -972,8 +975,29 @@ object TestRoutes extends ZIOSpecDefault {
     for {
       _          <- ensureClubs
       criteriaId <- RecruitmentCriteria.insert(RecruitmentCriteria.defaultDaily)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Api, t0, None, Some(JobRunId.wrap(jobId)))
-      _          <- ZIO.foreachDiscard(invited ++ deferred) { case (pid, name) => seedPlayer(pid, name) }
+      runId      <- seedRunUnder(criteriaId, jobId, clubId, t0, countedFrom = None, invited, deferred)
+    } yield runId
+
+  private def seedRunUnder(
+    criteriaId: Long,
+    jobId: String,
+    clubId: ClubId,
+    startedAt: Instant,
+    countedFrom: Option[Instant],
+    invited: List[(Long, String)],
+    deferred: List[(Long, String)]
+  ): RIO[PostgresClient, RecruitmentRunId] =
+    for {
+      runId <- RecruitmentRun.insert(
+        clubId = clubId,
+        criteriaId = criteriaId,
+        trigger = RunTrigger.Api,
+        startedAt = startedAt,
+        target = None,
+        jobRunIdOption = Some(JobRunId.wrap(jobId)),
+        countedFrom = countedFrom
+      )
+      _ <- ZIO.foreachDiscard(invited ++ deferred) { case (pid, name) => seedPlayer(pid, name) }
       _ <- ZIO.foreachDiscard(invited) { case (pid, _) =>
         RecruitmentCandidate.insertIfNew(
           RecruitmentCandidate(runId, PlayerId(pid), t0, CandidateOutcome.Invited, None, None)
@@ -1034,6 +1058,86 @@ object TestRoutes extends ZIOSpecDefault {
         // Re-POST: nothing left to flip; count stays 2 and the same invited list comes back.
         body2.fromJson[ConfirmResult] == Right(ConfirmResult(0, List("carol", "dave"))),
         missResp.status == Status.NotFound
+      )
+    }
+
+  // A run that invited `earlier` and left another player deferred, and an hour later the job `jobId`'s run under the
+  // same criteria, counting from `countedFrom`.
+  private def seedAfterEarlierRun(
+    jobId: String,
+    countedFrom: Option[Instant],
+    earlier: (Long, String),
+    invited: List[(Long, String)],
+    deferred: List[(Long, String)]
+  ): RIO[PostgresClient, RecruitmentRunId] =
+    for {
+      _          <- ensureClubs
+      criteriaId <- RecruitmentCriteria.insert(RecruitmentCriteria.defaultDaily)
+      _          <- RecruitmentAlias.insert(RecruitmentAlias(ClubId(200), jobId, t0, criteriaId))
+      leftover = (earlier._1 + 5, s"left-${earlier._2}")
+      _ <- seedRunUnder(
+        criteriaId,
+        s"$jobId-earlier",
+        ClubId(200),
+        t0,
+        countedFrom = None,
+        List(earlier),
+        List(leftover)
+      )
+      runId <- seedRunUnder(criteriaId, jobId, ClubId(200), t0.plusSeconds(3600), countedFrom, invited, deferred)
+    } yield runId
+
+  private def testRecruitmentConfirmCumulative =
+    test("confirming a cumulative run returns the earlier invites too, and marks only its own") {
+      for {
+        runId <- seedAfterEarlierRun(
+          jobId = "rr-job-5",
+          countedFrom = Some(t0),
+          earlier = (9301L, "early-e"),
+          invited = Nil,
+          deferred = List((9302L, "found-e"), (9303L, "found-f"))
+        )
+        response <- JobRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/jobs/rr-job-5/recruitment/confirm"))
+        body     <- response.body.asString
+        run      <- RecruitmentRun.selectId(runId)
+      } yield assertTrue(
+        body.fromJson[ConfirmResult] == Right(ConfirmResult(2, List("early-e", "found-e", "found-f"))),
+        run.exists(_.candidatesFound == 2)
+      )
+    }
+
+  private def testRecruitmentInvitedCumulativeFoundNobody =
+    test("the invited list of a cumulative run that found nobody is the earlier invites") {
+      for {
+        _ <- seedAfterEarlierRun(
+          jobId = "rr-job-6",
+          countedFrom = Some(t0),
+          earlier = (9311L, "early-g"),
+          invited = Nil,
+          deferred = Nil
+        )
+        response <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/jobs/rr-job-6/recruitment/invited"))
+        body     <- response.body.asString
+      } yield assertTrue(body.fromJson[InvitedUsernames] == Right(InvitedUsernames(List("early-g"))))
+    }
+
+  private def testRecruitmentOwnInvitesOnly =
+    test("a run that isn't cumulative returns only its own invites, whatever else was invited that day") {
+      for {
+        _ <- seedAfterEarlierRun(
+          jobId = "rr-job-7",
+          countedFrom = None,
+          earlier = (9321L, "early-h"),
+          invited = List((9322L, "own-h")),
+          deferred = List((9323L, "found-h"))
+        )
+        invited     <- JobRoutes.routes.runZIO(jsonRequest(Method.GET, "/api/jobs/rr-job-7/recruitment/invited"))
+        invitedBody <- invited.body.asString
+        confirm     <- JobRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/jobs/rr-job-7/recruitment/confirm"))
+        confirmBody <- confirm.body.asString
+      } yield assertTrue(
+        invitedBody.fromJson[InvitedUsernames] == Right(InvitedUsernames(List("own-h"))),
+        confirmBody.fromJson[ConfirmResult] == Right(ConfirmResult(1, List("own-h", "found-h")))
       )
     }
 

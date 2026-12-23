@@ -90,7 +90,8 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
         trigger = RunTrigger.Cli,
         startedAt = Times.t0,
         target = None,
-        jobRunIdOption = None
+        jobRunIdOption = None,
+        countedFrom = None
       )
     } yield runId
 

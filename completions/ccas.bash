@@ -74,7 +74,7 @@ _ccas() {
   case "$prev" in
     --club) COMPREPLY=( $(compgen -W "$(_ccas_cache clubs.txt)" -- "$cur") ); return ;;
     --file) _ccas_files; return ;;
-    --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) return ;;
+    --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--lookback-hours|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) return ;;
   esac
 
   local opts="" pos=""
@@ -92,7 +92,7 @@ _ccas() {
     use-club) opts="--clear"; pos="slug" ;;
     membership) opts="--server --since --until --club --club-id --all --no-progress --detach" ;;
     history) opts="--server --full --include-finished --refresh --refresh-min-hours --club --club-id --all --no-progress --detach" ;;
-    recruit) opts="--server --criteria --target --cumulative --source-clubs --time-limit-minutes --explore --no-explore --club --club-id --stdout --report --no-progress" ;;
+    recruit) opts="--server --criteria --target --cumulative --lookback-hours --source-clubs --time-limit-minutes --explore --no-explore --club --club-id --stdout --report --no-progress" ;;
     recruitment-criteria)
       case "$sub" in
         "") COMPREPLY=( $(compgen -W "show set list --help" -- "$cur") ); return ;;
@@ -170,7 +170,7 @@ _ccas() {
     w="${words[j]}"
     if (( skip )); then skip=0; continue; fi
     case "$w" in
-      -*) case "$w" in --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) skip=1 ;; esac ;;
+      -*) case "$w" in --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--lookback-hours|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) skip=1 ;; esac ;;
       *) (( posn++ )) ;;
     esac
   done

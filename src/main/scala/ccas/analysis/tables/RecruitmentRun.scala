@@ -2,7 +2,6 @@ package ccas.analysis.tables
 
 import java.sql.SQLException
 import java.time.Instant
-import java.time.temporal.ChronoUnit
 
 import com.augustnagro.magnum.*
 import zio.ZIO
@@ -25,25 +24,18 @@ final case class RecruitmentRun(
   // interactive confirm at target, leaving any chunk-overshoot excess Deferred to carry forward. NULL only for legacy
   // rows created before this column existed (treated as "no cap").
   target: Option[Int],
-  @SqlName("job_run_id") jobRunIdOption: Option[JobRunId]
+  @SqlName("job_run_id") jobRunIdOption: Option[JobRunId],
+  /** Where a cumulative run's count of earlier invites starts, None for a run that counts only its own. Stored so that
+    * the names the run delivers cover the period it counted ([[RecruitmentCandidate.selectCountedBy]]).
+    */
+  countedFrom: Option[Instant]
 ) derives DbCodec
 
 object RecruitmentRun {
 
-  /** The UTC day an instant falls on, as the bounds a run's `started_at` is compared with. A whole day is 24 hours
-    * here, where an interval added in SQL would follow the session's time zone across a clock change.
-    */
-  final case class UtcDay(start: Instant, end: Instant)
-
-  object UtcDay {
-    def of(instant: Instant): UtcDay = {
-      val start = instant.truncatedTo(ChronoUnit.DAYS)
-      UtcDay(start, start.plus(1, ChronoUnit.DAYS))
-    }
-  }
-
   private val selectCols = SqlLiteral(
-    "run_id, club_id, criteria_id, trigger, started_at, completed_at, candidates_found, target, job_run_id"
+    "run_id, club_id, criteria_id, trigger, started_at, completed_at, candidates_found, target, job_run_id, " +
+      "counted_from"
   )
 
   def createTable: ZIO[PostgresClient, SQLException, Int] =
@@ -58,6 +50,7 @@ object RecruitmentRun {
               candidates_found  INT NOT NULL,
               target            INT,
               job_run_id        TEXT,
+              counted_from      TIMESTAMPTZ,
               FOREIGN KEY (club_id) REFERENCES club (club_id) ON DELETE RESTRICT,
               FOREIGN KEY (criteria_id) REFERENCES recruitment_criteria (criteria_id) ON DELETE RESTRICT
             )""".update.run()
@@ -83,30 +76,19 @@ object RecruitmentRun {
         .query[RecruitmentRun].run().headOption
     }
 
-  /** Candidates found by `alias`'s completed runs that started on the UTC day of `dayOf`. */
-  def sumCandidatesFoundToday(clubId: ClubId, alias: String, dayOf: Instant): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      val day = UtcDay.of(dayOf)
-      sql"""SELECT COALESCE(SUM(candidates_found), 0) FROM recruitment_run
-            WHERE club_id = $clubId AND criteria_id IN (
-              SELECT criteria_id FROM recruitment_alias WHERE club_id = $clubId AND alias = $alias
-            )
-              AND completed_at IS NOT NULL
-              AND started_at >= ${day.start} AND started_at < ${day.end}"""
-        .query[Int].run().headOption
-    }.someOrFail(new SQLException("COALESCE query produced no rows"))
-
   def insert(
     clubId: ClubId,
     criteriaId: Long,
     trigger: RunTrigger,
     startedAt: Instant,
     target: Option[Int],
-    jobRunIdOption: Option[JobRunId]
+    jobRunIdOption: Option[JobRunId],
+    countedFrom: Option[Instant]
   ): ZIO[PostgresClient, SQLException, RecruitmentRunId] =
     connectZIO {
-      sql"""INSERT INTO recruitment_run (club_id, criteria_id, trigger, started_at, candidates_found, target, job_run_id)
-            VALUES ($clubId, $criteriaId, $trigger, $startedAt, 0, $target, $jobRunIdOption)
+      sql"""INSERT INTO recruitment_run
+              (club_id, criteria_id, trigger, started_at, candidates_found, target, job_run_id, counted_from)
+            VALUES ($clubId, $criteriaId, $trigger, $startedAt, 0, $target, $jobRunIdOption, $countedFrom)
             RETURNING run_id""".query[RecruitmentRunId].run().headOption
     }.someOrFail(new SQLException("INSERT RETURNING produced no rows"))
 

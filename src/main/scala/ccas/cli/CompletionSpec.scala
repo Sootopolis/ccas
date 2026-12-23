@@ -103,6 +103,7 @@ object CompletionSpec {
         "--criteria",
         "--target",
         "--cumulative",
+        "--lookback-hours",
         "--source-clubs",
         "--time-limit-minutes",
         "--explore",
@@ -113,8 +114,16 @@ object CompletionSpec {
         "--report",
         "--no-progress"
       ),
-      valueFlags =
-        List(server, "--criteria", "--target", "--source-clubs", "--time-limit-minutes", clubFlag, clubIdFlag),
+      valueFlags = List(
+        server,
+        "--criteria",
+        "--target",
+        "--lookback-hours",
+        "--source-clubs",
+        "--time-limit-minutes",
+        clubFlag,
+        clubIdFlag
+      ),
       // `--report`'s optional `[run-id]` is a bare numeric positional with nothing to complete, so NoArgs (suggest
       // nothing) is the right shell behaviour.
       positional = NoArgs

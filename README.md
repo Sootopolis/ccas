@@ -76,6 +76,7 @@ ccas membership --club team-beta  # override for one command
 ccas membership --all             # every managed club
 ccas membership --since 2026-11-01 --until 2026-12-01   # who joined, left or changed in November
 ccas recruit --target 30 --club team-alpha
+ccas recruit --cumulative         # top up to the target, counting the invites of today's earlier runs
 ccas recruit --report             # the last run: its criteria, counts, rejections and invites
 ccas blacklist list --club team-alpha
 ccas recruitment-criteria show    # the criteria recruit judges by; 'set' edits them
@@ -95,6 +96,8 @@ Commands: `server {up|down|status|list}`, `use-club`, `membership`, `history`, `
 **Running a sweep now.** The server refreshes every known club's profile and admins, and finds a match or tournament to trace each club and player by after a rename, on a schedule. `ccas admin club-data` and `ccas admin match-ref` run either one now. `club-data` takes `--club a,b` or `--club-id` to refresh only those clubs; without either it refreshes every known club, and never falls back to the current one. A run fails when it tried clubs and refreshed none of them, the scheduled one included, and stops at once when Chess.com can't be reached.
 
 **Confirming invites.** An interactive `ccas recruit` asks before marking its finds as invited. While that question waits, it rings the terminal bell and shows a desktop notification, and repeats both for a while if it goes unanswered (`Attention.Every` and `Repeats` set how often and how many times): through `osascript` on macOS, where the banner is listed under Script Editor in the notification settings and may need allowing once, and through `notify-send` on a Linux desktop.
+
+**Topping up a target.** `ccas recruit --cumulative` counts everyone invited by runs that started today (UTC) towards the target, passes over them while scouting, then lists and copies them with the new invites once you confirm those. `--lookback-hours 12` counts from runs started in the last 12 hours instead, so a run after midnight can include the ones before it. Only invites made under the same named criteria count, whatever they were set to at the time. The list keeps anyone who has joined the club or been blacklisted since being invited. `--stdout` prints the earlier names too; a redirected run without it prints only its own finds.
 
 **Cancelling a job.** `ccas cancel <job-id>` requests cancellation of a running job — the server stops the job's work and records the run as `Cancelled`, unless the work had already finished. Cancellation is best-effort: an in-flight blocking database statement runs to completion first, so the job stops at its next interruptible point rather than instantly. A cancelled recruitment run leaves the candidates it found so far as **deferred** (nothing invited), and the next `ccas recruit` for that club checks them first. Cancel is single-server-scoped — it reaches jobs running on the server it is sent to.
 

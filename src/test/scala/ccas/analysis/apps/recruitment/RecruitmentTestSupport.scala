@@ -552,9 +552,12 @@ object RecruitmentTestSupport {
   // --- DB seeders ---
 
   def seedCriteria(criteria: RecruitmentCriteria): RIO[PostgresClient, Long] =
+    seedNamedCriteria(clubId, "default", criteria)
+
+  def seedNamedCriteria(clubId: ClubId, name: String, criteria: RecruitmentCriteria): RIO[PostgresClient, Long] =
     for {
       criteriaId <- RecruitmentCriteria.insert(criteria)
-      _          <- RecruitmentAlias.insert(RecruitmentAlias(clubId, "default", Instant.now(), criteriaId))
+      _          <- RecruitmentAlias.insert(RecruitmentAlias(clubId, name, Instant.now(), criteriaId))
     } yield criteriaId
 
   def seedDb: RIO[PostgresClient, Unit] =
@@ -709,7 +712,8 @@ object RecruitmentTestSupport {
       completedAt = completedAt,
       candidatesFound = 0,
       target = None,
-      jobRunIdOption = None
+      jobRunIdOption = None,
+      countedFrom = None
     )
 
   def makeCriteria(
@@ -782,7 +786,7 @@ object RecruitmentTestSupport {
     alias: String = "default",
     trigger: RunTrigger = RunTrigger.Api,
     autoConfirm: Boolean = true,
-    cumulative: Boolean = false,
+    lookbackOption: Option[Lookback] = None,
     confirmedCriteriaIdOption: Option[Long] = None
   ): ZIO[ProgressDisplay & PostgresClient, Throwable, RecruitmentRun] =
     for {
@@ -794,7 +798,7 @@ object RecruitmentTestSupport {
           expectedClubIdOption = None,
           alias = alias,
           target = target,
-          cumulative = cumulative,
+          lookbackOption = lookbackOption,
           sourceClubs = sourceClubs,
           timeLimitMinutes = None,
           explore = explore,

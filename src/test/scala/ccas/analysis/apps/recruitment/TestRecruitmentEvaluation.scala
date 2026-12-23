@@ -49,7 +49,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClient(responses)
         invited    <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
         // Check invited list
@@ -80,7 +80,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       invited <- evalCandidates(
         client = client,
@@ -105,7 +105,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses = responses, failures = Set("bob"))
       invited    <- evalCandidates(client, runId, List(Username("alice"), Username("bob")), criteria)
       candidates <- RecruitmentCandidate.selectByRun(runId)
@@ -129,7 +129,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClient(responses)
         _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
         candidates <- RecruitmentCandidate.selectByRun(runId)
@@ -157,7 +157,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
   ): RIO[ProgressDisplay & PostgresClient & BodyStore, Option[Recorded]] =
     for {
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
       candidates <- RecruitmentCandidate.selectByRun(runId)
@@ -469,7 +469,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
       for {
         _          <- seedCache(cache)
         criteriaId <- seedCriteria(criteria)
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClient(Map("player/alice" -> apiPlayerJson(200, "alice")))
         _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
         evaluated  <- RecruitmentCandidate.selectCountByRun(runId)
@@ -495,7 +495,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(makeCriteria())
-        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+        runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         players = List(pid0, pid1, pid2, pid3, PlayerId(210), PlayerId(211), PlayerId(220), PlayerId(221))
         _ <- ZIO.foreachDiscard(players)(seedPlayer)
         _ <- ZIO.foreachDiscard(
@@ -550,7 +550,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
     for {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
-      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None)
+      runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
       _          <- evalCandidates(client, runId, List(Username.wrap(username)), criteria)
       candidates <- RecruitmentCandidate.selectByRun(runId)

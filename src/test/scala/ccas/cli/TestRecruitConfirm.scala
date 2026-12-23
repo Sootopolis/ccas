@@ -10,15 +10,15 @@ import ccas.analysis.apps.recruitment.CriteriaSpec
 import ccas.analysis.tables.RecruitmentCriteria
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.routes.{ClubRequest, ClubResult}
-import ccas.server.routes.JobRoutes.{ClubJobResult, InvitedUsernames, RecruitmentRequest}
+import ccas.server.routes.JobRoutes.{ClubJobResult, ConfirmResult, InvitedUsernames, RecruitmentRequest}
 import ccas.server.routes.RecruitmentCriteriaRoutes.CriteriaView
 
 /** An interactive `ccas recruit` shows the criteria it would run under and asks before submitting, then asks before
   * marking invites (#485), calling the operator back to that second question (#533): through
   * [[Dispatcher.confirmCriteria]] with a submit that records what it was asked to run, through [[Dispatcher.scout]]
   * for what a confirmed run sends, through [[Dispatcher.dispatch]] for a run with no terminal, and through
-  * [[Dispatcher.confirmFlow]] for the invite prompt, against a [[FakeCcasServer]] that knows one set of criteria of
-  * one club.
+  * [[Dispatcher.confirmFlow]] for the invite prompt and what it copies (#708), against a [[FakeCcasServer]] that knows
+  * one set of criteria of one club.
   */
 object TestRecruitConfirm extends ZIOSpecDefault {
 
@@ -78,6 +78,7 @@ object TestRecruitConfirm extends ZIOSpecDefault {
         criteriaNameOption = None,
         target = None,
         cumulative = false,
+        lookbackHours = None,
         sourceClubs = Nil,
         timeLimitMinutes = None,
         explore = None
@@ -164,7 +165,7 @@ object TestRecruitConfirm extends ZIOSpecDefault {
     },
     test("the invite prompt names the club the candidates are invited to") {
       for {
-        prompted <- invitePrompt(List("alice"))
+        prompted <- invitePrompt(found = List("alice"), earlier = Nil, answer = "n")
       } yield assertTrue(
         prompted.output.contains("Mark all 1 as invited to team-alpha and copy to clipboard? [Y/n]"),
         prompted.output.contains("Left 1 as deferred")
@@ -172,30 +173,101 @@ object TestRecruitConfirm extends ZIOSpecDefault {
     },
     test("the invite prompt alerts as it opens, naming how many candidates wait and for which club") {
       for {
-        prompted <- invitePrompt(List("alice", "bob"))
+        prompted <- invitePrompt(found = List("alice", "bob"), earlier = Nil, answer = "n")
       } yield assertTrue(prompted.alerts == List("2 found for team-alpha: confirm the invites"))
     },
-    test("a run that found no candidates raises no alert") {
+    test("a run that found no candidates raises no alert, and with no earlier invites copies nothing") {
       for {
-        prompted <- invitePrompt(Nil)
-      } yield assertTrue(prompted.output.contains("No candidates found."), prompted.alerts.isEmpty)
+        prompted <- invitePrompt(found = Nil, earlier = Nil, answer = "y")
+      } yield assertTrue(
+        prompted.output.contains("No candidates found."),
+        !prompted.output.contains("Invited earlier"),
+        prompted.alerts.isEmpty,
+        prompted.copied.isEmpty
+      )
+    },
+    test("confirming a run that counts only itself prints and copies its own invites") {
+      for {
+        prompted <- invitePrompt(found = List("alice", "bob"), earlier = Nil, answer = "y")
+      } yield assertTrue(
+        prompted.output.contains("Marked 2 as invited.\nalice bob\n"),
+        prompted.copied.map(_.names) == List("alice bob"),
+        prompted.copied.map(_.summary) == List("2 usernames + profile URLs")
+      )
+    },
+    test("the invite prompt says how many earlier invites will be copied too") {
+      for {
+        prompted <- invitePrompt(found = List("alice", "bob"), earlier = List("carol"), answer = "n")
+      } yield assertTrue(
+        prompted.output.contains(
+          "Mark all 2 as invited to team-alpha and copy to clipboard with the 1 invited earlier? [Y/n]"
+        )
+      )
+    },
+    test("confirming prints and copies everyone the run counts") {
+      for {
+        prompted <- invitePrompt(found = List("alice", "bob"), earlier = List("carol"), answer = "y")
+      } yield assertTrue(
+        prompted.output.contains("Marked 2 as invited.\nAll 3, earlier invites included:\ncarol alice bob\n"),
+        prompted.copied.map(_.names) == List("carol alice bob"),
+        prompted.copied.map(_.summary) == List("3 usernames + profile URLs")
+      )
+    },
+    test("a run that finds nobody new still prints and copies the earlier invites, without asking") {
+      for {
+        prompted <- invitePrompt(found = Nil, earlier = List("carol", "dave"), answer = "n")
+      } yield assertTrue(
+        prompted.output.contains("No candidates found.\nInvited earlier: 2\ncarol dave\n"),
+        !prompted.output.contains("[Y/n]"),
+        prompted.alerts.isEmpty,
+        prompted.copied.map(_.names) == List("carol dave")
+      )
+    },
+    test("declining copies nothing, earlier invites included") {
+      for {
+        prompted <- invitePrompt(found = List("alice"), earlier = List("carol"), answer = "n")
+      } yield assertTrue(prompted.output.contains("Left 1 as deferred"), prompted.copied.isEmpty)
     }
   )
 
-  private case class Prompted(output: String, alerts: List[String])
+  private case class Copied(payload: String, summary: String) {
 
-  /** Runs the invite prompt for a job that found `names`, declining it, and returns what it printed and each alert. */
-  private def invitePrompt(names: List[String]): Task[Prompted] = {
-    val found = Method.GET / "api" / "jobs" / string("jobId") / "recruitment" / "found" -> handler {
-      (_: String, _: Request) => FakeCcasServer.json(InvitedUsernames(names))
-    }
+    /** The paste-ready line the copied block opens with. */
+    def names: String = payload.takeWhile(_ != '\n')
+  }
+
+  private case class Prompted(output: String, alerts: List[String], copied: List[Copied])
+
+  /** Runs the invite prompt for a job that found `found` and counts `earlier` as already invited, answering it with
+    * `answer`, and returns what it printed, each alert and each copy.
+    */
+  private def invitePrompt(found: List[String], earlier: List[String], answer: String): Task[Prompted] = {
+    val routes = Routes(
+      Method.GET / "api" / "jobs" / string("jobId") / "recruitment" / "found" -> handler { (_: String, _: Request) =>
+        FakeCcasServer.json(InvitedUsernames(found))
+      },
+      Method.GET / "api" / "jobs" / string("jobId") / "recruitment" / "invited" -> handler { (_: String, _: Request) =>
+        FakeCcasServer.json(InvitedUsernames(earlier))
+      },
+      Method.POST / "api" / "jobs" / string("jobId") / "recruitment" / "confirm" -> handler { (_: String, _: Request) =>
+        FakeCcasServer.json(ConfirmResult(found.size, earlier ++ found))
+      }
+    )
     for {
       alerts <- Ref.make(List.empty[String])
-      _      <- TestConsole.feedLines("n")
-      api    <- FakeCcasServer.api(Routes(found))
-      _      <- Dispatcher.confirmFlow(api, "team-alpha", "job-1", text => alerts.update(_ :+ text))
+      copied <- Ref.make(List.empty[Copied])
+      _      <- TestConsole.feedLines(answer)
+      api    <- FakeCcasServer.api(routes)
+      _ <- Dispatcher.confirmFlow(
+        api,
+        "team-alpha",
+        "job-1",
+        alert = text => alerts.update(_ :+ text),
+        copy = (payload, summary) => copied.update(_ :+ Copied(payload, summary))
+      )
       out    <- output
       sent   <- alerts.get
-    } yield Prompted(out, sent)
+      copies <- copied.get
+    } yield Prompted(out, sent, copies)
   }
 }

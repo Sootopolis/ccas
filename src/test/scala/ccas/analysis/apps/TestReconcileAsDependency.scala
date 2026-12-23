@@ -35,7 +35,7 @@ object TestReconcileAsDependency extends ZIOSpecDefault {
         expectedClubIdOption = None,
         alias = "no-such-alias",
         target = None,
-        cumulative = false,
+        lookbackOption = None,
         sourceClubs = Nil,
         timeLimitMinutes = None,
         explore = true,
