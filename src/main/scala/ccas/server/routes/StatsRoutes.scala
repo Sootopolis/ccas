@@ -1,9 +1,6 @@
 package ccas.server.routes
 
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
-
-import zio.{IO, RIO, ZIO}
+import zio.RIO
 import zio.http.*
 
 import ccas.analysis.apps.ClubQuery
@@ -12,7 +9,6 @@ import ccas.api.misc.subtypes.ClubId
 import ccas.server.jobs.{JobKind, JobRun}
 import ccas.server.routes.RouteHelpers.*
 import ccas.utils.client.ChessComClient
-import ccas.utils.errors.BadRequestException
 import ccas.utils.sql.PostgresClient
 
 object StatsRoutes {
@@ -20,20 +16,8 @@ object StatsRoutes {
   private val SinceParam = "since"
   private val UntilParam = "until"
 
-  private[ccas] def path(query: ClubQuery, since: Option[String], until: Option[String]): String = {
-    val dates = List(SinceParam -> since, UntilParam -> until).collect { case (name, Some(value)) =>
-      s"&$name=${URLEncoder.encode(value, StandardCharsets.UTF_8)}"
-    }
-    s"/api/stats?${ClubRequest.queryString(query)}${dates.mkString}"
-  }
-
-  // A repeated one is refused, as a repeated club is, rather than narrowed to its first.
-  private def dateParam(req: Request, name: String): IO[BadRequestException, Option[String]] =
-    req.queryParams(name).toList match {
-      case Nil         => ZIO.none
-      case List(value) => ZIO.some(value)
-      case _           => ZIO.fail(BadRequestException(s"'$name' must be given only once"))
-    }
+  private[ccas] def path(query: ClubQuery, since: Option[String], until: Option[String]): String =
+    s"/api/stats?${ClubRequest.queryString(query, SinceParam -> since, UntilParam -> until)}"
 
   /** `GET /api/stats`: every player's figures, for the caller to rank and filter, and how far History has read the
     * club's matches. The period is checked before the club is resolved, which can ask Chess.com. An unmanaged club is
@@ -43,8 +27,8 @@ object StatsRoutes {
     Method.GET / "api" / "stats" -> handler { (req: Request) =>
       for {
         query        <- ClubRequest.query(req)
-        since        <- dateParam(req, SinceParam)
-        until        <- dateParam(req, UntilParam)
+        since        <- optionalParam(req, SinceParam)
+        until        <- optionalParam(req, UntilParam)
         periodOption <- StatsApp.period(since, until)
         result <- ClubRequest.run(query) { club =>
           ClubRequest.requireManaged(club) *> answer(club.clubId, periodOption)

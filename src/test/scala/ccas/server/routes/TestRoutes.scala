@@ -1,18 +1,19 @@
 package ccas.server.routes
 
 import java.time.{Instant, LocalDateTime, ZoneOffset}
+import java.time.temporal.ChronoUnit
 
 import com.augustnagro.magnum.sql
 import zio.{Clock, LogLevel, Ref, RIO, Scope, Task, UIO, ULayer, URIO, ZIO, ZLayer}
 import zio.http.*
 import zio.json.{DecoderOps, EncoderOps}
 import zio.stream.ZStream
-import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
+import zio.test.{assertTrue, Spec, TestAspect, TestClock, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.apps.recruitment.CriteriaSpec
 import ccas.analysis.apps.recruitment.RecruitmentReport
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, fakeChessComClient}
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, fakeChessComClient, seedNamedCriteria}
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.{JobRunId, RecruitmentRunId}
 import ccas.api.misc.enums.PlayerStatusCategory
@@ -249,6 +250,8 @@ object TestRoutes extends ZIOSpecDefault {
     testRecruitmentInvitedCumulativeFoundNobody,
     testRecruitmentOwnInvitesOnly,
     testRecruitmentReport,
+    testRecruitmentPeriodReport,
+    testRecruitmentReportRefusals,
     testUnhandledErrorReturns500AndLogsCause
   )
 
@@ -1062,29 +1065,31 @@ object TestRoutes extends ZIOSpecDefault {
     }
 
   // A run that invited `earlier` and left another player deferred, and an hour later the job `jobId`'s run under the
-  // same criteria, counting from `countedFrom`.
+  // same criteria, which if `cumulative` counts from the start of `day`. Each test takes a day of its own, as such a
+  // run counts all the club's invites in its period.
   private def seedAfterEarlierRun(
     jobId: String,
-    countedFrom: Option[Instant],
+    day: Instant,
+    cumulative: Boolean,
     earlier: (Long, String),
     invited: List[(Long, String)],
     deferred: List[(Long, String)]
   ): RIO[PostgresClient, RecruitmentRunId] =
     for {
       _          <- ensureClubs
-      criteriaId <- RecruitmentCriteria.insert(RecruitmentCriteria.defaultDaily)
-      _          <- RecruitmentAlias.insert(RecruitmentAlias(ClubId(200), jobId, t0, criteriaId))
+      criteriaId <- seedNamedCriteria(ClubId(200), jobId, RecruitmentCriteria.defaultDaily)
       leftover = (earlier._1 + 5, s"left-${earlier._2}")
       _ <- seedRunUnder(
         criteriaId,
         s"$jobId-earlier",
         ClubId(200),
-        t0,
+        day,
         countedFrom = None,
         List(earlier),
         List(leftover)
       )
-      runId <- seedRunUnder(criteriaId, jobId, ClubId(200), t0.plusSeconds(3600), countedFrom, invited, deferred)
+      countedFrom = Option.when(cumulative)(day)
+      runId <- seedRunUnder(criteriaId, jobId, ClubId(200), day.plusSeconds(3600), countedFrom, invited, deferred)
     } yield runId
 
   private def testRecruitmentConfirmCumulative =
@@ -1092,7 +1097,8 @@ object TestRoutes extends ZIOSpecDefault {
       for {
         runId <- seedAfterEarlierRun(
           jobId = "rr-job-5",
-          countedFrom = Some(t0),
+          day = t0.plus(1, ChronoUnit.DAYS),
+          cumulative = true,
           earlier = (9301L, "early-e"),
           invited = Nil,
           deferred = List((9302L, "found-e"), (9303L, "found-f"))
@@ -1111,7 +1117,8 @@ object TestRoutes extends ZIOSpecDefault {
       for {
         _ <- seedAfterEarlierRun(
           jobId = "rr-job-6",
-          countedFrom = Some(t0),
+          day = t0.plus(2, ChronoUnit.DAYS),
+          cumulative = true,
           earlier = (9311L, "early-g"),
           invited = Nil,
           deferred = Nil
@@ -1126,7 +1133,8 @@ object TestRoutes extends ZIOSpecDefault {
       for {
         _ <- seedAfterEarlierRun(
           jobId = "rr-job-7",
-          countedFrom = None,
+          day = t0.plus(3, ChronoUnit.DAYS),
+          cumulative = false,
           earlier = (9321L, "early-h"),
           invited = List((9322L, "own-h")),
           deferred = List((9323L, "found-h"))
@@ -1195,6 +1203,79 @@ object TestRoutes extends ZIOSpecDefault {
       formerB.fromJson[ClubResult[RecruitmentReport]].map(_.resultOption.map(_.usernames)) == Right(Some(List("fay")))
     )
   }
+
+  private def latestReport(params: String) =
+    for {
+      response <- JobRoutes.routes.runZIO(
+        jsonRequest(Method.GET, s"/api/recruitment/latest/report?slug=test-club$params")
+      )
+      body <- response.body.asString
+    } yield (response.status, body)
+
+  private def testRecruitmentPeriodReport =
+    test("the latest recruitment report takes a period, counted as a run's is, and a criteria name") {
+      val day = t0.plus(10, ChronoUnit.DAYS)
+      def names(answer: (Status, String)) =
+        answer._2.fromJson[ClubResult[RecruitmentReport]].map(_.resultOption.map(_.usernames))
+      for {
+        _ <- seedAfterEarlierRun(
+          jobId = "rr-job-8",
+          day = day,
+          cumulative = false,
+          earlier = (9331L, "early-i"),
+          invited = List((9332L, "own-i")),
+          deferred = Nil
+        )
+        otherId <- seedNamedCriteria(ClubId(200), "rr-other", RecruitmentCriteria.defaultDaily)
+        _ <- seedRunUnder(
+          criteriaId = otherId,
+          jobId = "rr-job-9",
+          clubId = ClubId(200),
+          startedAt = day.plusSeconds(7200),
+          countedFrom = None,
+          invited = List((9333L, "other-i")),
+          deferred = Nil
+        )
+        // Two and a half hours after the first run, so the last two hours hold all but its invites.
+        _          <- TestClock.setTime(day.plusSeconds(9000))
+        plain      <- latestReport("")
+        cumulative <- latestReport("&cumulative=true")
+        hours      <- latestReport("&cumulative=true&lookbackHours=2")
+        ofName     <- latestReport("&criteria=rr-job-8")
+        ofNameDay  <- latestReport("&criteria=rr-job-8&cumulative=true")
+        notPeriod  <- latestReport("&cumulative=false")
+      } yield assertTrue(
+        names(plain) == Right(Some(List("other-i"))),
+        names(cumulative) == Right(Some(List("early-i", "own-i", "other-i"))),
+        names(hours) == Right(Some(List("own-i", "other-i"))),
+        names(ofName) == Right(Some(List("own-i"))),
+        names(ofNameDay) == Right(Some(List("early-i", "own-i"))),
+        notPeriod == plain
+      )
+    }
+
+  private def testRecruitmentReportRefusals =
+    test("a period that can't be read, and criteria with no such name or no runs, are refused, each saying why") {
+      for {
+        _        <- ensureClubs
+        _        <- seedNamedCriteria(ClubId(200), "rr-unused", RecruitmentCriteria.defaultDaily)
+        repeated <- latestReport("&lookbackHours=1&lookbackHours=2")
+        wordy    <- latestReport("&lookbackHours=soon")
+        zero     <- latestReport("&lookbackHours=0")
+        perhaps  <- latestReport("&cumulative=perhaps")
+        unknown  <- latestReport("&criteria=no-such")
+        unused   <- latestReport("&criteria=rr-unused")
+      } yield assertTrue(
+        List(repeated, wordy, zero, perhaps).forall(_._1 == Status.BadRequest),
+        repeated._2.contains("'lookbackHours' must be given only once"),
+        wordy._2.contains("'lookbackHours' must be a whole number, got 'soon'"),
+        zero._2.contains("'lookbackHours' must be at least 1 (got 0)"),
+        perhaps._2.contains("'cumulative' must be true or false, got 'perhaps'"),
+        unknown == (Status.NotFound, ErrorResponse("test-club has no criteria named \"no-such\"").toJson),
+        unused._1 == Status.NotFound,
+        unused._2.fromJson[ErrorResponse].exists(_.error.startsWith("No recruitment runs under \"rr-unused\" for "))
+      )
+    }
 
   private val deleteAllSchedules = TestDbCleanup.clearJobSchedules *> ensureManagedClubs
 

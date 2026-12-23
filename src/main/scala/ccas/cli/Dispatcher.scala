@@ -7,7 +7,7 @@ import java.util.Base64
 import zio.*
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
-import ccas.analysis.apps.recruitment.RecruitmentReport
+import ccas.analysis.apps.recruitment.{RecruitmentCriteriaApp, RecruitmentReport}
 import ccas.analysis.tables.RecruitmentAlias
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
 import ccas.api.player.ApiPlayer
@@ -19,7 +19,7 @@ import ccas.server.jobs.JobOptions.{
   MembershipOptions,
   RecruitmentOptions
 }
-import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes}
+import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes, JobRoutes}
 import ccas.server.routes.BlacklistRoutes.{BlacklistEntryResponse, CreateBlacklistRequest}
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{
@@ -208,18 +208,11 @@ object Dispatcher {
       } yield code
 
     case recruit: CliCommand.Recruit =>
-      recruitUsageError(recruit.report, recruit.runIdOption, recruit.club) match {
+      recruitUsageError(recruit) match {
         case Some(message) => ZIO.fail(CliError(message, 2))
         case None =>
           if (recruit.report) {
-            reportRun(
-              wiring = wiring,
-              api = api,
-              club = recruit.club,
-              currentClubOption = currentClubOption,
-              runIdOption = recruit.runIdOption,
-              stdout = recruit.stdout
-            )
+            reportRun(wiring, api, recruit, currentClubOption)
           } else {
             // Marking Invited is destructive (a forgotten invite burns the candidate for the cooldown), so it needs
             // positive intent: only `--stdout` (programmatic consumption) auto-confirms from the CLI. An interactive
@@ -1024,44 +1017,66 @@ object Dispatcher {
     )
 
   // A run id is read-only, so without `--report` it would be silently dropped and launch a fresh scout — with
-  // `--stdout`, auto-confirming that scout's invites. It also names its run outright, so a club beside it would be
-  // silently ignored. Both are refused before anything is sent.
-  private[cli] def recruitUsageError(report: Boolean, runIdOption: Option[Int], club: ClubChoice): Option[String] =
-    if (runIdOption.isDefined && !report) { Some("a run id can only be given with --report") }
-    else if (runIdOption.isDefined && (club.slugOption.isDefined || club.clubIdOption.isDefined)) {
-      Some("a run id already names the run; pass it without --club or --club-id")
+  // `--stdout`, auto-confirming that scout's invites. It also names its run outright, so a club, criteria or period
+  // beside it would be silently ignored, as a report would ignore how to scout. All are refused before anything is sent.
+  private[cli] def recruitUsageError(recruit: CliCommand.Recruit): Option[String] = {
+    val besideRunId = CliCommand.optionsGiven(
+      "--club"    -> recruit.club.slugOption.isDefined,
+      "--club-id" -> recruit.club.clubIdOption.isDefined
+    ) ++ recruit.scouting.coverage
+    val scoutingOnly = recruit.scouting.scoutingOnly
+    if (recruit.runIdOption.isDefined && !recruit.report) { Some("a run id can only be given with --report") }
+    else if (recruit.report && scoutingOnly.nonEmpty) {
+      Some(s"--report scouts nothing, so it can't take ${eitherOf(scoutingOnly)}")
+    } else if (recruit.runIdOption.isDefined && besideRunId.nonEmpty) {
+      Some(s"a run id already names the run; pass it without ${eitherOf(besideRunId)}")
     } else { None }
+  }
 
-  // Report a past run (`ccas recruit --report [run-id]`): the run given, otherwise the club's latest.
+  private def eitherOf(options: List[String]): String = options match {
+    case init :+ last if init.nonEmpty => s"${init.mkString(", ")} or $last"
+    case _                             => options.mkString
+  }
+
+  // Report a past run (`ccas recruit --report [run-id]`): the run given, otherwise the club's latest, with everyone
+  // invited in the period if one is given.
   private def reportRun(
     wiring: CliWiring,
     api: CcasApiClient,
-    club: ClubChoice,
-    currentClubOption: Option[String],
-    runIdOption: Option[Int],
-    stdout: Boolean
-  ): Task[Int] =
+    recruit: CliCommand.Recruit,
+    currentClubOption: Option[String]
+  ): Task[Int] = {
+    val scouting = recruit.scouting
+    val covered = if (recruitmentOptions(scouting).lookbackOption.isDefined) {
+      s"in that period${RecruitmentCriteriaApp.under(scouting.criteriaNameOption)}"
+    } else { "for that run" }
     for {
-      report <- runIdOption match {
+      report <- recruit.runIdOption match {
         case Some(id) => api.getJson[RecruitmentReport](s"/api/recruitment/runs/$id/report")
         case None =>
           for {
-            target <- resolveClub(club, currentClubOption)
+            target <- resolveClub(recruit.club, currentClubOption)
             (_, latest) <- actOnClub(wiring, currentClubOption, target) { chosen =>
               api.getJson[ClubResult[RecruitmentReport]](
-                s"/api/recruitment/latest/report?${ClubRequest.queryString(chosen.query)}"
+                JobRoutes.latestReportPath(
+                  query = chosen.query,
+                  criteriaNameOption = scouting.criteriaNameOption,
+                  cumulative = scouting.cumulative,
+                  lookbackHours = scouting.lookbackHours
+                )
               )
             }
           } yield latest
       }
-      _ <- renderReport(report, stdout)
+      _ <- renderReport(report, recruit.stdout, covered)
     } yield 0
+  }
 
   // --stdout: the bare names alone, the pipe payload. Otherwise the whole report, and on a terminal the names block
-  // copied, paste-ready for the invites.
-  private def renderReport(report: RecruitmentReport, stdout: Boolean): Task[Unit] =
+  // copied, paste-ready for the invites. `covered` is where the names come from, for a message that there are none.
+  private def renderReport(report: RecruitmentReport, stdout: Boolean, covered: String): Task[Unit] =
     if (stdout) {
-      if (report.usernames.isEmpty) { Console.printLineError("no invited usernames for that run").orDie }
+      if (report.usernames.isEmpty) { Console.printLineError(s"no invited usernames $covered").orDie }
       else { printBare(report.usernames) }
     } else {
       Console.printLine(report.text).orDie *>

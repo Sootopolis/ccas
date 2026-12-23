@@ -18,8 +18,8 @@ import ccas.utils.ProgressBar
 import ccas.utils.client.ChessComClient
 import ccas.utils.sql.PostgresClient
 
-/** A past run's report as `ccas recruit --report` gets it: the report's lines, and apart from them the names the run
-  * invited, so that `--stdout` and the clipboard carry only the names.
+/** A past run's report as `ccas recruit --report` gets it: the report's lines, and apart from them the names invited,
+  * by the run or in the period asked for, so that `--stdout` and the clipboard carry only the names.
   */
 final case class RecruitmentReport(lines: List[String], usernames: List[String]) {
 

@@ -16,9 +16,9 @@ object TestLookback extends ZIOSpecDefault {
         Lookback.Today.start(midnight) == midnight
       )
     },
-    test("N hours back starts N hours before the run did, on a whole second") {
+    test("N hours back starts N hours before the run did, on a whole minute") {
       val runStart = Instant.parse("2026-12-23T08:00:04.468Z")
-      assertTrue(Lookback.Hours(12).start(runStart) == Instant.parse("2026-12-22T20:00:04Z"))
+      assertTrue(Lookback.Hours(12).start(runStart) == Instant.parse("2026-12-22T20:00:00Z"))
     }
   )
 }

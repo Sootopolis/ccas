@@ -39,14 +39,17 @@ object JobOptions {
       lookbackHours.map(hours => Lookback.Hours(hours min JobCaps.MaxLookbackHours))
         .orElse(Option.when(cumulative.contains(true))(Lookback.Today))
 
+    /** [[lookbackOption]], refusing hours below 1, which would count no earlier run. */
+    def checkedLookback: IO[BadRequestException, Option[Lookback]] =
+      requireAtLeast("lookbackHours", 1, lookbackHours).as(lookbackOption)
+
     /** An absent limit is the cap, so no recruitment job runs unbounded (#265). */
     def cappedTimeLimitMinutes: Int =
       timeLimitMinutes.fold(JobCaps.MaxTimeLimitMinutes)(_ min JobCaps.MaxTimeLimitMinutes)
 
     /** `autoConfirm` and `confirmedCriteriaIdOption` are the interactive CLI's, so they are not options a schedule
       * could set: a scheduled run auto-confirms, with no criteria read at a terminal. A target or time limit below 1 is
-      * refused here, before a job is submitted: either would end the run at once as if it had finished (#548). So are
-      * lookback hours below 1, which would count no earlier run.
+      * refused here, before a job is submitted: either would end the run at once as if it had finished (#548).
       */
     def effect(
       trigger: RunTrigger,
@@ -54,9 +57,9 @@ object JobOptions {
       confirmedCriteriaIdOption: Option[Long]
     ): IO[BadRequestException, ClubJobEffect] =
       for {
-        _ <- requireAtLeast("target", 1, target)
-        _ <- requireAtLeast("timeLimitMinutes", 1, timeLimitMinutes)
-        _ <- requireAtLeast("lookbackHours", 1, lookbackHours)
+        _              <- requireAtLeast("target", 1, target)
+        _              <- requireAtLeast("timeLimitMinutes", 1, timeLimitMinutes)
+        lookbackOption <- checkedLookback
       } yield (club, jobRunIdOption) =>
         RecruitmentApp.recruit(
           clubSlug = club.slug,

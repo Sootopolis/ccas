@@ -54,9 +54,15 @@ object ClubRequest {
   private val ClubIdParam = "clubId"
   private val SlugParam   = "slug"
 
-  def queryString(query: ClubQuery): String = query match {
-    case ClubQuery.ById(clubId) => s"$ClubIdParam=${ClubId.unwrap(clubId)}"
-    case ClubQuery.BySlug(slug) => s"$SlugParam=${URLEncoder.encode(ClubSlug.unwrap(slug), StandardCharsets.UTF_8)}"
+  /** The query string naming the club, then each of `params` that has a value. */
+  def queryString(query: ClubQuery, params: (String, Option[String])*): String = {
+    val club = query match {
+      case ClubQuery.ById(clubId) => ClubIdParam -> ClubId.unwrap(clubId).toString
+      case ClubQuery.BySlug(slug) => SlugParam   -> ClubSlug.unwrap(slug)
+    }
+    (club +: params.collect { case (name, Some(value)) => name -> value })
+      .map((name, value) => s"$name=${URLEncoder.encode(value, StandardCharsets.UTF_8)}")
+      .mkString("&")
   }
 
   /** Every value given for each parameter, so a repeated one is refused rather than silently narrowed to its first. */

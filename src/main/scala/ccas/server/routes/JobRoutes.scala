@@ -2,13 +2,13 @@ package ccas.server.routes
 
 import java.nio.charset.StandardCharsets
 
-import zio.{NonEmptyChunk, RIO, ZIO}
+import zio.{IO, NonEmptyChunk, RIO, ZIO}
 import zio.http.*
 import zio.json.{jsonField, jsonNoExtraFields, DeriveJsonCodec, EncoderOps, JsonCodec}
 import zio.stream.ZStream
 
 import ccas.analysis.apps.{ClubQuery, ClubResolution}
-import ccas.analysis.apps.recruitment.RecruitmentApp
+import ccas.analysis.apps.recruitment.{Lookback, RecruitmentApp, RecruitmentCriteriaApp}
 import ccas.analysis.tables.{PlayerName, RecruitmentCandidate, RecruitmentRun, RunTrigger}
 import ccas.analysis.tables.subtypes.{JobRunId, RecruitmentRunId}
 import ccas.api.misc.subtypes.{ClubId, Username}
@@ -331,18 +331,58 @@ object JobRoutes {
       } yield jsonResponse(Status.Ok, ConfirmResult(flipped, usernames))
     }
 
-  /** The report of a club's latest recruitment run — `ccas recruit --report`. */
+  private val CriteriaParam      = "criteria"
+  private val CumulativeParam    = "cumulative"
+  private val LookbackHoursParam = "lookbackHours"
+
+  private[ccas] def latestReportPath(
+    query: ClubQuery,
+    criteriaNameOption: Option[String],
+    cumulative: Boolean,
+    lookbackHours: Option[Int]
+  ): String = {
+    val params = ClubRequest.queryString(
+      query,
+      CriteriaParam      -> criteriaNameOption,
+      CumulativeParam    -> Option.when(cumulative)("true"),
+      LookbackHoursParam -> lookbackHours.map(_.toString)
+    )
+    s"/api/recruitment/latest/report?$params"
+  }
+
+  /** The report of a club's latest recruitment run — `ccas recruit --report`. `criteria` picks the latest under the
+    * criteria of that name, and `cumulative` or `lookbackHours`, meaning what they do to a run, add the period's invites.
+    */
   private def latestReportForClub(req: Request): RIO[ChessComClient & PostgresClient, Response] =
     for {
-      query <- ClubRequest.query(req)
-      // The failure drops the resolution, so it names the club as it was asked for, which the caller recognises.
+      query              <- ClubRequest.query(req)
+      criteriaNameOption <- optionalParam(req, CriteriaParam)
+      lookbackOption     <- lookbackParams(req)
       result <- ClubRequest.run(query) { club =>
-        RecruitmentRun
-          .selectLatest(club.clubId)
-          .someOrFail(NotFoundException(s"No recruitment runs for ${query.describe}"))
-          .flatMap(RecruitmentApp.report)
+        // The failure drops the resolution, so it names the club as it was asked for, which the caller recognises.
+        val under  = RecruitmentCriteriaApp.under(criteriaNameOption)
+        val noRuns = NotFoundException(s"No recruitment runs$under for ${query.describe}")
+        RecruitmentApp.latestReport(club.clubId, criteriaNameOption, lookbackOption).someOrElseZIO {
+          // `show` refuses a name the club has no criteria under, which says more than that it has no runs.
+          ZIO.foreachDiscard(criteriaNameOption)(RecruitmentCriteriaApp.show(club, _)) *> ZIO.fail(noRuns)
+        }
       }
     } yield jsonResponse(Status.Ok, result)
+
+  /** The period a report covers, read as a run's options are, so both count back equally far. */
+  private def lookbackParams(req: Request): IO[BadRequestException, Option[Lookback]] =
+    for {
+      cumulative     <- typedParam(req, CumulativeParam, "true or false")(_.toBooleanOption)
+      hours          <- typedParam(req, LookbackHoursParam, "a whole number")(_.toIntOption)
+      lookbackOption <- RecruitmentOptions.Default.copy(cumulative = cumulative, lookbackHours = hours).checkedLookback
+    } yield lookbackOption
+
+  private def typedParam[A](req: Request, name: String, expected: String)(
+    read: String => Option[A]
+  ): IO[BadRequestException, Option[A]] =
+    optionalParam(req, name).flatMap(ZIO.foreach(_) { raw =>
+      ZIO.fromOption(read(raw)).orElseFail(BadRequestException(s"'$name' must be $expected, got '$raw'"))
+    })
 
   /** A given recruitment run's report — `ccas recruit --report N`. */
   private def reportForRun(runId: String): RIO[PostgresClient, Response] =

@@ -3,16 +3,16 @@ package ccas.analysis.apps.recruitment
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
-/** How far back a cumulative run counts earlier invites towards its target. */
+/** How far back earlier invites count: towards a cumulative run's target, or in a report of a period. */
 enum Lookback {
 
-  /** The UTC day the run started on. */
+  /** The UTC day so far. */
   case Today
   case Hours(hours: Int)
 
-  /** Where the count starts, in whole seconds, for a run that started at `runStart`. */
-  def start(runStart: Instant): Instant = this match {
-    case Today        => runStart.truncatedTo(ChronoUnit.DAYS)
-    case Hours(hours) => runStart.minus(hours.toLong, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS)
+  /** Where the count starts, in whole minutes as a report prints it, looking back from `now`: for a run, its start. */
+  def start(now: Instant): Instant = this match {
+    case Today        => now.truncatedTo(ChronoUnit.DAYS)
+    case Hours(hours) => now.minus(hours.toLong, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MINUTES)
   }
 }

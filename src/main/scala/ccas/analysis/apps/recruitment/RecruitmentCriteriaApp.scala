@@ -162,6 +162,9 @@ object RecruitmentCriteriaApp {
   /** What an operator who names criteria the club lacks is told, in their words: a name, not an alias row. */
   def noSuchCriteria(club: ClubSlug, alias: String): String = s"$club has no criteria named \"$alias\""
 
+  /** What a message or heading adds to say it covers the criteria of one name alone. */
+  def under(aliasOption: Option[String]): String = aliasOption.fold("")(alias => s" under \"$alias\"")
+
   def list(clubId: ClubId): RIO[PostgresClient, List[RecruitmentAlias]] =
     RecruitmentAlias.selectClub(clubId)
 

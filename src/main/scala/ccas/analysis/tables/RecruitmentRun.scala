@@ -63,9 +63,18 @@ object RecruitmentRun {
       sql"SELECT $selectCols FROM recruitment_run WHERE run_id = $runId".query[RecruitmentRun].run().headOption
     }
 
-  def selectLatest(clubId: ClubId): ZIO[PostgresClient, SQLException, Option[RecruitmentRun]] =
+  /** The club's latest run or, with `aliasOption`, its latest under any version of the criteria of that name. */
+  def selectLatest(
+    clubId: ClubId,
+    aliasOption: Option[String]
+  ): ZIO[PostgresClient, SQLException, Option[RecruitmentRun]] =
     connectZIO {
-      sql"SELECT $selectCols FROM recruitment_run WHERE club_id = $clubId ORDER BY started_at DESC LIMIT 1"
+      sql"""SELECT $selectCols FROM recruitment_run
+            WHERE club_id = $clubId
+              AND ($aliasOption::text IS NULL OR criteria_id IN (
+                SELECT criteria_id FROM recruitment_alias WHERE club_id = $clubId AND alias = $aliasOption
+              ))
+            ORDER BY started_at DESC LIMIT 1"""
         .query[RecruitmentRun].run().headOption
     }
 
