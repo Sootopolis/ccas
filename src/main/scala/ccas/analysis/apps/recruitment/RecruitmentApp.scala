@@ -13,7 +13,7 @@ import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.club.{ApiClubMatches, ApiClubMembers}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
-import ccas.utils.{display, ProgressDisplay}
+import ccas.utils.{display, displayUtc, ProgressDisplay}
 import ccas.utils.client.ChessComClient
 import ccas.utils.errors.{safeMessage, ConflictException}
 import ccas.utils.sql.PostgresClient
@@ -77,7 +77,7 @@ object RecruitmentApp {
       now <- Clock.instant
       countedFrom = lookbackOption.map(_.start(now))
       alreadyInvited <- ZIO.foreach(countedFrom) { from =>
-        RecruitmentCandidate.selectInvitedSince(clubId, criteria.criteriaId, from = from, to = now)
+        RecruitmentCandidate.selectInvitedSince(clubId, aliasOption = None, from = from, to = now)
       }.map(_.getOrElse(Nil))
       effectiveTarget = (resolvedTarget - alreadyInvited.size) max 0
       runId <- RecruitmentRun.insert(
@@ -349,7 +349,7 @@ object RecruitmentApp {
         else { "" }
         for {
           names <- Player.selectDisplayNames(counted.map(_.playerId))
-          _     <- ZIO.logInfo(s"=== Invited since $from$without: ${counted.size} ===")
+          _     <- ZIO.logInfo(s"=== Invited by runs since $from$without: ${counted.size} ===")
           _     <- ZIO.foreachDiscard(counted.flatMap(c => names.get(c.playerId)))(name => ZIO.logInfo(s"  $name"))
         } yield ()
       }
@@ -440,15 +440,47 @@ object RecruitmentApp {
   /** A past run's report, read back from what the run stored. */
   def report(run: RecruitmentRun): RIO[PostgresClient, RecruitmentReport] =
     for {
-      invited        <- RecruitmentCandidate.selectInvitedByRun(run.runId)
+      invited   <- RecruitmentCandidate.selectInvitedByRun(run.runId)
+      lines     <- storedLines(run, invited.size)
+      usernames <- PlayerName.selectCurrentNamesOf(invited.map(_.playerId))
+    } yield RecruitmentReport(lines, usernames.map(Username.unwrap))
+
+  /** The [[report]] of the club's latest run or, with `aliasOption`, of its latest under the criteria of that name; `None`
+    * if there is no such run. With `lookbackOption`, it ends with everyone invited by runs started in that period, counted
+    * back from now and under those same criteria, in place of the run's own invites.
+    */
+  def latestReport(
+    clubId: ClubId,
+    aliasOption: Option[String],
+    lookbackOption: Option[Lookback]
+  ): RIO[PostgresClient, Option[RecruitmentReport]] =
+    RecruitmentRun.selectLatest(clubId, aliasOption).flatMap {
+      ZIO.foreach(_)(run => lookbackOption.fold(report(run))(periodReport(run, aliasOption, _)))
+    }
+
+  private def periodReport(
+    latest: RecruitmentRun,
+    aliasOption: Option[String],
+    lookback: Lookback
+  ): RIO[PostgresClient, RecruitmentReport] =
+    for {
+      ownInvited <- RecruitmentCandidate.selectInvitedByRun(latest.runId)
+      lines      <- storedLines(latest, ownInvited.size)
+      now        <- Clock.instant
+      from = lookback.start(now)
+      invited   <- RecruitmentCandidate.selectInvitedSince(latest.clubId, aliasOption, from = from, to = now)
+      usernames <- PlayerName.selectCurrentNamesOf(invited.map(_.playerId))
+      heading = s"Invited${RecruitmentCriteriaApp.under(aliasOption)} by runs since ${from.displayUtc}: ${invited.size}"
+    } yield RecruitmentReport(lines ++ List("", heading), usernames.map(Username.unwrap))
+
+  private def storedLines(run: RecruitmentRun, invitedCount: Int): RIO[PostgresClient, List[String]] =
+    for {
       evaluatedCount <- RecruitmentCandidate.selectCountByRun(run.runId)
       rejections     <- RecruitmentCandidate.selectRejectionCountsByRun(run.runId)
       // With no finds to set aside, every row the run left `Deferred`.
       heldCount <- RecruitmentCandidate.selectHeldCountByRun(run.runId, Nil)
-      usernames <- PlayerName.selectCurrentNamesOf(invited.map(_.playerId))
       inForce   <- CriteriaRecap.ofId(run.criteriaId)
-      lines = reportLines(run, inForce, invited.size, heldCount, evaluatedCount, rejections)
-    } yield RecruitmentReport(lines, usernames.map(Username.unwrap))
+    } yield reportLines(run, inForce, invitedCount, heldCount, evaluatedCount, rejections)
 
   // --- Match ref writing ---
 

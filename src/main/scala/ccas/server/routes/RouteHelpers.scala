@@ -1,6 +1,6 @@
 package ccas.server.routes
 
-import zio.{Cause, Task, UIO, ZIO}
+import zio.{Cause, IO, Task, UIO, ZIO}
 import zio.http.*
 import zio.json.{JsonDecoder, JsonEncoder}
 
@@ -15,6 +15,14 @@ object RouteHelpers {
   def parseJsonBody[T: JsonDecoder](req: Request): Task[T] =
     req.body.asString.flatMap { s =>
       ZIO.fromEither(summon[JsonDecoder[T]].decodeJson(s)).mapError(BadRequestException(_))
+    }
+
+  /** A query parameter that may be left out. A repeated one is refused rather than narrowed to its first. */
+  def optionalParam(req: Request, name: String): IO[BadRequestException, Option[String]] =
+    req.queryParams(name).toList match {
+      case Nil         => ZIO.none
+      case List(value) => ZIO.some(value)
+      case _           => ZIO.fail(BadRequestException(s"'$name' must be given only once"))
     }
 
   /** Route boundary error renderer; attach it to every route table with `.handleErrorRequestCauseZIO(renderError)`.

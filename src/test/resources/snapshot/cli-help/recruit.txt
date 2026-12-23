@@ -11,13 +11,15 @@ Options:
   --server <url>            Base URL of the ccas server (default
                             http://127.0.0.1:8080)
   --criteria <name>         Which of the club's named criteria to use (default:
-                            "default")
+                            "default"; with --report, any)
   --target <n>              Stop once N candidates have been found (at most 40)
-  --cumulative              Count everyone invited by runs started today (UTC)
-                            towards the target, and list them with the new
-                            invites
-  --lookback-hours <n>      Count earlier invites as --cumulative does, but from
-                            runs started in the last N hours (at most 168)
+  --cumulative              Count everyone invited by runs started today (UTC),
+                            under any criteria, towards the target, and list
+                            them with the new invites; with --report, list them
+                            after the latest run's report
+  --lookback-hours <n>      Count or list earlier invites as --cumulative does,
+                            but from runs started in the last N hours (at most
+                            168)
   --source-clubs <slugs>    Comma-separated club slugs to scout for candidates
   --time-limit-minutes <n>  Stop scouting after roughly N minutes (at most, and
                             by default, 30)
@@ -33,7 +35,9 @@ Options:
                             wl-copy); logs go to stderr. Auto-confirms invites
   --report                  Show a past run's criteria, counts, rejections and
                             invited usernames instead of scouting (the club's
-                            latest run, or the run id given as an argument)
+                            latest run, or the run id given as an argument);
+                            takes --criteria, --cumulative and --lookback-hours,
+                            but no other scouting option
   --no-progress             Don't render progress bars while following the job
                             (plain log lines only)
   -h, --help                Show this help

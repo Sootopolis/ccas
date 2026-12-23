@@ -74,7 +74,7 @@ object CliCommand {
   /** What a history crawl covers beyond the matches it has not seen. */
   final case class Crawl(full: Boolean, includeFinished: Boolean, refresh: Boolean, refreshMinHours: Option[Int])
 
-  /** Which criteria a scouting run judges by, where it looks, and when it stops. */
+  /** Which criteria a scouting run judges by, where it looks, and when it stops. A report reads some of these too. */
   final case class Scouting(
     criteriaNameOption: Option[String],
     target: Option[Int],
@@ -83,7 +83,28 @@ object CliCommand {
     sourceClubs: List[String],
     timeLimitMinutes: Option[Int],
     explore: Option[Boolean]
-  )
+  ) {
+
+    /** The options given that `--report` reads too, to pick what it covers. */
+    def coverage: List[String] = optionsGiven(
+      "--criteria"       -> criteriaNameOption.isDefined,
+      "--cumulative"     -> cumulative,
+      "--lookback-hours" -> lookbackHours.isDefined
+    )
+
+    /** The options given that mean nothing to `--report`. */
+    def scoutingOnly: List[String] = optionsGiven(
+      "--target"             -> target.isDefined,
+      "--source-clubs"       -> sourceClubs.nonEmpty,
+      "--time-limit-minutes" -> timeLimitMinutes.isDefined,
+      "--explore"            -> explore.contains(true),
+      "--no-explore"         -> explore.contains(false)
+    )
+  }
+
+  /** The names of those options that were given. */
+  private[cli] def optionsGiven(options: (String, Boolean)*): List[String] =
+    options.toList.collect { case (name, true) => name }
 
   /** A schedule's trigger as typed: an interval, or a cron expression with its zone and misfire policy. */
   final case class Trigger(
@@ -404,13 +425,14 @@ object CliCommand {
       name = "recruit",
       options = serverOpt(default) ++
         ((Options.text("criteria").withPseudoName("name").optional ??
-          s"Which of the club's named criteria to use (default: \"${RecruitmentAlias.Default}\")") ++
+          (s"Which of the club's named criteria to use (default: \"${RecruitmentAlias.Default}\"; with --report, " +
+            "any)")) ++
           (intOptAtLeast("target", 1) ?? s"Stop once N candidates have been found (at most ${JobCaps.MaxTarget})") ++
           (Options.boolean("cumulative") ??
-            ("Count everyone invited by runs started today (UTC) towards the target, " +
-              "and list them with the new invites")) ++
+            ("Count everyone invited by runs started today (UTC), under any criteria, towards the target, and list " +
+              "them with the new invites; with --report, list them after the latest run's report")) ++
           (intOptAtLeast("lookback-hours", 1) ??
-            ("Count earlier invites as --cumulative does, but from runs started in the last N hours " +
+            ("Count or list earlier invites as --cumulative does, but from runs started in the last N hours " +
               s"(at most ${JobCaps.MaxLookbackHours})")) ++
           sourceClubsOpt ++
           (intOptAtLeast("time-limit-minutes", 1) ??
@@ -422,7 +444,8 @@ object CliCommand {
             "(e.g. wl-copy); logs go to stderr. Auto-confirms invites")) ++
         (Options.boolean("report") ??
           ("Show a past run's criteria, counts, rejections and invited usernames instead of scouting " +
-            "(the club's latest run, or the run id given as an argument)")) ++
+            "(the club's latest run, or the run id given as an argument); takes --criteria, --cumulative and " +
+            "--lookback-hours, but no other scouting option")) ++
         noProgressOpt,
       args = (Args.integer("run-id") ?? "With --report, the run id to show (default: the club's latest run)")
         .mapOrFail(int32("run-id", _))

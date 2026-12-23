@@ -119,12 +119,12 @@ object RecruitmentCandidate {
             ORDER BY rc.evaluated_at DESC LIMIT 1""".query[RecruitmentCandidate].run().headOption
     }
 
-  /** Everyone invited by the club's runs that started from `from` to `to`, both included, under the criteria named as
-    * `criteriaId` is, whichever version each run used.
+  /** Everyone invited by the club's runs that started from `from` to `to`, both included. With `aliasOption`, only by
+    * those under the criteria of that name, whichever version each run used.
     */
   def selectInvitedSince(
     clubId: ClubId,
-    criteriaId: Long,
+    aliasOption: Option[String],
     from: Instant,
     to: Instant
   ): ZIO[PostgresClient, SQLException, List[RecruitmentCandidate]] =
@@ -133,11 +133,10 @@ object RecruitmentCandidate {
       // player — the latest invite wins — and leads ORDER BY with player_id so the output stays ascending.
       sql"""SELECT DISTINCT ON (rc.player_id) $selectColsRc FROM recruitment_candidate rc
             JOIN recruitment_run rr ON rc.run_id = rr.run_id
-            WHERE rr.club_id = $clubId AND rr.criteria_id IN (
-              SELECT version.criteria_id FROM recruitment_alias named
-              JOIN recruitment_alias version ON version.club_id = named.club_id AND version.alias = named.alias
-              WHERE named.club_id = $clubId AND named.criteria_id = $criteriaId
-            )
+            WHERE rr.club_id = $clubId
+              AND ($aliasOption::text IS NULL OR rr.criteria_id IN (
+                SELECT criteria_id FROM recruitment_alias WHERE club_id = $clubId AND alias = $aliasOption
+              ))
               AND rr.started_at >= $from AND rr.started_at <= $to
               AND rc.outcome = ${CandidateOutcome.Invited}
             ORDER BY rc.player_id, rc.evaluated_at DESC, rc.run_id DESC"""
@@ -145,11 +144,12 @@ object RecruitmentCandidate {
     }
 
   /** The invites `run` counts, as they stand now: its own and, for a cumulative run, those [[selectInvitedSince]] finds
-    * from `countedFrom` to its start, including any confirmed only after this run set its target.
+    * from `countedFrom` to its start, including any confirmed only after this run set its target. Those are counted
+    * whatever criteria they passed, since the operator enters every name on the same invitation page (#714).
     */
   def selectCountedBy(run: RecruitmentRun): ZIO[PostgresClient, SQLException, List[RecruitmentCandidate]] =
     run.countedFrom match {
-      case Some(from) => selectInvitedSince(run.clubId, run.criteriaId, from = from, to = run.startedAt)
+      case Some(from) => selectInvitedSince(run.clubId, aliasOption = None, from = from, to = run.startedAt)
       case None       => selectInvitedByRun(run.runId)
     }
 

@@ -153,12 +153,12 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
         // persistCandidateResults once its full filter chain (stats / clubs / etc.) completes,
         // and that finishing time is what flakes under load. The run row is inserted before any
         // API call, so selectLatest is Some by the time reached.await returns.
-        runId <- RecruitmentRun.selectLatest(clubId).map(_.get.runId)
+        runId <- RecruitmentRun.selectLatest(clubId, None).map(_.get.runId)
         _ <- RecruitmentCandidate.selectByRun(runId)
           .repeat(Schedule.spaced(20.millis) && Schedule.recurUntil[List[RecruitmentCandidate]](_.nonEmpty))
           .timeoutFail(new RuntimeException("no candidate persisted before interrupt"))(5.seconds)
         _      <- fiber.interrupt
-        latest <- RecruitmentRun.selectLatest(clubId)
+        latest <- RecruitmentRun.selectLatest(clubId, None)
         cands  <- RecruitmentCandidate.selectByRun(runId)
         deferred = cands.filter(_.outcome == CandidateOutcome.Deferred)
       } yield assertTrue(

@@ -122,7 +122,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         criteriaId <- seedCriteria(makeCriteria())
         _          <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         runId2     <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t1, None, None, None)
-        latest     <- RecruitmentRun.selectLatest(clubId)
+        latest     <- RecruitmentRun.selectLatest(clubId, None)
       } yield assertTrue(
         latest.isDefined,
         latest.get.runId == runId2
@@ -198,7 +198,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         criteriaId <- seedCriteria(makeCriteria())
         _          <- runInviting(clubId, criteriaId, noon.minusSeconds(120), pid0, pid1)
         laterRun   <- runInviting(clubId, criteriaId, noon, pid0, pid2)
-        invited    <- RecruitmentCandidate.selectInvitedSince(clubId, criteriaId, from = midnight, to = noon)
+        invited    <- RecruitmentCandidate.selectInvitedSince(clubId, None, from = midnight, to = noon)
       } yield assertTrue(
         invited.map(_.playerId) == List(pid0, pid1, pid2),
         invited.find(_.playerId == pid0).exists(_.runId == laterRun)
@@ -213,10 +213,12 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _          <- runInviting(clubId, criteriaId, midnight, pid1)
         _          <- runInviting(clubId, criteriaId, noon, pid2)
         _          <- runInviting(clubId, criteriaId, noon.plusMillis(1), pid3)
-        invited    <- RecruitmentCandidate.selectInvitedSince(clubId, criteriaId, from = midnight, to = noon)
+        invited    <- RecruitmentCandidate.selectInvitedSince(clubId, None, from = midnight, to = noon)
       } yield assertTrue(invited.map(_.playerId) == List(pid1, pid2))
     },
-    test("invites under an earlier version of the same criteria count, and other criteria's or another club's don't") {
+    test(
+      "invites under any of the club's criteria count, or under every version of one named, and never another club's"
+    ) {
       for {
         _         <- seedDb
         _         <- Club.upsert(Club(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club", None, None, None))
@@ -229,8 +231,23 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         _         <- runInviting(clubId, current, noon, pid1)
         _         <- runInviting(clubId, others, noon, pid2)
         _         <- runInviting(sourceClubId, elsewhere, noon, pid3)
-        invited   <- RecruitmentCandidate.selectInvitedSince(clubId, current, from = midnight, to = noon)
-      } yield assertTrue(invited.map(_.playerId) == List(pid0, pid1))
+        all       <- RecruitmentCandidate.selectInvitedSince(clubId, None, from = midnight, to = noon)
+        named     <- RecruitmentCandidate.selectInvitedSince(clubId, Some("default"), from = midnight, to = noon)
+      } yield assertTrue(all.map(_.playerId) == List(pid0, pid1, pid2), named.map(_.playerId) == List(pid0, pid1))
+    },
+    test("the latest run under named criteria is the latest under any version of them") {
+      for {
+        _       <- seedDb
+        earlier <- seedCriteria(makeCriteria())
+        _       <- seedCriteria(makeCriteria())
+        others  <- seedNamedCriteria(clubId, "other", makeCriteria())
+        _       <- runInviting(clubId, earlier, midnight)
+        latest  <- runInviting(clubId, earlier, noon)
+        other   <- runInviting(clubId, others, noon.plusSeconds(60))
+        overall <- RecruitmentRun.selectLatest(clubId, None)
+        named   <- RecruitmentRun.selectLatest(clubId, Some("default"))
+        unknown <- RecruitmentRun.selectLatest(clubId, Some("no-such"))
+      } yield assertTrue(overall.exists(_.runId == other), named.exists(_.runId == latest), unknown.isEmpty)
     },
     test("CandidateOutcome enum round-trip for all variants") {
       val enumPids = CandidateOutcome.values.toList.zipWithIndex.map((_, i) => PlayerId.wrap(250L + i))
@@ -514,7 +531,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       } yield assertTrue(
         // Run A's find counts towards the target, leaving run B two to find.
         runB.target.contains(2),
-        total == List(s"=== Invited since $midnight: 2 ===", "  candidate-a", "  candidate-b")
+        total == List(s"=== Invited by runs since $midnight: 2 ===", "  candidate-a", "  candidate-b")
       )
     }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
     test("a cumulative run that crosses midnight lists its own invites under the day it started") {
@@ -536,7 +553,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         }
         total <- loggedTotal
       } yield assertTrue(
-        total == List(s"=== Invited since $midnight: 2 ===", "  candidate-a", "  candidate-b")
+        total == List(s"=== Invited by runs since $midnight: 2 ===", "  candidate-a", "  candidate-b")
       )
     }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
     test("a run after midnight with lookback hours counts the invites made before it") {
@@ -557,7 +574,28 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         runB.target.contains(2),
         counted.map(_.playerId) == List(PlayerId(200), PlayerId(201)),
         logged.contains("Already invited since 2026-11-18T20:00:00Z: 1, effective target: 2"),
-        logged.contains("=== Invited since 2026-11-18T20:00:00Z: 2 ===")
+        logged.contains("=== Invited by runs since 2026-11-18T20:00:00Z: 2 ===")
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
+    test("a cumulative run counts invites made under other criteria towards its target, and lists them") {
+      for {
+        _       <- seedDb
+        _       <- seedCriteria(makeCriteria())
+        others  <- seedNamedCriteria(clubId, "other", makeCriteria())
+        _       <- seedPlayer(pid2)
+        _       <- runInviting(clubId, others, noon.minusSeconds(60), pid2)
+        clientA <- fakeChessComClient(cumulativeResponses("candidate-a", 200))
+        run <- ZIO.withClock(SettableClock(new AtomicReference(noon))) {
+          recruitFromSource(clientA, Some(Lookback.Today))
+        }
+        total <- loggedTotal
+      } yield assertTrue(
+        run.target.contains(2),
+        total == List(
+          s"=== Invited by runs since $midnight: 2 ===",
+          "  candidate-a",
+          s"  player_${PlayerId.unwrap(pid2)}"
+        )
       )
     }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
     test("a cumulative run passes over the players it already counts, whom any other run may find again") {
@@ -639,7 +677,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
         total  <- loggedTotal
       } yield assertTrue(
         logged.contains("Found, not yet invited: 1"),
-        total == List(s"=== Invited since $midnight, without this run's finds: 1 ===", "  candidate-a")
+        total == List(s"=== Invited by runs since $midnight, without this run's finds: 1 ===", "  candidate-a")
       )
     }.provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default),
     test("a recruit run logs its criteria before evaluating anyone") {
@@ -823,8 +861,52 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
           "  excludeSourceAdmins  yes  not an admin of a club being scouted"
         )
       )
+    },
+    test("a period report ends with everyone invited in the period, below the latest run's own figures") {
+      for {
+        _          <- seedDb
+        _          <- ZIO.foreachDiscard(List(pid0, pid1, pid2))(seedPlayer)
+        criteriaId <- seedCriteria(makeCriteria())
+        others     <- seedNamedCriteria(clubId, "other", makeCriteria())
+        _          <- runInviting(clubId, others, noon.minusSeconds(120), pid0)
+        _          <- runInviting(clubId, criteriaId, noon.minusSeconds(60), pid1, pid2)
+        plain      <- RecruitmentApp.latestReport(clubId, None, None).someOrFailException
+        all        <- periodReportAt(noon, None, Lookback.Today)
+        named      <- periodReportAt(noon, Some("other"), Lookback.Today)
+      } yield assertTrue(
+        plain.lines.contains("Evaluated: 2 | Invited: 2"),
+        all.lines == plain.lines ++ List("", "Invited by runs since 2026-11-18 00:00 UTC: 3"),
+        all.usernames == List(pid0, pid1, pid2).map(pid => s"player_${PlayerId.unwrap(pid)}"),
+        named.lines.contains("Evaluated: 1 | Invited: 1"),
+        named.lines.last == "Invited under \"other\" by runs since 2026-11-18 00:00 UTC: 1",
+        named.usernames == List(s"player_${PlayerId.unwrap(pid0)}")
+      )
+    },
+    test("a period report counts back from now, so one with no invites lists nobody, even if the latest run has some") {
+      val nextMorning = Instant.parse("2026-11-19T08:00:00Z")
+      for {
+        _          <- seedDb
+        _          <- seedPlayer(pid0)
+        criteriaId <- seedCriteria(makeCriteria())
+        _          <- runInviting(clubId, criteriaId, noon, pid0)
+        today      <- periodReportAt(nextMorning, None, Lookback.Today)
+        short      <- periodReportAt(nextMorning, None, Lookback.Hours(19))
+        long       <- periodReportAt(nextMorning, None, Lookback.Hours(20))
+      } yield assertTrue(
+        today.lines.contains("Evaluated: 1 | Invited: 1"),
+        today.lines.last == "Invited by runs since 2026-11-19 00:00 UTC: 0",
+        today.usernames.isEmpty,
+        short.usernames.isEmpty,
+        long.lines.last == "Invited by runs since 2026-11-18 12:00 UTC: 1",
+        long.usernames == List(s"player_${PlayerId.unwrap(pid0)}")
+      )
     }
   )
+
+  private def periodReportAt(now: Instant, aliasOption: Option[String], lookback: Lookback) =
+    ZIO.withClock(SettableClock(new AtomicReference(now))) {
+      RecruitmentApp.latestReport(clubId, aliasOption, Some(lookback)).someOrFailException
+    }
 
   // ==========================================================================
   // Suite: Match ref writing
@@ -966,7 +1048,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
   /** The heading a cumulative run logs over everyone it counts, then the names under it. */
   private def loggedTotal: UIO[List[String]] =
     ZTestLogger.logOutput.map { entries =>
-      val total = entries.map(_.message()).toList.dropWhile(!_.startsWith("=== Invited since"))
+      val total = entries.map(_.message()).toList.dropWhile(!_.startsWith("=== Invited by runs since"))
       total.take(1) ++ total.drop(1).takeWhile(_.startsWith("  "))
     }
 
