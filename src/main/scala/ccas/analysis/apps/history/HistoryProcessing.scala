@@ -73,8 +73,7 @@ private[history] object HistoryProcessing {
                         clubSlug = ctx.clubSlug,
                         playerId = dp.playerId,
                         username = dp.username,
-                        excludeMatchIds = excludeMatchIds,
-                        unchangedCounter = ctx.seedPlayerMatchesUnchanged
+                        excludeMatchIds = excludeMatchIds
                       )
                       .catchAll { error =>
                         ZIO.logWarning(s"  ${dp.username}: failed to seed — ${error.safeMessage}")
@@ -126,8 +125,9 @@ private[history] object HistoryProcessing {
             for {
               _         <- ctx.matchesAborted.update(_ + 1)
               abortedAt <- Clock.instant
-              // markAborted=0 → no club_match row (orphan ref from a /matches list); just drop the pending entry
-              // so we stop re-attempting. Orphan-skip-table handling is out of scope (covered by #3 option 2).
+              // markAborted=0 → no club_match row (orphan ref from a /matches list); just drop the pending entry.
+              // A list that still names it queues it again next run. Orphan-skip-table handling is out of scope
+              // (covered by #3 option 2).
               _ <- withTransaction {
                 ClubMatch.markAborted(pm.matchId, abortedAt) *>
                   HistoryPendingMatch.delete(ctx.clubId, pm.matchId, pm.isLive)
@@ -802,19 +802,17 @@ private[history] object HistoryProcessing {
 
   def readStats(ctx: ProcessingContext): UIO[RunStats] =
     for {
-      matchesProcessed           <- ctx.matchesProcessed.get
-      matchesFailed              <- ctx.matchesFailed.get
-      matchesReadFromBoards      <- ctx.matchesReadFromBoards.get
-      matchesAborted             <- ctx.matchesAborted.get
-      matchesUnidentified        <- ctx.matchesUnidentified.get
-      matchesBoardsUpdated       <- ctx.matchesBoardsUpdated.get
-      playersDiscovered          <- ctx.playersDiscovered.get
-      playersKnown               <- ctx.playersKnown.get
-      playersFailed              <- ctx.playersFailed.get
-      waveCount                  <- ctx.wavesStarted.get
-      refreshMatchUnchanged      <- ctx.refreshMatchUnchanged.get
-      seedClubMatchesUnchanged   <- ctx.seedClubMatchesUnchanged.get
-      seedPlayerMatchesUnchanged <- ctx.seedPlayerMatchesUnchanged.get
+      matchesProcessed      <- ctx.matchesProcessed.get
+      matchesFailed         <- ctx.matchesFailed.get
+      matchesReadFromBoards <- ctx.matchesReadFromBoards.get
+      matchesAborted        <- ctx.matchesAborted.get
+      matchesUnidentified   <- ctx.matchesUnidentified.get
+      matchesBoardsUpdated  <- ctx.matchesBoardsUpdated.get
+      playersDiscovered     <- ctx.playersDiscovered.get
+      playersKnown          <- ctx.playersKnown.get
+      playersFailed         <- ctx.playersFailed.get
+      waveCount             <- ctx.wavesStarted.get
+      refreshMatchUnchanged <- ctx.refreshMatchUnchanged.get
     } yield RunStats(
       matchesProcessed = matchesProcessed,
       matchesFailed = matchesFailed,
@@ -826,8 +824,6 @@ private[history] object HistoryProcessing {
       playersKnown = playersKnown,
       playersFailed = playersFailed,
       waveCount = waveCount,
-      refreshMatchUnchanged = refreshMatchUnchanged,
-      seedClubMatchesUnchanged = seedClubMatchesUnchanged,
-      seedPlayerMatchesUnchanged = seedPlayerMatchesUnchanged
+      refreshMatchUnchanged = refreshMatchUnchanged
     )
 }

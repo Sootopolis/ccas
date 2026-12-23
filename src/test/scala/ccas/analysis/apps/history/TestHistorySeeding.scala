@@ -351,15 +351,14 @@ object TestHistorySeeding extends ZIOSpecDefault {
       // Request-counting fake: records every URL path. The /pub/player/$user/matches route is the only one
       // seedFromMemberMatches actually fans out across; serve an empty list so seeding completes cleanly.
       for {
-        _            <- clearTables
-        _            <- Club.upsert(Club(clubId, t0, clubSlug, "Nameless test", None, None, None))
-        _            <- Player.writeBatch(inserted = List(activePlayer, nameless), updated = Nil)
-        _            <- Player.insertIfNew(taker)
-        _            <- ClubMember.insertBatch(members)
-        memberNames  <- PlayerName.selectCurrentNames(members.map(_.playerId))
-        unchangedRef <- Ref.make(0)
-        progressRef  <- Ref.make(HistoryUtils.MemberSeedResult.empty)
-        requested    <- Ref.make(Chunk.empty[String])
+        _           <- clearTables
+        _           <- Club.upsert(Club(clubId, t0, clubSlug, "Nameless test", None, None, None))
+        _           <- Player.writeBatch(inserted = List(activePlayer, nameless), updated = Nil)
+        _           <- Player.insertIfNew(taker)
+        _           <- ClubMember.insertBatch(members)
+        memberNames <- PlayerName.selectCurrentNames(members.map(_.playerId))
+        progressRef <- Ref.make(HistoryUtils.MemberSeedResult.empty)
+        requested   <- Ref.make(Chunk.empty[String])
         routes: Routes[Any, Response] = Routes(
           Method.GET / "pub" / "player" / string("username") / "matches" -> handler { (username: String, _: Request) =>
             requested.update(_ :+ username).as(Response.json(emptyPlayerMatchesJson))
@@ -377,7 +376,6 @@ object TestHistorySeeding extends ZIOSpecDefault {
           queriedIds = Set.empty,
           memberNames = memberNames,
           excludeMatchIds = Set.empty,
-          unchangedPlayerCounter = unchangedRef,
           progress = progressRef
         )
         fetchedUsernames <- requested.get
@@ -404,14 +402,13 @@ object TestHistorySeeding extends ZIOSpecDefault {
         }
       )
       for {
-        _            <- clearTables
-        _            <- Club.upsert(Club(clubId, t0, clubSlug, "Counted test", None, None, None))
-        _            <- Player.writeBatch(inserted = List(fine, broken, earlier), updated = Nil)
-        _            <- ClubMember.insertBatch(members)
-        memberNames  <- PlayerName.selectCurrentNames(members.map(_.playerId))
-        unchangedRef <- Ref.make(0)
-        progressRef  <- Ref.make(HistoryUtils.MemberSeedResult.empty)
-        client       <- TestChessComClientSupport.fakeClient(routes)
+        _           <- clearTables
+        _           <- Club.upsert(Club(clubId, t0, clubSlug, "Counted test", None, None, None))
+        _           <- Player.writeBatch(inserted = List(fine, broken, earlier), updated = Nil)
+        _           <- ClubMember.insertBatch(members)
+        memberNames <- PlayerName.selectCurrentNames(members.map(_.playerId))
+        progressRef <- Ref.make(HistoryUtils.MemberSeedResult.empty)
+        client      <- TestChessComClientSupport.fakeClient(routes)
         result <- HistorySeeding.seedFromMemberMatches(
           client = client,
           clubId = clubId,
@@ -420,7 +417,6 @@ object TestHistorySeeding extends ZIOSpecDefault {
           queriedIds = Set(earlier.playerId),
           memberNames = memberNames,
           excludeMatchIds = Set.empty,
-          unchangedPlayerCounter = unchangedRef,
           progress = progressRef
         )
       } yield assertTrue(result == HistoryUtils.MemberSeedResult(seeded = 0, queried = 1, failed = 1, skipped = 1))

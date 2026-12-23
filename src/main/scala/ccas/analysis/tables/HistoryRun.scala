@@ -22,8 +22,6 @@ final case class HistoryRun(
   playersDiscovered: Option[Int],
   @SqlName("job_run_id") jobRunIdOption: Option[JobRunId],
   refreshMatchUnchanged: Int,
-  seedClubMatchesUnchanged: Int,
-  seedPlayerMatchesUnchanged: Int,
   abortedMatches: Int
 ) derives DbCodec
 
@@ -40,10 +38,8 @@ object HistoryRun {
               matches_processed  INT,
               players_discovered INT,
               job_run_id   TEXT,
-              refresh_match_unchanged        INT NOT NULL DEFAULT 0,
-              seed_club_matches_unchanged    INT NOT NULL DEFAULT 0,
-              seed_player_matches_unchanged  INT NOT NULL DEFAULT 0,
-              aborted_matches                INT NOT NULL DEFAULT 0
+              refresh_match_unchanged INT NOT NULL DEFAULT 0,
+              aborted_matches         INT NOT NULL DEFAULT 0
             )""".update.run()
       sql"""CREATE INDEX IF NOT EXISTS idx_history_run_club_started
             ON history_run (club_id, started_at DESC)""".update.run()
@@ -67,8 +63,6 @@ object HistoryRun {
     matchesProcessed: Int,
     playersDiscovered: Int,
     refreshMatchUnchanged: Int,
-    seedClubMatchesUnchanged: Int,
-    seedPlayerMatchesUnchanged: Int,
     abortedMatches: Int
   ): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
@@ -77,8 +71,6 @@ object HistoryRun {
                 matches_processed = $matchesProcessed,
                 players_discovered = $playersDiscovered,
                 refresh_match_unchanged = $refreshMatchUnchanged,
-                seed_club_matches_unchanged = $seedClubMatchesUnchanged,
-                seed_player_matches_unchanged = $seedPlayerMatchesUnchanged,
                 aborted_matches = $abortedMatches
             WHERE run_id = $runId""".update.run()
     }

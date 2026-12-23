@@ -72,7 +72,10 @@ object FetchResult {
     override def map[B](f: Nothing => B): FetchResult[B] = this
   }
 
-  /** The cache-hit variants, which differ only in how the layer concluded "unchanged". */
+  /** The cache-hit variants, which differ only in how the layer concluded "unchanged". It means the shared cache already
+    * held this body, whichever job fetched it, not that this caller has read it. To skip work on it, compare `bodyId`'s
+    * hash with one the caller recorded when it did the work (`docs/adr/0007-response-caching-in-postgres.md`).
+    */
   sealed trait Unchanged[+T] extends FetchResult[T] {
     def bodyId: ApiResponseBodyId
 

@@ -7,6 +7,7 @@ import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.tables.{Club, ClubMatch, HistoryPendingMatch, Tables}
+import ccas.api.club.ApiClubMatches
 import ccas.api.misc.enums.{ClubMatchStatus, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug}
 import ccas.utils.ProgressDisplay
@@ -90,7 +91,7 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
     testSeedsNewAlongsideKnown,
     testEmptyMatchesListSeedsNothing,
     testApiFetchErrorReturnsZero,
-    testUnchangedResponseSkipsPipeline
+    testReadsAListAnotherJobCached
   ).provideShared(
     FreshSchemaLayer("test_seed_club", Tables.ensureTables)
   ) @@ TestAspect.sequential
@@ -98,13 +99,12 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
   private def testSkipsKnownMatches = test("returns 0 and seeds nothing when all matches are already known") {
     val json = apiClubMatchesJson(List(1001, 1002))
     for {
-      _       <- Club.upsert(club)
-      _       <- Club.upsert(opponentClub)
-      _       <- ClubMatch.upsert(clubMatchRow(1001))
-      _       <- ClubMatch.upsert(clubMatchRow(1002))
-      client  <- fakeChessComClient(json)
-      skipCtr <- Ref.make(0)
-      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug, skipCtr)
+      _      <- Club.upsert(club)
+      _      <- Club.upsert(opponentClub)
+      _      <- ClubMatch.upsert(clubMatchRow(1001))
+      _      <- ClubMatch.upsert(clubMatchRow(1002))
+      client <- fakeChessComClient(json)
+      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
         .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
       pending <- HistoryPendingMatch.selectClub(clubId)
     } yield assertTrue(count == 0, pending.isEmpty)
@@ -113,11 +113,10 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
   private def testSeedsAllWhenNoneKnown = test("seeds all matches when none are in club_match") {
     val json = apiClubMatchesJson(List(2001, 2002, 2003))
     for {
-      _       <- Club.upsert(club)
-      _       <- Club.upsert(opponentClub)
-      client  <- fakeChessComClient(json)
-      skipCtr <- Ref.make(0)
-      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug, skipCtr)
+      _      <- Club.upsert(club)
+      _      <- Club.upsert(opponentClub)
+      client <- fakeChessComClient(json)
+      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
         .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
       pending <- HistoryPendingMatch.selectClub(clubId)
       _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
@@ -130,12 +129,11 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
   private def testSeedsNewAlongsideKnown = test("seeds only new matches when some are already known") {
     val json = apiClubMatchesJson(List(3001, 3002, 3003))
     for {
-      _       <- Club.upsert(club)
-      _       <- Club.upsert(opponentClub)
-      _       <- ClubMatch.upsert(clubMatchRow(3001))
-      client  <- fakeChessComClient(json)
-      skipCtr <- Ref.make(0)
-      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug, skipCtr)
+      _      <- Club.upsert(club)
+      _      <- Club.upsert(opponentClub)
+      _      <- ClubMatch.upsert(clubMatchRow(3001))
+      client <- fakeChessComClient(json)
+      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
         .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
       pending <- HistoryPendingMatch.selectClub(clubId)
       _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
@@ -148,10 +146,9 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
   private def testEmptyMatchesListSeedsNothing = test("returns 0 when API returns empty match lists") {
     val json = apiClubMatchesJson(Nil)
     for {
-      _       <- Club.upsert(club)
-      client  <- fakeChessComClient(json)
-      skipCtr <- Ref.make(0)
-      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug, skipCtr)
+      _      <- Club.upsert(club)
+      client <- fakeChessComClient(json)
+      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
         .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
       pending <- HistoryPendingMatch.selectClub(clubId)
     } yield assertTrue(count == 0, pending.isEmpty)
@@ -168,39 +165,33 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
 
   private def testApiFetchErrorReturnsZero = test("returns 0 when API fetch fails") {
     for {
-      _       <- Club.upsert(club)
-      client  <- fakeChessComClientError
-      skipCtr <- Ref.make(0)
-      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug, skipCtr)
+      _      <- Club.upsert(club)
+      client <- fakeChessComClientError
+      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
         .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
     } yield assertTrue(count == 0)
   }
 
-  private def testUnchangedResponseSkipsPipeline =
-    test("second call with unchanged response skips the insert pipeline and increments skip counter") {
+  private def testReadsAListAnotherJobCached =
+    test("a club's list another job cached is read, and its new matches queued") {
       val json = apiClubMatchesJson(List(4001, 4002))
       for {
         _       <- Club.upsert(club)
         _       <- Club.upsert(opponentClub)
+        _       <- ClubMatch.upsert(clubMatchRow(4001))
         counter <- Ref.make(0)
-        skipCtr <- Ref.make(0)
         client  <- fakeChessComClientCounting(json, counter)
-        first <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug, skipCtr)
+        // Another job's fetch: the list is in the cache before History first asks for it.
+        _ <- client.get[ApiClubMatches](ApiClubMatches.getUrl(clubSlug))
+        count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
           .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
-        pendingAfterFirst <- HistoryPendingMatch.selectClub(clubId)
-        // Clear the pending rows so the second call's skip shows up as "stayed empty" rather than "didn't add new".
-        _ <- ZIO.foreachDiscard(pendingAfterFirst)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
-        second <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug, skipCtr)
-          .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
-        pendingAfterSecond <- HistoryPendingMatch.selectClub(clubId)
-        netCalls           <- counter.get
-        skipCount          <- skipCtr.get
+        pending  <- HistoryPendingMatch.selectClub(clubId)
+        _        <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
+        netCalls <- counter.get
       } yield assertTrue(
-        first == 2,
-        second == 0,
-        pendingAfterSecond.isEmpty, // unchanged branch took `ZIO.succeed(0)` — no re-insert
-        netCalls == 1,              // within max-age → Fresh; second call never hit the route
-        skipCount == 1              // exactly the second (Fresh) call recorded a skip
+        count == 1,
+        pending.map(_.matchId) == List(ClubMatchId(4002)),
+        netCalls == 1 // within max-age, so History's own read came from the cache
       )
     }
 }

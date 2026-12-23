@@ -167,24 +167,16 @@ private[history] object HistorySeeding {
       isLive = false
     )
 
-  /** Fetches the club's match listing endpoint and inserts any not-yet-known match IDs as pending. Unchanged
-    * responses skip the select-known-ids + filter + insert pipeline entirely — the listing can only grow, so an
-    * unchanged response means no new matches.
+  /** Fetches the club's match listing endpoint and inserts any not-yet-known match IDs as pending. A listing the cache
+    * already held is read all the same: another job may have put it there, unread by us (#684).
     */
   private[history] def seedFromClubMatches(
     client: ChessComClient,
     clubId: ClubId,
-    clubSlug: ClubSlug,
-    unchangedCounter: Ref[Int]
+    clubSlug: ClubSlug
   ): RIO[ProgressDisplay & PostgresClient, Int] = {
     def fetch(slug: ClubSlug): RIO[PostgresClient, Int] =
-      client.getResult[ApiClubMatches](ApiClubMatches.getUrl(slug))
-        .flatMap {
-          _.foldPresentZIO(
-            ifUnchanged = _ => unchangedCounter.update(_ + 1).as(0),
-            ifChanged = changed => insertPendingFromClubMatches(clubId, changed.value)
-          )
-        }
+      client.get[ApiClubMatches](ApiClubMatches.getUrl(slug)).flatMap(insertPendingFromClubMatches(clubId, _))
     fetch(clubSlug)
       .withClubSlugRenameRecovery(client, clubSlug, Some(clubId))(fetch)
       .catchAll { error =>
@@ -223,7 +215,6 @@ private[history] object HistorySeeding {
     queriedIds: Set[PlayerId],
     memberNames: Map[PlayerId, Username],
     excludeMatchIds: Set[ClubMatchId],
-    unchangedPlayerCounter: Ref[Int],
     progress: Ref[MemberSeedResult]
   ): RIO[ProgressDisplay & PostgresClient, MemberSeedResult] =
     for {
@@ -244,8 +235,7 @@ private[history] object HistorySeeding {
               clubSlug = clubSlug,
               playerId = playerId,
               username = username,
-              excludeMatchIds = excludeMatchIds,
-              unchangedCounter = unchangedPlayerCounter
+              excludeMatchIds = excludeMatchIds
             )
               .foldZIO(
                 error =>
@@ -294,25 +284,25 @@ private[history] object HistorySeeding {
     insertPendingMatches(all).as(all.size)
   }
 
+  /** Queues `clubId`'s matches from the player's match list, then records that the list was read for that club, which
+    * keeps later runs from asking for it. So it is read even if the cache already held it: another job, or a run for
+    * another club, may have put it there (#684).
+    */
   def seedMatchesForPlayer(
     client: ChessComClient,
     clubId: ClubId,
     clubSlug: ClubSlug,
     playerId: PlayerId,
     username: Username,
-    excludeMatchIds: Set[ClubMatchId],
-    unchangedCounter: Ref[Int]
+    excludeMatchIds: Set[ClubMatchId]
   ): RIO[PostgresClient, Int] = {
-    // Records that `playerId`'s matches were queried for `clubId`.
-    val stamp = Clock.instant.flatMap(now => HistoryMemberQuery.upsert(HistoryMemberQuery(clubId, playerId, now))).unit
     def fetch(uname: Username): RIO[PostgresClient, Int] =
-      client.getResult[ApiPlayerMatches](ApiPlayerMatches.getUrl(uname)).flatMap {
-        _.foldPresentZIO(
-          ifUnchanged = _ => unchangedCounter.update(_ + 1) *> stamp.as(0),
-          ifChanged =
-            changed => seedMatchesFromPlayerMatches(clubId, clubSlug, excludeMatchIds, changed.value).zipLeft(stamp)
-        )
-      }
+      for {
+        playerMatches <- client.get[ApiPlayerMatches](ApiPlayerMatches.getUrl(uname))
+        seeded        <- seedMatchesFromPlayerMatches(clubId, clubSlug, excludeMatchIds, playerMatches)
+        queriedAt     <- Clock.instant
+        _             <- HistoryMemberQuery.upsert(HistoryMemberQuery(clubId, playerId, queriedAt))
+      } yield seeded
     fetch(username).withPlayerRenameRecovery(client, username, playerId)(fetch)
   }
 

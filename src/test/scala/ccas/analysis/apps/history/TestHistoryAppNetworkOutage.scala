@@ -37,12 +37,11 @@ object TestHistoryAppNetworkOutage extends ZIOSpecDefault {
       val member   = ClubMember.joined(clubId = clubId, playerId = pid, since = t0)
       val player   = Player(pid, t0, username, PlayerStatusCategory.Active, None, t0)
       for {
-        _            <- Club.upsert(Club(clubId, t0, clubSlug, "Outage test", None, None, None))
-        _            <- Player.insertIfNew(player)
-        _            <- ClubMember.insertBatch(List(member))
-        unchangedRef <- Ref.make(0)
-        progressRef  <- Ref.make(HistoryUtils.MemberSeedResult.empty)
-        client       <- TestChessComClientSupport.networkDownClient
+        _           <- Club.upsert(Club(clubId, t0, clubSlug, "Outage test", None, None, None))
+        _           <- Player.insertIfNew(player)
+        _           <- ClubMember.insertBatch(List(member))
+        progressRef <- Ref.make(HistoryUtils.MemberSeedResult.empty)
+        client      <- TestChessComClientSupport.networkDownClient
         exit <- HistorySeeding
           .seedFromMemberMatches(
             client = client,
@@ -52,7 +51,6 @@ object TestHistoryAppNetworkOutage extends ZIOSpecDefault {
             queriedIds = Set.empty,
             memberNames = Map(pid -> username),
             excludeMatchIds = Set.empty,
-            unchangedPlayerCounter = unchangedRef,
             progress = progressRef
           )
           .exit
