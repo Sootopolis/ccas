@@ -107,9 +107,65 @@ class CheckDocs(unittest.TestCase):
     def test_a_link_inside_inline_code_is_not_checked(self):
         self.assertPasses({'docs/a.md': 'Write `[b](missing.md)` for a link.\n'})
 
+    def test_a_link_inside_a_code_fence_is_not_checked(self):
+        self.assertPasses({'docs/a.md': '```\n[b](missing.md)\n```\n'})
+        self.assertFails({'docs/a.md': '```\ncode\n```\n\n[b](missing.md)\n'}, 'unresolved link -> missing.md')
+
+    def test_a_fence_closes_only_on_a_bare_marker_as_long_as_its_opener(self):
+        example, broken = '[x](example.md)\n', '\n[b](missing.md)\n'
+        for block in ('```text\n```bash\n' + example + '```\n', '````markdown\n```\n' + example + '```\n````\n',
+                      '~~~\n```\n' + example + '~~~\n'):
+            with self.subTest(block=block):
+                self.assertPasses({'docs/a.md': block})
+                self.assertFails({'docs/a.md': block + broken}, 'unresolved link -> missing.md')
+
+    def test_a_fence_opened_on_a_list_item_hides_only_its_own_lines(self):
+        for bullet in ('- ', '1. ', '> - '):
+            with self.subTest(bullet=bullet):
+                block = bullet + '```bash\n  [x](example.md)\n  - ```\n  ```\n'
+                self.assertPasses({'docs/a.md': block})
+                self.assertFails({'docs/a.md': block + '\n[b](missing.md)\n'}, 'unresolved link -> missing.md')
+
+    def test_a_fence_that_never_closes_fails(self):
+        self.assertFails({'docs/a.md': 'Text.\n\n```\n[b](missing.md)\n'}, 'a.md:3: this code fence never closes')
+
+    def test_inline_code_in_triple_backticks_does_not_open_a_fence(self):
+        self.assertFails({'docs/a.md': '```inline``` code first.\n\n[b](missing.md)\n'},
+                         'unresolved link -> missing.md')
+
     def test_a_docs_path_cited_from_scala_that_does_not_exist_fails(self):
         self.assertFails({SCALA: '// See docs/adr/0001-gone.md.\nobject A\n'},
                          'unresolved doc pointer -> docs/adr/0001-gone.md')
+
+    # Links to headings
+
+    def test_a_link_to_a_heading_that_does_not_exist_fails(self):
+        self.assertFails({'docs/a.md': 'See [b](b.md#gone).\n', 'docs/b.md': '# Here\n'},
+                         'no such heading -> b.md#gone')
+
+    def test_a_link_to_a_missing_heading_in_the_same_file_fails(self):
+        self.assertFails({'docs/a.md': '# Here\n\nSee [below](#gone).\n'}, 'no such heading -> #gone')
+
+    def test_a_heading_with_code_and_punctuation_is_linked_as_github_spells_it(self):
+        self.assertPasses({'docs/a.md': "# A club's `last_activity` (2026), [linked](b.md)\n\n"
+                                        'See [above](#a-clubs-last_activity-2026-linked).\n', 'docs/b.md': 'B.\n'})
+
+    def test_a_repeated_heading_is_linked_by_its_number(self):
+        twice = '# Same\n\n# Same\n\n'
+        self.assertPasses({'docs/a.md': twice + '[first](#same), [second](#same-1)\n'})
+        self.assertFails({'docs/a.md': twice + '[third](#same-2)\n'}, 'no such heading -> #same-2')
+
+    def test_a_heading_inside_a_code_fence_is_not_a_target(self):
+        self.assertFails({'docs/a.md': '```bash\n# Install\n```\n\nSee [it](#install).\n'},
+                         'no such heading -> #install')
+
+    # ADR budget
+
+    def test_the_report_lists_an_adr_over_its_budget_without_failing(self):
+        out = self.assertPasses({'docs/adr/0001-long.md': 'word ' * 1201, 'docs/adr/0002-fits.md': 'word ' * 1200},
+                                '--report')
+        self.assertIn('./docs/adr/0001-long.md — 1201', out)
+        self.assertNotIn('0002-fits.md', out)
 
     # ADR currency
 
