@@ -12,6 +12,11 @@ Options:
                    window, else 0)
   --limit <n>      Show only the first N players (default 20; with --csv, all)
   --csv            Print CSV instead of a table
+  --update         Have History read the club's matches first, unless it already
+                   covers the date window; Ctrl-C cancels the job, unless it was
+                   already running
+  --no-progress    Don't render progress bars while following the job (plain log
+                   lines only)
   --club <slug>    Club slug (URL name); falls back to the current club (set
                    with 'ccas use-club')
   --club-id <id>   Chess.com club id to target instead of a name (settles a name

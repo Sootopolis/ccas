@@ -99,7 +99,7 @@ private[cli] object CriteriaCommand {
       target        <- ClubResolver.single(set.club, currentClubOption)
       (club, names) <- listNames(wiring, api, currentClubOption, target)
       existing <- ZIO.foreach(names.find(_.alias == name)) { _ =>
-        clubAnswer(api.getJson[ClubResult[CriteriaView]](viewPath(name, ClubQuery.ById(club.clubId))))
+        Dispatcher.clubAnswer(api.getJson[ClubResult[CriteriaView]](viewPath(name, ClubQuery.ById(club.clubId))))
           .map(_.criteria.toCriteria)
       }
       clubs <- clubNames(wiring, api)
@@ -265,13 +265,13 @@ private[cli] object CriteriaCommand {
   private def save(api: CcasApiClient, club: NamedClub, name: String, criteria: RecruitmentCriteria): Task[Unit] = {
     val byId = ClubQuery.ById(club.clubId)
     for {
-      saved <- clubAnswer(
+      saved <- Dispatcher.clubAnswer(
         api.postJson[SetCriteriaRequest, ClubResult[SetCriteriaResponse]](
           path = "/api/recruitment-criteria",
           body = SetCriteriaRequest(byId, name, CriteriaSpec.fromCriteria(criteria))
         )
       )
-      view <- clubAnswer(api.getJson[ClubResult[CriteriaView]](viewPath(name, byId)))
+      view <- Dispatcher.clubAnswer(api.getJson[ClubResult[CriteriaView]](viewPath(name, byId)))
       _ <- Console.printLine(
         // Another save in between would make the recap a later version than this one.
         if (view.criteriaIdOption.forall(_ == saved.criteriaId)) { "Saved." }
@@ -290,13 +290,6 @@ private[cli] object CriteriaCommand {
     Dispatcher.actOnClub(wiring, currentClubOption, target) { chosen =>
       api.getJson[ClubResult[List[AliasSummary]]](s"/api/recruitment-criteria?${ClubRequest.queryString(chosen.query)}")
     }
-
-  // A request by id, once the club is settled: the answer is the club's, or why it no longer has one.
-  private def clubAnswer[A](request: Task[ClubResult[A]]): Task[A] =
-    for {
-      result      <- request
-      (_, answer) <- ZIO.fromEither(result.toEither).mapError(CliError(_, 1))
-    } yield answer
 
   /** The criteria name a command names, `"default"` when it names none. */
   private[cli] def criteriaName(nameOption: Option[String]): IO[CliError, String] = {

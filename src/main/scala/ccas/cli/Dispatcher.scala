@@ -8,8 +8,6 @@ import zio.*
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.apps.recruitment.RecruitmentReport
-import ccas.analysis.apps.stats.StatsReport
-import ccas.analysis.apps.stats.StatsUtils.MemberContribution
 import ccas.analysis.tables.RecruitmentAlias
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
 import ccas.api.player.ApiPlayer
@@ -21,7 +19,7 @@ import ccas.server.jobs.JobOptions.{
   MembershipOptions,
   RecruitmentOptions
 }
-import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes, StatsRoutes}
+import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes}
 import ccas.server.routes.BlacklistRoutes.{BlacklistEntryResponse, CreateBlacklistRequest}
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{
@@ -238,15 +236,7 @@ object Dispatcher {
       CriteriaCommand.list(wiring, api, currentClubOption, nonDefaultServerOption, list)
 
     case stats: CliCommand.Stats =>
-      for {
-        target <- resolveClub(stats.club, currentClubOption)
-        (club, contributions) <- actOnClub(wiring, currentClubOption, target) { chosen =>
-          api.getJson[ClubResult[List[MemberContribution]]](
-            StatsRoutes.path(chosen.query, stats.window.since, stats.window.until)
-          )
-        }
-        _ <- printStats(stats, club, contributions)
-      } yield 0
+      StatsCommand.run(wiring, api, follower, currentClubOption, stats, interactive = hasTty)
 
     case CliCommand.Jobs(_, limit) =>
       api.getJson[List[JobStatusResponse]]("/api/jobs").flatMap(all => printJobs(limit.fold(all)(all.take)).as(0))
@@ -484,7 +474,7 @@ object Dispatcher {
         ZIO
           .foreach(_)(result => reportDetached(wiring, result.club, result.failure, result.jobIdOption))
           .map(JobFollower.overallExitCode)
-      } else { follower.handleBatch }
+      } else { follower.handleBatch(_, logsToStderr = false) }
     ZIO
       .foreach(targets.toChunk.toList) { target =>
         (for {
@@ -562,6 +552,13 @@ object Dispatcher {
   ): Task[(NamedClub, A)] =
     settleAndNote(target, noteResolutions(wiring, currentClubOption, target, _))(send)
       .flatMap(result => ZIO.fromEither(result.toEither).mapError(CliError(_, 1)))
+
+  /** A request by id, once the club is settled: the answer is the club's, or why it no longer has one. */
+  private[cli] def clubAnswer[A](request: Task[ClubResult[A]]): Task[A] =
+    for {
+      result      <- request
+      (_, answer) <- ZIO.fromEither(result.toEither).mapError(CliError(_, 1))
+    } yield answer
 
   // Answers with the whole result, since what counts as a club acted on depends on what the route needed of it.
   private def settleAndNote[A](target: ClubTarget, note: List[ClubOutcome] => UIO[Unit])(
@@ -1136,24 +1133,6 @@ object Dispatcher {
         s"cron '$c' ($zone, misfire $misfire)"
       case None => s"every ${s.intervalHours.getOrElse(0)}h"
     }
-
-  // `--csv` prints nothing else to stdout, so it can be redirected or piped as it is. The server refuses one of `since`
-  // and `until` without the other, so either says which kind of stats these are.
-  private def printStats(
-    stats: CliCommand.Stats,
-    club: NamedClub,
-    contributions: List[MemberContribution]
-  ): UIO[Unit] = {
-    val limit = stats.limit.orElse(Option.when(!stats.csv)(StatsReport.DefaultLimit))
-    val (span, table) = stats.window.since.zip(stats.window.until) match {
-      case Some((since, until)) => (s"$since to $until", StatsReport.period(contributions, stats.minGames, limit))
-      case None                 => ("all time", StatsReport.allTime(contributions, stats.minGames, limit))
-    }
-    if (stats.csv) { Console.print(table.csv).orDie }
-    else {
-      ZIO.foreachDiscard(table.lines(s"${ClubSlug.unwrap(club.slug)}, $span"))(line => Console.printLine(line).orDie)
-    }
-  }
 
   private def printJobs(jobs: List[JobStatusResponse]): UIO[Unit] =
     if (jobs.isEmpty) { Console.printLine("no jobs").orDie }

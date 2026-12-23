@@ -29,7 +29,7 @@ The apps the CLI and the server run, most of them as server jobs.
 | `RefApp` | `MatchRef` | resolves match/tournament references |
 | `HistoryApp` | `History` | BFS crawl of a club's match history |
 | `ClubDataApp` | `ClubData` | refreshes the profile and admins of every known club, or of those a submission names; a schedule can't name any |
-| `StatsApp` | — | per-player contribution stats from daily matches, running ones included; not a `JobKind`; runs inline from `StatsRoutes` |
+| `StatsApp` | — | per-player contribution stats from daily matches, running ones included, and what they may leave out; not a `JobKind`; runs inline from `StatsRoutes` |
 | `BlacklistApp` | — | not a `JobKind`; runs inline from `BlacklistRoutes` |
 | `RecruitmentCriteriaApp` | — | not a `JobKind`; runs inline from `RecruitmentCriteriaRoutes`, which `ccas recruitment-criteria` calls |
 
@@ -45,6 +45,8 @@ The options of `ccas history`, which submits one club per job:
 - **`--refresh`** — after BFS, re-fetches settled matches (finished and past the stale window) straight from `club_match`, bypassing the pending table. With `--refresh-min-hours N`, only those whose `fetchedAt` is older than N hours. Resumability falls out of that filter: a refreshed match has a new `fetchedAt` and is skipped next time, while a *failed* one keeps its old `fetchedAt` and is retried.
 
 Phases: **Initialise** (reconcile membership, load state, reset pending statuses, create a `HistoryRun`) → **Seed** (collect match IDs into `history_pending_match` from the club matches endpoint, the match list of every player with a member row or a board on the club's side, and stale existing matches; retry previously unresolved clubs and board players) → **Process** (BFS wave loop: fetch and persist in parallel batches, record unknown players, seed the match lists of players met on the club's side, repeat until no pending matches remain) → **Refresh** (only with `--refresh`) → **Finalise** (mark the run complete, log stats).
+
+A run that can't read the club matches endpoint goes through every other phase and then fails: `StatsCoverage` takes a completed job to have read every match but those it left queued and, over dates, the running ones it stored a result for without its end date. A player's list that can't be read doesn't fail the run, so an old match named only there is missing without a warning ([#694](https://github.com/Sootopolis/ccas/issues/694)).
 
 Entities that cannot be resolved are recorded rather than dropped: an unresolvable team club URL goes to `unresolved_match_club` (and if *neither* team resolves to the target club the match is marked `Unidentified` — data saved, BFS expansion skipped), and an unresolvable board username goes to `unresolved_board_player` with the board row saved under a `None` player ID. Both are retried at the start of each run and patched in place on success.
 
@@ -69,7 +71,7 @@ A "set" is a **versioned insert**. Criteria rows are immutable and `recruitment_
 - `RecruitmentCriteriaRoutes` — synchronous `POST /api/recruitment-criteria`, `GET .../{alias}` (the alias's criteria, their `criteria_id` and the `CriteriaRecap` a run under them prints; an interactive `ccas recruit` shows the recap, confirms it, and sends that id back as `confirmedCriteriaId`, so the run refuses any other version and logs one line in place of the recap), `GET /api/recruitment-criteria`, delegating to `RecruitmentCriteriaApp`; `ccas recruitment-criteria` calls all three.
 - `ManagedClubRoutes` — synchronous CRUD for the managed-club marker, delegating to `ManagedClubApp`.
 - `ClubRoutes` — `GET /api/clubs`, the named clubs the CLI's completion cache reads, and `GET /api/clubs/resolve`, which club a query names without acting on it (`ccas club show`, and `use-club`'s check).
-- `StatsRoutes` — `GET /api/stats`: every player's figures for a managed club, all-time or for the games that ended between `since` and `until`, which `ccas stats` ranks, filters and prints as a table or CSV.
+- `StatsRoutes` — `GET /api/stats`: every player's figures for a managed club, all-time or for the games that ended between `since` and `until`, which `ccas stats` ranks, filters and prints as a table or CSV. Beside them, the boards counted for nobody and the `StatsCoverage`: how far the club's last completed History job read, the matches it left unread, and the History job in progress, which `ccas stats --update` follows instead of starting its own.
 
 Every route that names a club reads it as a `ClubQuery` — in a JSON body as `{"kind": "by_id", "clubId": 123}` or `{"kind": "by_slug", "slug": "team-alpha"}`, or as exactly one of `?clubId=` / `?slug=` in a URL — and resolves it through `ClubRequest` the way a job submit does, so a former name reaches its club on every route. A synchronous route answers with a `ClubResult`: the resolution, plus its result only when the resolution found a club to act on.
 

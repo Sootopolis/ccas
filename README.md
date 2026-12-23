@@ -81,6 +81,7 @@ ccas blacklist list --club team-alpha
 ccas recruitment-criteria show    # the criteria recruit judges by; 'set' edits them
 ccas stats --since 2026-11-01 --until 2026-12-01   # who scored most in daily games that ended in November; no dates means all-time
 ccas stats --csv > stats.csv      # every player, for a spreadsheet
+ccas stats --update               # have History read the club's matches first
 ccas --help              # full command tree
 ccas <command> --help    # per-command flags
 ```
@@ -88,6 +89,8 @@ ccas <command> --help    # per-command flags
 Commands: `server {up|down|status|list}`, `use-club`, `membership`, `history`, `recruit`, `recruitment-criteria {show|set|list}`, `stats`, `jobs`, `logs`, `cancel`, `blacklist {add|list|remove}`, `schedule {list|add|remove}`, `club {add|remove|list|show}`, `admin {club-data|match-ref}`, `settings {list|set|unset}`, `config {get|set|unset|list|path|init}`, `completion`.
 
 **Membership reports.** `ccas membership` updates the club's members and reports what changed since the last such report. With `--since`, and `--until` if it should end before now, it reports on those dates instead, updating first unless an earlier run already covers them. A plain date means 00:00 UTC, here and in `ccas stats`. A report on dates does not count as the last report: the next plain one still names who joined, left or was renamed since the plain one before it.
+
+**How complete `ccas stats` is.** `ccas stats` adds up the matches History has stored. All-time figures say when they are complete to, on stderr with `--csv`: 12 hours before the last completed History run started, to allow for a game's result reaching Chess.com's API late. Over dates, a warning says so when that run doesn't reach their end. Either way, a warning names the matches History has still to read, and those with a board whose player we can't identify. Nothing warns of an old match named only on a player's match list that Chess.com won't serve. `--update` has History read the club's matches first, unless the dates are already covered; if that run fails, it prints no figures.
 
 **Running a sweep now.** The server refreshes every known club's profile and admins, and finds a match or tournament to trace each club and player by after a rename, on a schedule. `ccas admin club-data` and `ccas admin match-ref` run either one now. `club-data` takes `--club a,b` or `--club-id` to refresh only those clubs; without either it refreshes every known club, and never falls back to the current one. A run fails when it tried clubs and refreshed none of them, the scheduled one included, and stops at once when Chess.com can't be reached.
 

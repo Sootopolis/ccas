@@ -17,7 +17,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
     testSelectClubBoardsTeam2DrawPreserved,
     testSelectClubBoardsTeam2NullPreserved,
     testAllTimeCountsRunningMatches,
-    testSelectClubBoardsExcludesNullPlayer,
+    testUnidentifiedPlayer,
     testPeriodGoesByGameEnd,
     testPeriodCountsOneGameOfBoard,
     testPeriodUndatedGame,
@@ -142,7 +142,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
       boards <- ClubBoard.selectClubBoards(ourClubId)
     } yield assertTrue(
       boards.size == 1,
-      boards.head.playerId == player1,
+      boards.head.playerIdOption.contains(player1),
       boards.head.game1Winner.contains(BoardGameWinner.Team1),
       boards.head.game2Winner.contains(BoardGameWinner.Team2),
       boards.head.ourFairPlay == false,
@@ -167,7 +167,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
       boards <- ClubBoard.selectClubBoards(ourClubId)
     } yield assertTrue(
       boards.size == 1,
-      boards.head.playerId == player1,
+      boards.head.playerIdOption.contains(player1),
       boards.head.game1Winner.contains(BoardGameWinner.Team2),
       boards.head.game2Winner.contains(BoardGameWinner.Team1),
       boards.head.ourFairPlay == true,
@@ -231,14 +231,22 @@ object TestClubBoardSql extends ZIOSpecDefault {
       )
     }
 
-  private def testSelectClubBoardsExcludesNullPlayer = test("excludes boards with null player") {
-    for {
-      _      <- seedAll
-      _      <- ClubMatch.upsert(matchRow(matchId1, ourClubId, oppClubId))
-      _      <- insertBoardWithGames(matchId1, 1, None, Some(player2))
-      boards <- ClubBoard.selectClubBoards(ourClubId)
-    } yield assertTrue(boards.isEmpty)
-  }
+  private def testUnidentifiedPlayer =
+    test("a board whose player on our side isn't identified comes back without one, never with the opponent") {
+      for {
+        _       <- seedAll
+        _       <- ClubMatch.upsert(matchRow(matchId1, ourClubId, oppClubId))
+        _       <- ClubMatch.upsert(matchRow(matchId2, oppClubId, ourClubId))
+        _       <- insertBoardWithGames(matchId1, 1, None, Some(player2))
+        _       <- insertBoardWithGames(matchId2, 1, Some(player2), None)
+        allTime <- ClubBoard.selectClubBoards(ourClubId)
+        period  <- ClubBoard.selectClubBoardsInPeriod(ourClubId, Times.t1, Times.t2)
+        players = (boards: List[ClubBoard]) => boards.map(b => (b.matchId, b.playerIdOption)).toSet
+      } yield assertTrue(
+        players(allTime) == Set((matchId1, None), (matchId2, None)),
+        players(period) == players(allTime)
+      )
+    }
 
   private def testPeriodGoesByGameEnd = test("a window counts a game that ended in it, whenever its match ends") {
     // The window is [t1, t2). Each match has one board and one game.
@@ -288,7 +296,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
         boards.sortBy(_.matchId.toString) == List(
           ClubBoard(
             matchId = matchId1,
-            playerId = player1,
+            playerIdOption = Some(player1),
             ourFairPlay = false,
             oppFairPlay = false,
             game1Winner = Some(BoardGameWinner.Team1),
@@ -296,7 +304,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
           ),
           ClubBoard(
             matchId = matchId2,
-            playerId = player1,
+            playerIdOption = Some(player1),
             ourFairPlay = true,
             oppFairPlay = false,
             game1Winner = None,

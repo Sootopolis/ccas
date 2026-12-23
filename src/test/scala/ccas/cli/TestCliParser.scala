@@ -50,7 +50,16 @@ object TestCliParser extends ZIOSpecDefault {
     runIdOption = None,
     noProgress = false
   )
-  private val bareStats = CliCommand.Stats(DefaultServer, noClub, noWindow, minGames = None, limit = None, csv = false)
+  private val bareStats = CliCommand.Stats(
+    server = DefaultServer,
+    club = noClub,
+    window = noWindow,
+    minGames = None,
+    limit = None,
+    csv = false,
+    update = false,
+    noProgress = false
+  )
 
   private def historyWith(crawl: CliCommand.Crawl => CliCommand.Crawl) =
     bareHistory.copy(crawl = crawl(bareHistory.crawl))
@@ -215,7 +224,7 @@ object TestCliParser extends ZIOSpecDefault {
         )
       )
     },
-    test("stats parses its dates, thresholds and --csv") {
+    test("stats parses its dates, thresholds, --csv, --update and --no-progress") {
       for {
         bare <- parsed("stats", "--club", "team-alpha")
         full <- parsed(
@@ -228,16 +237,27 @@ object TestCliParser extends ZIOSpecDefault {
           "0",
           "--limit",
           "5",
-          "--csv"
+          "--csv",
+          "--update",
+          "--no-progress"
         )
+        // One at a time, so that none can be read as another.
+        csv        <- parsed("stats", "--csv")
+        update     <- parsed("stats", "--update")
+        noProgress <- parsed("stats", "--no-progress")
       } yield assertTrue(
+        csv.contains(bareStats.copy(csv = true)),
+        update.contains(bareStats.copy(update = true)),
+        noProgress.contains(bareStats.copy(noProgress = true)),
         bare.contains(bareStats.copy(club = noClub.copy(slugOption = Some("team-alpha")))),
         full.contains(
           bareStats.copy(
             window = CliCommand.DateWindow(since = Some("2026-11-01"), until = Some("2026-12-01")),
             minGames = Some(0),
             limit = Some(5),
-            csv = true
+            csv = true,
+            update = true,
+            noProgress = true
           )
         )
       )

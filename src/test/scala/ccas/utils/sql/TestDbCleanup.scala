@@ -93,6 +93,11 @@ object TestDbCleanup {
     sql"DELETE FROM api_response_body".update.run()
   }.unit
 
+  /** `history_pending_match`. */
+  val clearHistoryPendingMatches: RIO[PostgresClient, Unit] = transactZIO {
+    sql"DELETE FROM history_pending_match".update.run()
+  }.unit
+
   /** `job_run`. */
   val clearJobRuns: RIO[PostgresClient, Unit] = transactZIO {
     sql"DELETE FROM job_run".update.run()

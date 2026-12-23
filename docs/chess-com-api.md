@@ -108,9 +108,9 @@ A player can register for a club match only as a member of exactly one of its tw
 
 ### The match endpoint lags the game archives
 
-For a match's games and results, prefer the players' game archives.
+For a match's games and results, prefer the players' game archives. How long the lag lasts is not known; `StatsApp.SettleHours` allows for it.
 
-*Recorded by 2026-08-12 ([#208](https://github.com/Sootopolis/ccas/pull/208)).*
+*Recorded by 2026-08-12 ([#208](https://github.com/Sootopolis/ccas/pull/208)). No lag measured on 2026-12-23 ([#646](https://github.com/Sootopolis/ccas/issues/646)): the pages of 182 running matches showed all 713 of their games found in 185 players' December archives, 8 of them ended less than 12 hours before. That is one moment, and it can't show a lag the archives share.*
 
 ### A cancelled match reports itself finished
 

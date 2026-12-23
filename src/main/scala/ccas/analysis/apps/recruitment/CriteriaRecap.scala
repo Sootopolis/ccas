@@ -1,13 +1,13 @@
 package ccas.analysis.apps.recruitment
 
-import java.time.{Instant, ZoneOffset}
-import java.time.format.DateTimeFormatter
+import java.time.Instant
 
 import zio.{RIO, ZIO}
 
 import ccas.analysis.tables.{Club, RecruitmentAlias, RecruitmentCriteria}
 import ccas.analysis.tables.PlayerRecruitmentCache.StatsWindowDays
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo}
+import ccas.utils.displayUtc
 import ccas.utils.sql.PostgresClient
 
 /** Criteria as the operator reads them: named by club and name, dated by version, one setting per line, each with
@@ -66,9 +66,7 @@ object CriteriaRecap {
     }
 
   /** A version of criteria as the operator reads it: when it was set, to the minute, so two set on one day read apart. */
-  def version(since: Instant): String = since.atOffset(ZoneOffset.UTC).format(VersionFormat)
-
-  private val VersionFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'")
+  def version(since: Instant): String = since.displayUtc
 
   private def slugOf(clubId: ClubId, clubSlugs: Map[ClubId, ClubSlug]): String =
     clubSlugs.get(clubId).fold(s"#$clubId")(ClubSlug.unwrap)

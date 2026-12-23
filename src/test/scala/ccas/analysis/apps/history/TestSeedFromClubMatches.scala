@@ -90,7 +90,7 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
     testSeedsAllWhenNoneKnown,
     testSeedsNewAlongsideKnown,
     testEmptyMatchesListSeedsNothing,
-    testApiFetchErrorReturnsZero,
+    testFailsWhenListUnread,
     testReadsAListAnotherJobCached
   ).provideShared(
     FreshSchemaLayer("test_seed_club", Tables.ensureTables)
@@ -163,13 +163,14 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
     TestChessComClientSupport.fakeClient(routes)
   }
 
-  private def testApiFetchErrorReturnsZero = test("returns 0 when API fetch fails") {
+  private def testFailsWhenListUnread = test("fails when the club's list can't be read") {
     for {
       _      <- Club.upsert(club)
       client <- fakeChessComClientError
-      count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
+      result <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
         .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
-    } yield assertTrue(count == 0)
+        .either
+    } yield assertTrue(result.isLeft)
   }
 
   private def testReadsAListAnotherJobCached =

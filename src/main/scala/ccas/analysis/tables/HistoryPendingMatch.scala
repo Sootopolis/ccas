@@ -1,6 +1,7 @@
 package ccas.analysis.tables
 
 import java.sql.SQLException
+import java.time.Instant
 
 import scala.annotation.unused
 
@@ -55,6 +56,31 @@ object HistoryPendingMatch {
     connectZIO {
       sql"SELECT COUNT(*) FROM history_pending_match WHERE club_id = $clubId"
         .query[Long].run().head
+    }
+
+  /** The club's queued daily matches whose results could be missing up to `readSince`: any never stored, or stored
+    * without the club on either side, which no query for the club's boards finds, and any not finished when last read
+    * before then, unless it starts at `periodEndOption` or later. The queue's status alone can't tell, since every run
+    * resets it before it reads anything. So a match read from its boards, which has its results, is left out only until
+    * the next run starts, and again once that run has read it. Nor is it known when a match was queued: one never stored
+    * counts, though it may be newer than the period.
+    */
+  def selectUnreadSince(
+    clubId: ClubId,
+    readSince: Instant,
+    periodEndOption: Option[Instant]
+  ): ZIO[PostgresClient, SQLException, List[ClubMatchId]] =
+    connectZIO {
+      val boardsRead = PendingMatchStatus.BoardsRead
+      sql"""SELECT p.match_id FROM history_pending_match p
+            WHERE p.club_id = $clubId AND NOT p.is_live
+              AND NOT EXISTS (
+                SELECT 1 FROM club_match cm
+                WHERE cm.match_id = p.match_id AND (cm.team1_club_id = $clubId OR cm.team2_club_id = $clubId)
+                  AND (cm.fetched_at >= $readSince OR cm.status = 'Finished' OR p.status = $boardsRead
+                    OR cm.start_time >= $periodEndOption))
+            ORDER BY p.match_id"""
+        .query[ClubMatchId].run().toList
     }
 
   def countNew(clubId: ClubId): ZIO[PostgresClient, SQLException, Long] =

@@ -322,6 +322,22 @@ object TestJobFollower extends ZIOSpecDefault {
         recorded <- cancelled.get
       } yield assertTrue(recorded.exists(p => p.contains("job-1") && p.contains("cancel")))
     },
+    test("an interrupt while watching a job this command didn't start leaves it running, and says so (#646)") {
+      for {
+        cancelled <- Ref.make(List.empty[String])
+        started   <- Promise.make[Nothing, Unit]
+        api = new CancelRecordingApi("Running", cancelled, _ => started.succeed(()) *> ZIO.never)
+        fiber    <- follower(api, 1.minute).watchJob("job-1", logsToStderr = false).fork
+        _        <- started.await
+        exit     <- fiber.interrupt
+        recorded <- cancelled.get
+        err      <- TestConsole.outputErr
+      } yield assertTrue(
+        exit.isInterruptedOnly,
+        recorded.isEmpty,
+        err == Vector("job-1: left running; follow it with 'ccas logs job-1'\n")
+      )
+    },
     test("an interrupt during the post-follow recruit confirm does not cancel (#170)") {
       for {
         cancelled <- Ref.make(List.empty[String])
@@ -390,7 +406,8 @@ object TestJobFollower extends ZIOSpecDefault {
           List(
             submitted,
             notLocal
-          )
+          ),
+          logsToStderr = false
         )
       } yield assertTrue(code == 1)
     }

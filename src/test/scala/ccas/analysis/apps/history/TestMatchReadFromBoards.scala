@@ -3,7 +3,6 @@ package ccas.analysis.apps.history
 import java.time.{Duration, Instant}
 import java.util.concurrent.TimeUnit
 
-import com.augustnagro.magnum.sql
 import zio.{durationInt, Ref, ZEnvironment, ZIO}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
@@ -22,7 +21,7 @@ import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ChessComClient, TestChessComClientSupport}
 import ccas.utils.sql.{FreshSchemaLayer, HoldDataSource, PostgresClient, TestDbCleanup}
-import ccas.utils.sql.PostgresClient.{connectZIO, withTransaction}
+import ccas.utils.sql.PostgresClient.withTransaction
 
 /** What History takes from a match's boards while the match's own page fails (#682). */
 object TestMatchReadFromBoards extends ZIOSpecDefault {
@@ -213,8 +212,7 @@ object TestMatchReadFromBoards extends ZIOSpecDefault {
     }
 
   // A run takes up every match its club has queued or stored as running, so each test starts without any.
-  private val clearMatches =
-    connectZIO(sql"DELETE FROM history_pending_match".update.run()) *> TestDbCleanup.clearMatches
+  private val clearMatches = TestDbCleanup.clearHistoryPendingMatches *> TestDbCleanup.clearMatches
 
   private def messagesFor(matchId: ClubMatchId) =
     ZTestLogger.logOutput.map(_.map(_.message()).filter(_.contains(s"Match $matchId: ")))
