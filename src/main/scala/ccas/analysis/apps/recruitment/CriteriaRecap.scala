@@ -108,7 +108,7 @@ object CriteriaRecap {
         "joined Chess.com at least this many days ago"
       ),
       whole("daysSinceLastInvited", criteria.daysSinceLastInvited, "not invited to this club within this many days"),
-      // The cooldown is kept per name, so it spans the edits a name has had (`RecruitmentExplore`).
+      // The cooldown is kept per name, so it spans the edits a name has had (`RecruitmentApp.ruledOutOnRecord`).
       whole(
         "daysSinceRejected",
         criteria.daysSinceRejected,

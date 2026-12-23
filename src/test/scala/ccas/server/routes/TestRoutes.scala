@@ -1003,12 +1003,12 @@ object TestRoutes extends ZIOSpecDefault {
       _ <- ZIO.foreachDiscard(invited ++ deferred) { case (pid, name) => seedPlayer(pid, name) }
       _ <- ZIO.foreachDiscard(invited) { case (pid, _) =>
         RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runId, PlayerId(pid), t0, CandidateOutcome.Invited, None, None)
+          RecruitmentCandidate(runId, PlayerId(pid), t0, CandidateOutcome.Invited, None, None, None)
         )
       }
       _ <- ZIO.foreachDiscard(deferred) { case (pid, _) =>
         RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runId, PlayerId(pid), t0, CandidateOutcome.Deferred, None, None)
+          RecruitmentCandidate(runId, PlayerId(pid), t0, CandidateOutcome.Deferred, None, None, None)
         )
       }
     } yield runId

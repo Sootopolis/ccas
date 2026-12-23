@@ -3,10 +3,17 @@ package ccas.analysis.apps.recruitment
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
+import zio.json.*
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
 import ccas.analysis.apps.TestTimes
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{makeCriteria, reportedRun}
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
+  archiveGameJson,
+  archiveJson,
+  bandCriteria,
+  makeCriteria,
+  reportedRun
+}
 import ccas.analysis.tables.{
   CandidateOutcome,
   PlayerRecruitmentCache,
@@ -15,7 +22,8 @@ import ccas.analysis.tables.{
   RejectionCount,
   RejectionReason
 }
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo, PlayerId}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo, PlayerId, Username}
+import ccas.api.player.ApiPlayerArchive
 
 object TestRecruitmentPure extends ZIOSpecDefault {
 
@@ -24,6 +32,7 @@ object TestRecruitmentPure extends ZIOSpecDefault {
     suiteRejectionLines,
     suiteCriteriaHelpers,
     suiteCriteriaBlock,
+    suiteCandidateOpponents,
     suite("cached criteria")(cachedCriteriaTests*)
   )
 
@@ -143,6 +152,84 @@ object TestRecruitmentPure extends ZIOSpecDefault {
   )
 
   // ==========================================================================
+  // Suite: which opponents in players' team-match games are candidates (pure)
+  // ==========================================================================
+
+  /** A game `player` had against `opponent`, rated `rating` in it, `day` days after the first. */
+  private def against(
+    opponent: String,
+    rating: Int,
+    day: Int = 0,
+    rules: String = "chess",
+    player: String = "alice"
+  ): String =
+    archiveGameJson(
+      white = player,
+      black = opponent,
+      blackRating = rating,
+      endTime = TestTimes.t0.plus(day, ChronoUnit.DAYS).getEpochSecond,
+      rules = rules
+    )
+
+  private def candidatesAmong(criteria: RecruitmentCriteria, games: String*): Either[String, Set[Username]] =
+    archiveJson(games.toList).fromJson[ApiPlayerArchive].map { archive =>
+      val gamesByPlayer = archive.playedGames.toList.groupBy(_.white.username).toList
+      RecruitmentStatsHelpers.candidateOpponents(gamesByPlayer, criteria)
+    }
+
+  private def suiteCandidateOpponents = suite("candidateOpponents")(
+    test("an opponent whose latest standard game is outside the band is left out") {
+      val candidates = candidatesAmong(
+        bandCriteria,
+        against("too-weak", 1499),
+        against("too-strong", 1901),
+        against("at-the-minimum", 1500),
+        against("at-the-maximum", 1900),
+        // Listed latest first, so that neither the first nor the last listed is always the latest.
+        against("risen-into-it", 1600, day = 9),
+        against("risen-into-it", 1400, day = 1),
+        against("fallen-out-of-it", 1600, day = 1),
+        against("fallen-out-of-it", 1400, day = 9)
+      )
+      assertTrue(
+        candidates == Right(Set("at-the-minimum", "at-the-maximum", "risen-into-it").map(Username(_)))
+      )
+    },
+    test("an opponent several players met is judged by the latest of all their games") {
+      val candidates = candidatesAmong(
+        bandCriteria,
+        against("left-the-band", 1890, day = 1, player = "alice"),
+        against("left-the-band", 1950, day = 9, player = "bob"),
+        // The other way round, so that neither player's games can win by being read last.
+        against("joined-the-band", 1550, day = 9, player = "alice"),
+        against("joined-the-band", 1450, day = 1, player = "bob")
+      )
+      assertTrue(candidates == Right(Set(Username("joined-the-band"))))
+    },
+    test("an opponent is judged by a chess960 rating only when met at nothing else") {
+      val candidates = candidatesAmong(
+        bandCriteria,
+        against("only-960-outside", 1200, rules = "chess960"),
+        against("only-960-inside", 1700, rules = "chess960"),
+        // The later chess960 rating is another one, and does not stand in for the standard one.
+        against("standard-outside", 1400, day = 1),
+        against("standard-outside", 1700, day = 9, rules = "chess960"),
+        against("standard-inside", 1700, day = 1),
+        against("standard-inside", 1400, day = 9, rules = "chess960")
+      )
+      assertTrue(candidates == Right(Set("only-960-inside", "standard-inside").map(Username(_))))
+    },
+    test("criteria without a rating limit leave no opponent out") {
+      val games = List(against("weakest", 100), against("strongest", 3200))
+      assertTrue(
+        candidatesAmong(makeCriteria(), games*) == Right(Set("weakest", "strongest").map(Username(_))),
+        candidatesAmong(bandCriteria.copy(dailyMaxElo = None), games*) == Right(Set(Username("strongest"))),
+        candidatesAmong(bandCriteria.copy(dailyMinElo = None), games*) == Right(Set(Username("weakest")))
+      )
+    }
+  )
+
+  // ==========================================================================
   // Suite: a past run's report (pure)
   // ==========================================================================
 
@@ -155,7 +242,8 @@ object TestRecruitmentPure extends ZIOSpecDefault {
           invitedCount = 0,
           heldCount = 0,
           evaluatedCount = 3,
-          rejections = Nil
+          rejections = Nil,
+          sources = Nil
         )
       assertTrue(
         lines.contains("Completed: not finished"),
@@ -166,7 +254,15 @@ object TestRecruitmentPure extends ZIOSpecDefault {
     test("a finished run gives its completion and how long it took") {
       val finished = reportedRun(Some(TestTimes.t0.plus(12, ChronoUnit.MINUTES)))
       val lines =
-        RecruitmentApp.reportLines(finished, Nil, invitedCount = 0, heldCount = 0, evaluatedCount = 3, rejections = Nil)
+        RecruitmentApp.reportLines(
+          finished,
+          Nil,
+          invitedCount = 0,
+          heldCount = 0,
+          evaluatedCount = 3,
+          rejections = Nil,
+          sources = Nil
+        )
       assertTrue(lines.contains("Duration:  12m 0s"), !lines.contains("Completed: not finished"))
     }
   )

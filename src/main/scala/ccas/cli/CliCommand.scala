@@ -443,7 +443,7 @@ object CliCommand {
           ("Print invited usernames (bare, newline-separated) to stdout for piping to a clipboard tool " +
             "(e.g. wl-copy); logs go to stderr. Auto-confirms invites")) ++
         (Options.boolean("report") ??
-          ("Show a past run's criteria, counts, rejections and invited usernames instead of scouting " +
+          ("Show a past run's criteria, counts, rejections, sources and invited usernames instead of scouting " +
             "(the club's latest run, or the run id given as an argument); takes --criteria, --cumulative and " +
             "--lookback-hours, but no other scouting option")) ++
         noProgressOpt,

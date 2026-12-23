@@ -9,6 +9,7 @@ import com.augustnagro.magnum.*
 import zio.ZIO
 
 import ccas.analysis.tables.CandidateOutcome.given
+import ccas.analysis.tables.CandidateSource.given
 import ccas.analysis.tables.RejectionReason.given
 import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.misc.subtypes.{ClubId, PlayerId}
@@ -22,7 +23,9 @@ final case class RecruitmentCandidate(
   evaluatedAt: Instant,
   outcome: CandidateOutcome,
   rejectionReason: Option[RejectionReason],
-  errorMessage: Option[String]
+  errorMessage: Option[String],
+  /** None on rows from before #709. */
+  source: Option[CandidateSource]
 ) derives DbCodec
 
 /** How many of a run's candidates one check rejected with one outcome. `reasonOption` is empty only on `Rejected` rows
@@ -31,11 +34,16 @@ final case class RecruitmentCandidate(
 final case class RejectionCount(reasonOption: Option[RejectionReason], outcome: CandidateOutcome, count: Int)
     derives DbCodec
 
+/** How many of a run's candidates came from one source, and how many of those passed every check. */
+final case class SourceCount(source: CandidateSource, evaluated: Int, passed: Int) derives DbCodec
+
 object RecruitmentCandidate {
-  private val selectCols = SqlLiteral("run_id, player_id, evaluated_at, outcome, rejection_reason, error_message")
+  private val selectCols = SqlLiteral(
+    "run_id, player_id, evaluated_at, outcome, rejection_reason, error_message, source"
+  )
 
   private val selectColsRc = SqlLiteral(
-    "rc.run_id, rc.player_id, rc.evaluated_at, rc.outcome, rc.rejection_reason, rc.error_message"
+    "rc.run_id, rc.player_id, rc.evaluated_at, rc.outcome, rc.rejection_reason, rc.error_message, rc.source"
   )
 
   def createTable: ZIO[PostgresClient, SQLException, Int] =
@@ -47,6 +55,7 @@ object RecruitmentCandidate {
               outcome           TEXT NOT NULL CHECK (outcome IN ('Invited', 'Rejected', 'Error', 'Deferred', 'RejectedFromCache')),
               rejection_reason  TEXT,
               error_message     TEXT,
+              source            TEXT,
               -- `Rejected` rows from before #430 have no reason, so a `Rejected` row may lack one; a cache rejection must
               -- have one, and no other row may.
               CONSTRAINT recruitment_candidate_rejection_reason_check CHECK (CASE outcome
@@ -103,20 +112,31 @@ object RecruitmentCandidate {
       }
     }
 
-  def selectLatestRejectedByAlias(
-    playerId: PlayerId,
-    clubId: ClubId,
-    alias: String
-  ): ZIO[PostgresClient, SQLException, Option[RecruitmentCandidate]] =
+  /** The players the club has invited since `after`, itself left out. */
+  def selectInvitedIdsAfter(clubId: ClubId, after: Instant): ZIO[PostgresClient, SQLException, Set[PlayerId]] =
     connectZIO {
-      sql"""SELECT $selectColsRc FROM recruitment_candidate rc
+      sql"""SELECT DISTINCT rc.player_id FROM recruitment_candidate rc
             JOIN recruitment_run rr ON rc.run_id = rr.run_id
-            WHERE rc.player_id = $playerId AND rr.club_id = $clubId
+            WHERE rr.club_id = $clubId AND rc.outcome = ${CandidateOutcome.Invited} AND rc.evaluated_at > $after"""
+        .query[PlayerId].run().toSet
+    }
+
+  /** The players rejected since `after`, itself left out, under any version of the club's criteria of that name. A
+    * rejection on cached figures alone does not count.
+    */
+  def selectRejectedIdsAfter(
+    clubId: ClubId,
+    alias: String,
+    after: Instant
+  ): ZIO[PostgresClient, SQLException, Set[PlayerId]] =
+    connectZIO {
+      sql"""SELECT DISTINCT rc.player_id FROM recruitment_candidate rc
+            JOIN recruitment_run rr ON rc.run_id = rr.run_id
+            WHERE rr.club_id = $clubId
               AND rr.criteria_id IN (
                 SELECT criteria_id FROM recruitment_alias WHERE club_id = $clubId AND alias = $alias
               )
-              AND rc.outcome = ${CandidateOutcome.Rejected}
-            ORDER BY rc.evaluated_at DESC LIMIT 1""".query[RecruitmentCandidate].run().headOption
+              AND rc.outcome = ${CandidateOutcome.Rejected} AND rc.evaluated_at > $after""".query[PlayerId].run().toSet
     }
 
   /** Everyone invited by the club's runs that started from `from` to `to`, both included. With `aliasOption`, only by
@@ -173,6 +193,15 @@ object RecruitmentCandidate {
             WHERE run_id = $runId AND outcome IN (${CandidateOutcome.Rejected}, ${CandidateOutcome.RejectedFromCache})
             GROUP BY rejection_reason, outcome"""
         .query[RejectionCount].run().toList
+    }
+
+  /** A run's candidates by source, leaving out any without one. */
+  def selectSourceCountsByRun(runId: RecruitmentRunId): ZIO[PostgresClient, SQLException, List[SourceCount]] =
+    connectZIO {
+      sql"""SELECT source, COUNT(*),
+              COUNT(*) FILTER (WHERE outcome IN (${CandidateOutcome.Invited}, ${CandidateOutcome.Deferred}))
+            FROM recruitment_candidate WHERE run_id = $runId AND source IS NOT NULL
+            GROUP BY source""".query[SourceCount].run().toList
     }
 
   // The run's still-deferred candidates the operator will confirm, for the interactive `ccas recruit` confirm prompt (a
@@ -235,9 +264,9 @@ object RecruitmentCandidate {
   def insertIfNew(item: RecruitmentCandidate): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
       sql"""INSERT INTO recruitment_candidate
-              (run_id, player_id, evaluated_at, outcome, rejection_reason, error_message)
+              (run_id, player_id, evaluated_at, outcome, rejection_reason, error_message, source)
             VALUES (${item.runId}, ${item.playerId}, ${item.evaluatedAt}, ${item.outcome}, ${item.rejectionReason},
-              ${item.errorMessage})
+              ${item.errorMessage}, ${item.source})
             ON CONFLICT (run_id, player_id) DO NOTHING""".update.run()
     }
 

@@ -86,12 +86,19 @@ object PlayerRecruitmentCache {
         .query[PlayerRecruitmentCache].run().headOption
     }
 
-  def selectTmActive(limit: Int): ZIO[PostgresClient, SQLException, Vector[PlayerRecruitmentCache]] =
+  /** The players whose stored figures give a rating and show them active in team matches: those rated within the limits
+    * first, then the nearest to them, in random order at each distance.
+    */
+  def selectTmActiveByElo(
+    minElo: Option[Elo],
+    maxElo: Option[Elo]
+  ): ZIO[PostgresClient, SQLException, List[PlayerId]] =
     connectZIO {
-      sql"""SELECT $selectCols FROM player_recruitment_cache
-            WHERE tm_games_finished_90d > 0 OR ongoing_team_matches > 0
-            ORDER BY RANDOM() LIMIT $limit"""
-        .query[PlayerRecruitmentCache].run()
+      // GREATEST passes over the NULL a limit that is not set gives.
+      sql"""SELECT player_id FROM player_recruitment_cache
+            WHERE (tm_games_finished_90d > 0 OR ongoing_team_matches > 0) AND daily_elo IS NOT NULL
+            ORDER BY GREATEST($minElo::int - daily_elo, daily_elo - $maxElo::int, 0), RANDOM()"""
+        .query[PlayerId].run().toList
     }
 
   def upsert(item: PlayerRecruitmentCache): ZIO[PostgresClient, SQLException, Int] =

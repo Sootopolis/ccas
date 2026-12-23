@@ -6,7 +6,7 @@ import snapshot4s.generated.snapshotConfig
 import zio.test.{Spec, ZIOSpecDefault}
 
 import ccas.analysis.apps.TestTimes
-import ccas.analysis.tables.{RecruitmentAlias, RecruitmentCriteria, RejectionCount}
+import ccas.analysis.tables.{CandidateSource, RecruitmentAlias, RecruitmentCriteria, RejectionCount, SourceCount}
 import ccas.analysis.tables.CandidateOutcome.{Rejected, RejectedFromCache}
 import ccas.analysis.tables.RejectionReason.*
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
@@ -22,7 +22,7 @@ object TestRecruitmentReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
 
   override def spec: Spec[Any, Throwable] = suite("TestRecruitmentReportSnapshots")(
     test("the recruit report, with candidates held and rejections live, cached and unrecorded, reads as checked in") {
-      assertFileSnapshot(report(rejections, held = 3), "recruitment/report.txt")
+      assertFileSnapshot(report(rejections, sources, held = 3), "recruitment/report.txt")
     },
     test("the recruit job log's rejection block reads as checked in") {
       JobLogFile
@@ -30,11 +30,11 @@ object TestRecruitmentReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
         .map(assertFileSnapshot(_, "recruitment/rejections-log.txt"))
     },
     test("the recruit report of a run that rejected no one reads as checked in") {
-      assertFileSnapshot(report(Nil, held = 0), "recruitment/report-no-rejections.txt")
+      assertFileSnapshot(report(Nil, sources = Nil, held = 0), "recruitment/report-no-rejections.txt")
     },
     test("the recruit job log's criteria block reads as checked in") {
       JobLogFile
-        .of(RecruitmentApp.logCriteria(criteriaLines))
+        .of(RecruitmentApp.logLines(criteriaLines))
         .map(assertFileSnapshot(_, "recruitment/criteria-log.txt"))
     }
   )
@@ -49,7 +49,7 @@ object TestRecruitmentReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
   /** Two invited, `held` left for a later run, and every other candidate rejected, so the figures add up as a real
     * run's would.
     */
-  private def report(rejections: List[RejectionCount], held: Int): String = {
+  private def report(rejections: List[RejectionCount], sources: List[SourceCount], held: Int): String = {
     val run = RecruitmentTestSupport.reportedRun(Some(TestTimes.t0.plus(Duration.ofMinutes(12))))
     val lines = RecruitmentApp.reportLines(
       run,
@@ -57,10 +57,18 @@ object TestRecruitmentReportSnapshots extends ZIOSpecDefault with ZioSnapshots {
       invitedCount = 2,
       heldCount = held,
       evaluatedCount = 2 + held + rejections.map(_.count).sum,
-      rejections = rejections
+      rejections = rejections,
+      sources = sources
     )
     RecruitmentReport(lines, List("alice", "bob")).text + "\n"
   }
+
+  /** Out of draw order, and adding up to the 65 evaluated and the 5 who passed. */
+  private val sources = List(
+    SourceCount(CandidateSource.StartingPlayerOpponent, evaluated = 41, passed = 4),
+    SourceCount(CandidateSource.HeldOver, evaluated = 3, passed = 1),
+    SourceCount(CandidateSource.CheckedPlayerOpponent, evaluated = 21, passed = 0)
+  )
 
   /** maxClubs both live and from cache, so the two add up; a tie at 4 between two checks; both checks of one field;
     * a row from before #430.

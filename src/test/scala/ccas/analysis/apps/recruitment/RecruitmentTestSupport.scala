@@ -12,7 +12,7 @@ import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.club.ApiClubMatches
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
-import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{
   BodyStore,
@@ -183,7 +183,8 @@ object RecruitmentTestSupport {
     matchUrl: Option[String] = None,
     timeClass: String = "daily",
     rated: Boolean = true,
-    rules: String = "chess"
+    rules: String = "chess",
+    blackRating: Int = 1500
   ): String = {
     val matchField = matchUrl.fold("")(u => s""", "match": "$u"""")
     s"""{
@@ -207,7 +208,7 @@ object RecruitmentTestSupport {
        |    "uuid": "00000000-0000-0000-0000-000000000002"
        |  },
        |  "black": {
-       |    "rating": 1500,
+       |    "rating": $blackRating,
        |    "result": "$blackResult",
        |    "@id": "https://api.chess.com/pub/player/$black",
        |    "username": "$black",
@@ -630,10 +631,13 @@ object RecruitmentTestSupport {
       _ <- Club.upsert(club)
     } yield ()
 
-  def seedPlayer(playerId: PlayerId): RIO[PostgresClient, Unit] = {
-    val username = Username.wrap(s"player_${PlayerId.unwrap(playerId)}")
-    Player.insertIfNew(Player(playerId, TestTimes.t0, username, PlayerStatusCategory.Active, None, TestTimes.t0)).unit
-  }
+  def seedPlayer(playerId: PlayerId): RIO[PostgresClient, Unit] =
+    seedNamed(playerId, s"player_${PlayerId.unwrap(playerId)}")
+
+  def seedNamed(playerId: PlayerId, name: String): RIO[PostgresClient, Unit] =
+    Player.insertIfNew(
+      Player(playerId, TestTimes.t0, Username(name), PlayerStatusCategory.Active, None, TestTimes.t0)
+    ).unit
 
   /** Test-side helper that calls real production code: builds a RunContext, filter chain, and loops evaluateCandidate —
     * matching what the explore loop does.
@@ -651,8 +655,9 @@ object RecruitmentTestSupport {
       revInvited <- ZIO.foldLeft(candidates)(List.empty[Username]) { case (invited, username) =>
         if (invited.size >= target) ZIO.succeed(invited)
         else
-          RecruitmentFilters.evaluateCandidate(runId, username, runCtx, filters).map { foundOption =>
-            foundOption.fold(invited)(_.username :: invited)
+          RecruitmentFilters.evaluateCandidate(runId, username, CandidateSource.SourceClub, runCtx, filters).map {
+            foundOption =>
+              foundOption.fold(invited)(_.username :: invited)
           }
       }
     } yield revInvited.reverse
@@ -679,7 +684,6 @@ object RecruitmentTestSupport {
       client = client,
       criteria = criteria,
       clubId = clubId,
-      alias = "default",
       clubMatchIds = targetMatchIds,
       formerMemberIds = formerMemberIds,
       adminExcludedPlayerIds = adminExcludedPlayerIds,
@@ -746,6 +750,10 @@ object RecruitmentTestSupport {
       dailyMaxOngoingGames = None,
       dailyMinOngoingTeamMatches = None
     )
+
+  /** Criteria that set only a rating band, 1500 to 1900. */
+  val bandCriteria: RecruitmentCriteria =
+    makeCriteria().copy(dailyMinElo = Some(Elo(1500)), dailyMaxElo = Some(Elo(1900)))
 
   // --- App entrypoint helpers ---
 

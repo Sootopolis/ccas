@@ -116,7 +116,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
   )
 
   private val staleCandidate: CandidateContext =
-    CandidateContext(username = staleU, apiPlayerOption = Some(staleApiPlayer), isNewPlayer = false, cacheOption = None)
+    CandidateContext.initial(staleU, CandidateSource.SourceClub).copy(apiPlayerOption = Some(staleApiPlayer))
 
   private def runContext(client: ChessComClient): RIO[Any, RunContext] =
     for {
@@ -131,7 +131,6 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
         dailyMinTmGamesFinished = Some(0)
       ),
       clubId = clubId,
-      alias = "default",
       clubMatchIds = Set.empty,
       formerMemberIds = Set.empty,
       adminExcludedPlayerIds = Set.empty,
@@ -533,8 +532,10 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
         client <- fakeChessComClient(responses = oldNameAnswersFresh)
         runCtx <- runContext(client)
         filters = RecruitmentFilters.buildFilterChain(runCtx.criteria)
-        found <- ZIO.foreachPar(List(staleU, freshU))(RecruitmentFilters.evaluateCandidate(runId, _, runCtx, filters))
-        rows  <- RecruitmentCandidate.selectByRun(runId)
+        found <- ZIO.foreachPar(List(staleU, freshU))(
+          RecruitmentFilters.evaluateCandidate(runId, _, CandidateSource.SourceClub, runCtx, filters)
+        )
+        rows <- RecruitmentCandidate.selectByRun(runId)
       } yield assertTrue(
         found.flatten.map(_.playerId) == List(pid),
         rows.map(row => (row.playerId, row.outcome)) == List((pid, CandidateOutcome.Deferred))
@@ -554,7 +555,8 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
           evaluatedAt = Times.t0,
           outcome = CandidateOutcome.Deferred,
           rejectionReason = None,
-          errorMessage = None
+          errorMessage = None,
+          source = None
         )
       )
       client <- fakeChessComClient(

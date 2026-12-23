@@ -7,7 +7,7 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.apps.recruitment.RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.FetchedAdminClubs
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
-import ccas.analysis.tables.{ClubAdmin, RecruitmentCandidate, RecruitmentRun, RunTrigger, Tables}
+import ccas.analysis.tables.{CandidateSource, ClubAdmin, RecruitmentCandidate, RecruitmentRun, RunTrigger, Tables}
 import ccas.api.misc.subtypes.{ClubSlug, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.TestChessComClientSupport
@@ -46,7 +46,6 @@ object TestRecruitmentAppNetworkOutage extends ZIOSpecDefault {
           client = client,
           criteria = criteria,
           clubId = clubId,
-          alias = "default",
           clubMatchIds = Set.empty,
           formerMemberIds = Set.empty,
           adminExcludedPlayerIds = Set.empty,
@@ -57,7 +56,13 @@ object TestRecruitmentAppNetworkOutage extends ZIOSpecDefault {
           fetchedAdminClubs = fetched
         )
         filters = RecruitmentFilters.buildFilterChain(criteria)
-        exit       <- RecruitmentFilters.evaluateCandidate(runId, Username("bob"), runCtx, filters).exit
+        exit <- RecruitmentFilters.evaluateCandidate(
+          runId,
+          Username("bob"),
+          CandidateSource.SourceClub,
+          runCtx,
+          filters
+        ).exit
         candidates <- RecruitmentCandidate.selectByRun(runId)
       } yield assertTrue(isOutage(exit), candidates.isEmpty)
     }

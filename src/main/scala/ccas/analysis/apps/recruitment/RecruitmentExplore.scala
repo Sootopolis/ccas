@@ -1,15 +1,16 @@
 package ccas.analysis.apps.recruitment
 
-import java.time.{Instant, YearMonth}
+import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 import zio.{RIO, Task, UIO, ZIO}
 
-import ccas.analysis.apps.{withPlayerRenameRecovery, ClubSlugRenameResolver}
+import ccas.analysis.apps.ClubSlugRenameResolver
 import ccas.analysis.tables.*
+import ccas.analysis.tables.PlayerRecruitmentCache.StatsWindowDays
 import ccas.api.club.{ApiClub, ApiClubMembers}
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
-import ccas.api.player.*
+import ccas.api.misc.subtypes.{ClubSlug, PlayerId, Username}
+import ccas.api.player.ApiPlayerArchive.ApiPlayerArchiveGame
 import ccas.utils.ApiConcurrency
 import ccas.utils.client.{onNotFound, ChessComClient}
 import ccas.utils.sql.PostgresClient
@@ -18,7 +19,7 @@ private[recruitment] object RecruitmentExplore {
 
   private case class ReplenishResult(
     newSources: List[SourceDescriptor],
-    remainingStrategies: List[RIO[PostgresClient, List[SourceDescriptor]]]
+    remainingStrategies: List[SourceStrategy]
   )
 
   // --- Explore loop ---
@@ -27,7 +28,7 @@ private[recruitment] object RecruitmentExplore {
     ctx: ExploreContext,
     activePool: Map[String, SourceState],
     pendingSources: List[SourceDescriptor],
-    staticStrategies: List[RIO[PostgresClient, List[SourceDescriptor]]],
+    strategies: List[SourceStrategy],
     visitedClubs: Set[ClubSlug],
     roundRobinKeys: List[String]
   ): RIO[PostgresClient, Unit] =
@@ -35,9 +36,9 @@ private[recruitment] object RecruitmentExplore {
       found <- ctx.foundRef.get
       _ <- ZIO.whenDiscard(found.size < ctx.target) {
         if (activePool.isEmpty && pendingSources.isEmpty)
-          tryReplenishAndContinue(ctx, activePool, visitedClubs, staticStrategies, roundRobinKeys)
+          tryReplenishAndContinue(ctx, activePool, visitedClubs, strategies, roundRobinKeys)
         else
-          activateAndPickCandidate(ctx, activePool, pendingSources, staticStrategies, visitedClubs, roundRobinKeys)
+          activateAndPickCandidate(ctx, activePool, pendingSources, strategies, visitedClubs, roundRobinKeys)
       }
     } yield ()
 
@@ -45,18 +46,17 @@ private[recruitment] object RecruitmentExplore {
     ctx: ExploreContext,
     activePool: Map[String, SourceState],
     visitedClubs: Set[ClubSlug],
-    staticStrategies: List[RIO[PostgresClient, List[SourceDescriptor]]],
+    strategies: List[SourceStrategy],
     roundRobinKeys: List[String]
   ): RIO[PostgresClient, Unit] =
     for {
-      evaluated   <- ctx.evaluatedRef.get
-      replenished <- replenish(ctx, evaluated, staticStrategies)
+      replenished <- replenish(ctx, strategies)
       _ <- ZIO.whenDiscard(replenished.newSources.nonEmpty || replenished.remainingStrategies.nonEmpty) {
         exploreLoop(
           ctx,
           activePool = activePool,
           pendingSources = replenished.newSources,
-          staticStrategies = replenished.remainingStrategies,
+          strategies = replenished.remainingStrategies,
           visitedClubs = visitedClubs,
           roundRobinKeys = roundRobinKeys
         )
@@ -67,7 +67,7 @@ private[recruitment] object RecruitmentExplore {
     ctx: ExploreContext,
     activePool: Map[String, SourceState],
     pendingSources: List[SourceDescriptor],
-    staticStrategies: List[RIO[PostgresClient, List[SourceDescriptor]]],
+    strategies: List[SourceStrategy],
     visitedClubs: Set[ClubSlug],
     roundRobinKeys: List[String]
   ): RIO[PostgresClient, Unit] =
@@ -82,7 +82,7 @@ private[recruitment] object RecruitmentExplore {
           // `evaluateBatchFromSource`) thread pending through; route back via exploreLoop so the remaining sources are
           // drained. exploreLoop's own (pool empty && pending empty) guard still reaches tryReplenishAndContinue when
           // pending is genuinely empty, so the no-sources case is unchanged.
-          exploreLoop(ctx, activation.pool, activation.pending, staticStrategies, activation.visited, roundRobinKeys)
+          exploreLoop(ctx, activation.pool, activation.pending, strategies, activation.visited, roundRobinKeys)
         else {
           val keys =
             if (roundRobinKeys.exists(activation.pool.contains)) roundRobinKeys.filter(activation.pool.contains)
@@ -101,7 +101,7 @@ private[recruitment] object RecruitmentExplore {
                   ctx,
                   activePool = pool3,
                   pendingSources = activation.pending,
-                  staticStrategies = staticStrategies,
+                  strategies = strategies,
                   visitedClubs = activation.visited,
                   roundRobinKeys = nextKeys.filter(_ != sourceId)
                 )
@@ -112,7 +112,7 @@ private[recruitment] object RecruitmentExplore {
                   sourceState = sourceState,
                   sourceId = sourceId,
                   pendingSources = activation.pending,
-                  staticStrategies = staticStrategies,
+                  strategies = strategies,
                   visitedClubs = activation.visited,
                   nextKeys = nextKeys
                 )
@@ -121,44 +121,26 @@ private[recruitment] object RecruitmentExplore {
         }
     } yield ()
 
-  private def checkRecentlyRejected(ctx: ExploreContext, username: Username): RIO[PostgresClient, Boolean] =
-    ctx.runCtx.criteria.daysSinceRejected.fold(ZIO.succeed(false)) { days =>
-      for {
-        playerIdOption <- PlayerName.selectCurrentHolder(username)
-        rejectOption <- ZIO.foreach(playerIdOption) { playerId =>
-          RecruitmentCandidate.selectLatestRejectedByAlias(
-            playerId = playerId,
-            clubId = ctx.runCtx.clubId,
-            alias = ctx.runCtx.alias
-          )
-        }.map(_.flatten)
-      } yield rejectOption.exists(c => ChronoUnit.DAYS.between(c.evaluatedAt, ctx.runCtx.now) < days)
-    }
-
   private def evaluateBatchFromSource(
     ctx: ExploreContext,
     pool: Map[String, SourceState],
     sourceState: SourceState,
     sourceId: String,
     pendingSources: List[SourceDescriptor],
-    staticStrategies: List[RIO[PostgresClient, List[SourceDescriptor]]],
+    strategies: List[SourceStrategy],
     visitedClubs: Set[ClubSlug],
     nextKeys: List[String]
   ): RIO[PostgresClient, Unit] = {
     val (chunk, rest) = sourceState.remaining.splitAt(ctx.evalChunkSize)
     val pool3         = pool.updated(sourceId, sourceState.copy(remaining = rest))
     for {
-      // Filter out already-evaluated and recently-rejected candidates
       alreadyEvaluated <- ctx.evaluatedRef.get
       freshChunk = chunk.filterNot(alreadyEvaluated)
-      filteredChunk <- ZIO.filter(freshChunk)(u => checkRecentlyRejected(ctx, u).map(!_))
-      recentlyRejected = freshChunk.filterNot(filteredChunk.contains)
-      _ <- ctx.evaluatedRef.update(_ ++ recentlyRejected.toSet)
 
       // Evaluate chunk with bounded parallelism — update refs per-candidate for lively progress
-      results <- ZIO.foreachPar(filteredChunk) { u =>
+      results <- ZIO.foreachPar(freshChunk) { u =>
         for {
-          foundOption <- RecruitmentFilters.evaluateCandidate(ctx.runId, u, ctx.runCtx, ctx.filters)
+          foundOption <- RecruitmentFilters.evaluateCandidate(ctx.runId, u, sourceState.kind, ctx.runCtx, ctx.filters)
           count       <- ctx.evalCountRef.updateAndGet(_ + 1)
           _           <- ctx.evaluatedRef.update(_ + u)
           _           <- ZIO.foreachDiscard(foundOption)(found => ctx.foundRef.update(found :: _))
@@ -169,7 +151,6 @@ private[recruitment] object RecruitmentExplore {
 
       // Batch-level cleanup: every candidate not found was rejected or errored
       rejectedInBatch = results.count(_.isEmpty)
-      hadInvite       = results.exists(_.isDefined)
       _ <- reclassifyExcessInvited(ctx)
 
       // Compute consecutive rejects: trailing rejects after last invite in chunk
@@ -180,24 +161,22 @@ private[recruitment] object RecruitmentExplore {
       }
 
       updatedSource = pool3(sourceId).copy(
-        evaluated = sourceState.evaluated + filteredChunk.size,
+        evaluated = sourceState.evaluated + freshChunk.size,
         rejected = sourceState.rejected + rejectedInBatch,
-        consecutiveRejects =
-          if (hadInvite) chunkConsecutiveRejects
-          else sourceState.consecutiveRejects + filteredChunk.size
+        consecutiveRejects = chunkConsecutiveRejects
       )
       pool4 <-
         if (ctx.explore && isGrim(updatedSource)) {
-          // Record the un-evaluated tail so replenish won't rediscover and resurrect this abandoned source via
-          // discoveredOpponents (a monotonic accumulator that is never cleared). Without this, a grim
-          // candidate-opponents source is rebuilt every replenish cycle with consecutiveRejects reset to 0,
-          // defeating the abandonment and re-evaluating the whole bad tail in GrimConsecutiveRejects-sized batches.
-          ctx.abandonedOpponents.update(_ ++ updatedSource.remaining) *>
+          // The opponents left in it are remembered: offered again by a later source, they would be evaluated after all,
+          // with the count of rejections back at 0.
+          ZIO.whenDiscard(sourceState.kind.givesOpponents) {
+            ctx.abandonedOpponents.update(_ ++ updatedSource.remaining)
+          } *>
             ZIO.logInfo(
               s"Abandoning grim source: $sourceId (eval=${updatedSource.evaluated}, rej=${updatedSource.rejected})"
             ).as(pool3 - sourceId)
         } else ZIO.succeed(pool3.updated(sourceId, updatedSource))
-      _ <- exploreLoop(ctx, pool4, pendingSources, staticStrategies, visitedClubs, nextKeys)
+      _ <- exploreLoop(ctx, pool4, pendingSources, strategies, visitedClubs, nextKeys)
     } yield ()
   }
 
@@ -248,7 +227,7 @@ private[recruitment] object RecruitmentExplore {
               case _                => visited
             }
             if (members.isEmpty) (pool, newVisited)
-            else (pool + (source.id -> SourceState(members, 0, 0, 0)), newVisited)
+            else (pool + (source.id -> SourceState(source.kind, members, 0, 0, 0)), newVisited)
         }
         ActivationResult(pool2, remaining, visited2)
       }
@@ -307,107 +286,152 @@ private[recruitment] object RecruitmentExplore {
     source: SourceDescriptor,
     evaluatedUsernames: Set[Username]
   ): RIO[PostgresClient, List[Username]] =
-    source match {
-      case ClubSource(clubSlug) =>
-        for {
-          filtered <- gatherClubCandidates(
+    for {
+      listed <- source match {
+        case ClubSource(clubSlug) =>
+          gatherClubCandidates(
             client = ctx.runCtx.client,
             clubSlug = clubSlug,
             excludeSourceAdmins = ctx.runCtx.criteria.excludeSourceAdmins,
             existingUsernames = ctx.existingUsernames,
             evaluatedUsernames = evaluatedUsernames
           )
-          _ <- ZIO.logInfo(
-            s"Activated club source: ${ClubSlug.unwrap(clubSlug)} (${filtered.size} candidates)"
-          )
-        } yield filtered
-      case UsernameSource(id, usernames) =>
-        val exclude  = ctx.existingUsernames ++ evaluatedUsernames
-        val filtered = usernames.filterNot(exclude)
-        ZIO.logInfo(s"Activated username source: $id (${filtered.size} candidates)").as(filtered)
+        case UsernameSource(_, usernames) =>
+          ctx.abandonedOpponents.get.map { abandoned =>
+            usernames.filterNot(ctx.existingUsernames ++ evaluatedUsernames ++ abandoned)
+          }
+      }
+      // Someone held over whom the filter chain would reject needs that evaluation to settle them, or every later run
+      // would hold them over again.
+      groups =
+        if (source.kind == CandidateSource.HeldOver) { ctx.ruledOut.filterNot(_.chainRejects) }
+        else { ctx.ruledOut }
+      ruledOut <- ruledOutOnRecord(groups, listed)
+      candidates = listed.filterNot(ruledOut.contains)
+      _ <- ZIO.logInfo(s"Activated source: ${source.id} (${candidates.size} candidates${leftOut(ctx, ruledOut)})")
+    } yield candidates
+
+  /** Those of `usernames` in one of `groups`, and why. A name nobody holds in our rows rules no one out. */
+  private def ruledOutOnRecord(
+    groups: List[RuledOut],
+    usernames: List[Username]
+  ): RIO[PostgresClient, Map[Username, String]] =
+    PlayerName.selectCurrentHolders(usernames).map { holders =>
+      holders.flatMap { (username, playerId) =>
+        groups.find(_.playerIds.contains(playerId)).map(group => username -> group.label)
+      }
+    }
+
+  private def leftOut(ctx: ExploreContext, ruledOut: Map[Username, String]): String =
+    if (ruledOut.isEmpty) { "" }
+    else {
+      val counts  = ruledOut.values.groupMapReduce(identity)(_ => 1)(_ + _)
+      val byLabel = ctx.ruledOut.map(_.label).flatMap(label => counts.get(label).map(count => s"$count $label"))
+      s"; left out ${ruledOut.size} on record: ${byLabel.mkString(", ")}"
     }
 
   // --- Replenishment ---
 
   private def replenish(
     ctx: ExploreContext,
-    evaluatedUsernames: Set[Username],
-    staticStrategies: List[RIO[PostgresClient, List[SourceDescriptor]]]
+    strategies: List[SourceStrategy]
   ): RIO[PostgresClient, ReplenishResult] =
-    if (!ctx.explore) ZIO.succeed(ReplenishResult(Nil, staticStrategies))
+    if (!ctx.explore) ZIO.succeed(ReplenishResult(Nil, strategies))
     else
       for {
-        // Dynamic: candidate opponents discovered during evaluation
-        opponents <- ctx.runCtx.discoveredOpponents.get
-        abandoned <- ctx.abandonedOpponents.get
-        // Exclude existingUsernames too, matching `activateSource`'s UsernameSource filter. Otherwise a
-        // discovered opponent who is already a club member is re-yielded here every round but filtered to 0 at
-        // activation, so evaluatedRef never grows and the loop spins forever (Discovered N → 0 candidates → repeat).
-        // `abandoned` holds the un-evaluated tails of grim-abandoned sources so they are not rediscovered.
-        newOpponents = opponents -- evaluatedUsernames -- ctx.existingUsernames -- abandoned
+        // Emptied as it is read: a name left in it would be offered on every round, and a run whose sources drop them all
+        // would never end.
+        opponents <- ctx.runCtx.discoveredOpponents.getAndSet(Set.empty)
         result <-
-          if (newOpponents.nonEmpty) {
-            ZIO.logInfo(s"Discovered ${newOpponents.size} candidate opponents").as(
-              ReplenishResult(List(UsernameSource("candidate-opponents", newOpponents.toList)), staticStrategies)
-            )
+          if (opponents.nonEmpty) {
+            val source = UsernameSource(CandidateSource.CheckedPlayerOpponent, opponents.toList)
+            ZIO.logInfo(s"The games of players checked gave ${opponents.size} opponents to consider")
+              .as(ReplenishResult(List(source), strategies))
           } else {
-            // Static strategies: try next one
-            staticStrategies match {
+            strategies match {
               case Nil => ZIO.succeed(ReplenishResult(Nil, Nil))
               case head :: tail =>
-                for {
-                  sources <- head
-                  _       <- ZIO.logInfo(s"Static strategy yielded ${sources.size} sources")
-                } yield ReplenishResult(sources, tail)
+                head.map { draw =>
+                  ReplenishResult(List(draw.source).filter(_.usernames.nonEmpty), draw.nextOption.toList ++ tail)
+                }
             }
           }
       } yield result
 
   // --- Discovery strategies ---
 
-  def discoverCandidateOpponents(
-    client: ChessComClient,
-    now: Instant
-  ): RIO[PostgresClient, List[SourceDescriptor]] = {
-    val cutoff = now.minus(90, ChronoUnit.DAYS)
-    val months = RecruitmentStatsHelpers.recentArchiveMonths(now, 90)
+  /** How many starting players one draw reads the games of. */
+  private val StartingPlayersPerDraw = 20
 
-    def fetchMonth(uname: Username, ym: YearMonth): RIO[PostgresClient, ApiPlayerArchive] =
-      client.get[ApiPlayerArchive](ApiPlayerArchive.getUrl(uname, ym.getYear, ym.getMonthValue))
+  /** A run stops drawing starting players after this many draws in a row led to no find. */
+  private val MaxFruitlessDraws = 2
 
-    for {
-      tmPlayers   <- PlayerRecruitmentCache.selectTmActive(20)
-      playerNames <- PlayerName.selectCurrentNames(tmPlayers.map(_.playerId))
-      opponentSets <- ZIO.foreachPar(playerNames.toList) { case (playerId, username) =>
-        val gather = for {
-          archives <- ZIO.foreachPar(months) { ym =>
-            fetchMonth(username, ym)
-              .withPlayerRenameRecovery(client, username, playerId)(uname => fetchMonth(uname, ym))
-          }
-          // Re-read the current name after the fan-out: the wrap may just have recorded a fresh one, and the games name
-          // the canonical handle, so the stale input would count the player as their own opponent. A player holding
-          // none falls back to the input. The N+1 lookup is bounded by `selectTmActive(20)`.
-          effectiveUname <- PlayerName.selectCurrentName(playerId).map(_.getOrElse(username))
-        } yield archives.flatMap(
-          _.playedGames.filter(g => g.timeClass == "daily" && g.`match`.isDefined && g.endTime >= cutoff.getEpochSecond)
-        ).flatMap(nonTimeoutOpponent(_, effectiveUname)).toSet
-        // Per-player gather failures degrade to "no opponents from this player".
-        gather.orElseSucceed(Set.empty[Username])
-      }
-      allOpponents = opponentSets.foldLeft(Set.empty[Username])(_ ++ _)
-      _ <- ZIO.logInfo(s"Candidate opponents strategy found ${allOpponents.size} opponents")
-    } yield
-      if (allOpponents.isEmpty) Nil
-      else List(UsernameSource("db-candidate-opponents", allOpponents.toList))
+  /** The opponents of players active in team matches, a set of players at a time for as long as the run needs more:
+    * first those rated within the criteria's limits, as a player's opponents are rated much as they are (ADR 0041).
+    */
+  def startingPlayerOpponents(ctx: ExploreContext): SourceStrategy = {
+    val criteria = ctx.runCtx.criteria
+    PlayerRecruitmentCache.selectTmActiveByElo(criteria.dailyMinElo, criteria.dailyMaxElo).flatMap { players =>
+      drawStartingPlayers(ctx, players.grouped(StartingPlayersPerDraw).toList, fruitlessDraws = 0)
+    }
   }
 
-  def discoverMatchBoardOpponents(clubId: ClubId): RIO[PostgresClient, List[SourceDescriptor]] =
-    for {
-      opponentIds <- ClubMatchBoard.selectOpponentIdsForClub(clubId)
-      usernames   <- PlayerName.selectCurrentNames(opponentIds).map(_.values.toList)
-      _           <- ZIO.logInfo(s"Match board opponents strategy found ${usernames.size} players")
-    } yield
-      if (usernames.isEmpty) Nil
-      else List(UsernameSource("match-board-opponents", usernames))
+  private def drawStartingPlayers(
+    ctx: ExploreContext,
+    playerSets: List[List[PlayerId]],
+    fruitlessDraws: Int
+  ): SourceStrategy =
+    playerSets match {
+      case Nil => ZIO.logInfo("No starting players left to draw").as(startingPlayerDraw(Set.empty, nextOption = None))
+      case _ if fruitlessDraws >= MaxFruitlessDraws =>
+        ZIO.logInfo(s"Drawing no more starting players: the last $fruitlessDraws sets led to no find")
+          .as(startingPlayerDraw(Set.empty, nextOption = None))
+      case players :: rest =>
+        for {
+          foundBefore <- ctx.foundRef.get.map(_.size)
+          gamesRead   <- teamMatchGamesOf(ctx.runCtx.client, ctx.runCtx.now, players)
+          opponents = RecruitmentStatsHelpers.candidateOpponents(gamesRead, ctx.runCtx.criteria)
+          unread    = players.size - gamesRead.size
+          unreadNote =
+            if (unread > 0) { s"; $unread more could not be read" }
+            else { "" }
+          _ <- ZIO.logInfo(
+            s"The games of ${gamesRead.size} starting players gave ${opponents.size} opponents to consider$unreadNote"
+          )
+          // Drawn on again only once the run has nothing else to evaluate, so every find since this draw counts for it.
+          // A set that could not be read counts as one without a find, or a lasting failure would go through every set.
+          next = ctx.foundRef.get.flatMap { found =>
+            drawStartingPlayers(ctx, rest, fruitlessDraws = if (found.size > foundBefore) 0 else fruitlessDraws + 1)
+          }
+        } yield startingPlayerDraw(opponents, nextOption = Some(next))
+    }
 
+  private def startingPlayerDraw(opponents: Set[Username], nextOption: Option[SourceStrategy]): SourceDraw =
+    SourceDraw(UsernameSource(CandidateSource.StartingPlayerOpponent, opponents.toList), nextOption)
+
+  /** The team-match games of the last 90 days of each player whose games can be read, by the name they go by now. */
+  def teamMatchGamesOf(
+    client: ChessComClient,
+    now: Instant,
+    playerIds: List[PlayerId]
+  ): RIO[PostgresClient, List[(Username, List[ApiPlayerArchiveGame])]] = {
+    val cutoff = now.minus(StatsWindowDays, ChronoUnit.DAYS)
+    for {
+      playerNames <- PlayerName.selectCurrentNames(playerIds)
+      gamesRead <- ZIO.foreachPar(playerNames.toList) { (playerId, username) =>
+        RecruitmentStatsHelpers.recentArchives(client, username, playerId, now).map { (currentName, archives) =>
+          currentName -> RecruitmentStatsHelpers.teamMatchGames(archives, cutoff)
+        }.option
+      }.withParallelism(ApiConcurrency.fiberCap(client))
+    } yield gamesRead.flatten
+  }
+
+  /** The players the club's teams met, the most recently met first, less those rated outside the criteria's limits. */
+  def finishedMatchOpponents(run: RunContext): SourceStrategy =
+    for {
+      met <- ClubMatchBoard.selectOpponentsForClub(run.clubId)
+      inLimits = met.filter(_.ratingOption.forall(run.criteria.admitsDailyElo))
+      usernames <- PlayerName.selectCurrentNamesOf(inLimits.map(_.playerId))
+      _         <- ZIO.logInfo(s"The club's finished matches gave ${usernames.size} opponents to consider")
+    } yield SourceDraw(UsernameSource(CandidateSource.FinishedMatchOpponent, usernames), nextOption = None)
 }
