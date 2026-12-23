@@ -209,7 +209,7 @@ object TestMembershipAppSupport {
               RETURNING run_id""".query[RecruitmentRunId].run().head
       }
       _ <- RecruitmentCandidate.insertIfNew(
-        RecruitmentCandidate(runId, playerId, evaluatedAt, CandidateOutcome.Invited, None, None)
+        RecruitmentCandidate(runId, playerId, evaluatedAt, CandidateOutcome.Invited, None, None, None)
       )
     } yield ()
 }

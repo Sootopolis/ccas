@@ -76,7 +76,15 @@ private[recruitment] object RecruitmentPersistence {
             }
           _ <- ZIO.foreachDiscard(candidate.cacheOption)(PlayerRecruitmentCache.upsert)
           inserted <- RecruitmentCandidate.insertIfNew(
-            RecruitmentCandidate(runId, ap.playerId, now, outcome, reasonOption, errorMessageOption)
+            RecruitmentCandidate(
+              runId = runId,
+              playerId = ap.playerId,
+              evaluatedAt = now,
+              outcome = outcome,
+              rejectionReason = reasonOption,
+              errorMessage = errorMessageOption,
+              source = Some(candidate.source)
+            )
           )
           _ <- ZIO.whenDiscard(inserted == 0) {
             ZIO.logInfo(s"${candidate.username} (player ${ap.playerId}) already evaluated in this run")

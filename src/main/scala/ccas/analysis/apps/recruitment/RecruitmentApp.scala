@@ -2,6 +2,7 @@ package ccas.analysis.apps.recruitment
 
 import java.sql.SQLException
 import java.time.{Duration as JDuration, Instant}
+import java.time.temporal.ChronoUnit
 
 import zio.{durationLong, Clock, Ref, RIO, UIO, ZEnvironment, ZIO}
 
@@ -103,7 +104,7 @@ object RecruitmentApp {
       )
       // Just read and confirmed at the terminal, the recap is named in one line rather than shown again.
       _ <- (if (confirmedCriteriaIdOption.isDefined) { CriteriaRecap.confirmed(criteria).map(List(_)) }
-            else { CriteriaRecap.of(criteria) }).flatMap(logCriteria)
+            else { CriteriaRecap.of(criteria) }).flatMap(logLines)
 
       // --- Shared setup ---
       targetMembers <- ApiClubMembers.get(client, effectiveSlug)
@@ -141,7 +142,6 @@ object RecruitmentApp {
         client = client,
         criteria = criteria,
         clubId = clubId,
-        alias = alias,
         clubMatchIds = targetMatchIds,
         formerMemberIds = formerMemberIds,
         adminExcludedPlayerIds = adminExcludedPlayerIds,
@@ -151,6 +151,7 @@ object RecruitmentApp {
         failedAdminSlugs = failedAdminSlugs,
         fetchedAdminClubs = fetchedAdminClubs
       )
+      ruledOut <- ruledOutOnRecord(runCtx, alias)
       filters              = RecruitmentFilters.buildFilterChain(criteria)
       effectiveConcurrency = DefaultExploreConcurrency
 
@@ -165,6 +166,7 @@ object RecruitmentApp {
         evalCountRef = evalCountRef,
         target = effectiveTarget,
         existingUsernames = existingUsernames,
+        ruledOut = ruledOut,
         abandonedOpponents = abandonedOpponents,
         exploreConcurrency = effectiveConcurrency,
         evalChunkSize = DefaultEvalChunkSize,
@@ -191,7 +193,6 @@ object RecruitmentApp {
         } else {
           runExplorePhase(
             ctx,
-            client,
             pgClient,
             sourceClubs = sourceClubs,
             run,
@@ -211,9 +212,31 @@ object RecruitmentApp {
       rows.map(_.playerId).toSet ++ playedForClub
     }
 
+  /** Players our own rows rule out, whatever Chess.com says of them now. A player in more than one group counts in the
+    * first.
+    */
+  private[recruitment] def ruledOutOnRecord(run: RunContext, alias: String): RIO[PostgresClient, List[RuledOut]] = {
+    def daysAgo(days: Int): Instant = run.now.minus(days, ChronoUnit.DAYS)
+    val invited = ZIO.foreach(run.criteria.daysSinceLastInvited) { days =>
+      RecruitmentCandidate.selectInvitedIdsAfter(run.clubId, daysAgo(days))
+    }
+    val rejected = ZIO.foreach(run.criteria.daysSinceRejected) { days =>
+      RecruitmentCandidate.selectRejectedIdsAfter(run.clubId, alias, daysAgo(days))
+    }
+    val blacklisted = RecruitmentBlacklist.selectActiveByClub(run.clubId, run.now)
+    (invited <&> rejected <&> blacklisted).map { (invitedOption, rejectedOption, blacklist) =>
+      List(
+        RuledOut("invited recently", invitedOption.getOrElse(Set.empty), chainRejects = true),
+        RuledOut("rejected recently", rejectedOption.getOrElse(Set.empty), chainRejects = false),
+        RuledOut("blacklisted", blacklist.map(_.playerId).toSet, chainRejects = true),
+        RuledOut("admins of sizable clubs", run.adminExcludedPlayerIds, chainRejects = true),
+        RuledOut("former members", run.formerMemberIds, chainRejects = true)
+      )
+    }
+  }
+
   private def runExplorePhase(
     ctx: ExploreContext,
-    client: ChessComClient,
     pgClient: PostgresClient,
     sourceClubs: List[ClubSlug],
     run: RecruitmentRun,
@@ -231,25 +254,22 @@ object RecruitmentApp {
 
       // --- Build initial sources from provided source clubs ---
       deferredSource = Option.when(deferredUsernames.nonEmpty)(
-        UsernameSource("deferred-priority", deferredUsernames)
+        UsernameSource(CandidateSource.HeldOver, deferredUsernames)
       )
       initialSources = deferredSource.toList ++ sourceClubs.map(ClubSource(_))
 
-      // --- Build static strategy list (only used when explore == true) ---
-      staticStrategies: List[RIO[PostgresClient, List[SourceDescriptor]]] =
+      // --- Ways to find more sources (only used when explore == true) ---
+      strategies =
         if (!ctx.explore) Nil
         else
-          List(
-            RecruitmentExplore.discoverCandidateOpponents(client, run.startedAt),
-            RecruitmentExplore.discoverMatchBoardOpponents(ctx.runCtx.clubId)
-          )
+          List(RecruitmentExplore.startingPlayerOpponents(ctx), RecruitmentExplore.finishedMatchOpponents(ctx.runCtx))
 
       // --- Run the explore loop (with optional timeout) ---
       loopEffect = RecruitmentExplore.exploreLoop(
         ctx,
         activePool = Map.empty,
         pendingSources = initialSources,
-        staticStrategies = staticStrategies,
+        strategies = strategies,
         visitedClubs = sourceClubs.toSet,
         roundRobinKeys = Nil
       )
@@ -309,9 +329,10 @@ object RecruitmentApp {
           }
           heldCount  <- RecruitmentCandidate.selectHeldCountByRun(ctx.runId, found.map(_.playerId))
           rejections <- RecruitmentCandidate.selectRejectionCountsByRun(ctx.runId)
+          sources    <- RecruitmentCandidate.selectSourceCountsByRun(ctx.runId)
           finalRun = run.copy(completedAt = Some(completedAt), candidatesFound = confirmed.size)
           _ <- RecruitmentRun.update(finalRun)
-        } yield CommittedRun(finalRun, heldCount, rejections)
+        } yield CommittedRun(finalRun, heldCount, rejections, sources)
       }
       duration    = JDuration.between(run.startedAt, completedAt)
       unconfirmed = found.size - confirmed.size
@@ -328,6 +349,7 @@ object RecruitmentApp {
       _ <- ZIO.foreachDiscard(confirmed)(c => ZIO.logInfo(s"  ${c.username}"))
       // After the invited list, so its indented names can't read as rejections.
       _ <- logRejections(committed.rejections)
+      _ <- logLines(sourceLines(committed.sources))
       // The run is saved by now, so failing to list them is no reason to report it as failed.
       _ <- ZIO.foreachDiscard(run.countedFrom)(logCounted(run, _, invited = confirmed.size, unconfirmed = unconfirmed))
         .catchAll(e => ZIO.logWarning(s"The run is saved, but its earlier invites can't be listed: ${e.safeMessage}"))
@@ -378,7 +400,12 @@ object RecruitmentApp {
     * `heldCount` is the run's `Deferred` rows outside its finds: those trimmed from the finds at the target, and on an
     * interrupted run any find cut off between its row and the list.
     */
-  private case class CommittedRun(run: RecruitmentRun, heldCount: Int, rejections: List[RejectionCount])
+  private case class CommittedRun(
+    run: RecruitmentRun,
+    heldCount: Int,
+    rejections: List[RejectionCount],
+    sources: List[SourceCount]
+  )
 
   // --- Report mode ---
 
@@ -391,7 +418,8 @@ object RecruitmentApp {
     invitedCount: Int,
     heldCount: Int,
     evaluatedCount: Int,
-    rejections: List[RejectionCount]
+    rejections: List[RejectionCount],
+    sources: List[SourceCount]
   ): List[String] = {
     val completion = run.completedAt match {
       case Some(completedAt) =>
@@ -401,19 +429,16 @@ object RecruitmentApp {
     // A run's finds left uninvited and those found past its target are stored alike, so one count names both.
     val held = if (heldCount > 0) { s" | Held for a later run: $heldCount" }
     else { "" }
-    val rejectionPart = rejectionLines(rejections) match {
-      case Nil   => Nil
-      case block => "" :: block
-    }
+    val blocks = List(rejectionLines(rejections), sourceLines(sources)).filter(_.nonEmpty).flatMap("" :: _)
     List(s"Recruitment run ${run.runId}") ++ criteriaLines ++ List("", s"Started:   ${run.startedAt}") ++ completion ++
-      List("", s"Evaluated: $evaluatedCount | Invited: $invitedCount$held") ++ rejectionPart
+      List("", s"Evaluated: $evaluatedCount | Invited: $invitedCount$held") ++ blocks
   }
 
-  private[recruitment] def logCriteria(lines: List[String]): UIO[Unit] =
+  private[recruitment] def logLines(lines: List[String]): UIO[Unit] =
     ZIO.foreachDiscard(lines)(line => ZIO.logInfo(line))
 
   private[recruitment] def logRejections(rejections: List[RejectionCount]): UIO[Unit] =
-    ZIO.foreachDiscard(rejectionLines(rejections))(line => ZIO.logInfo(line))
+    logLines(rejectionLines(rejections))
 
   /** A run's rejections by check, most frequent first, with how many were judged on cached figures alone. A cache
     * rejection counts under the reason it records, as a live rejection for the same check would (#478).
@@ -432,8 +457,28 @@ object RecruitmentApp {
       val countWidth = byReason.map(_._2.toString.length).max
       val cachedNote = if (cached > 0) s", $cached of them on cached figures" else ""
       s"Rejected: $total$cachedNote" :: byReason.map { (label, count) =>
-        val countText = count.toString
-        s"  ${label.padTo(labelWidth, ' ')}  ${" " * (countWidth - countText.length)}$countText"
+        s"  ${label.padTo(labelWidth, ' ')}  ${rightAligned(count, countWidth)}"
+      }
+    }
+
+  private def rightAligned(count: Int, width: Int): String = {
+    val text = count.toString
+    " " * (width - text.length) + text
+  }
+
+  /** How many of a run's candidates each source gave and how many of them passed, in the order a run draws on them.
+    * Nothing for a run from before sources were stored.
+    */
+  private[recruitment] def sourceLines(sources: List[SourceCount]): List[String] =
+    if (sources.isEmpty) Nil
+    else {
+      val labelWidth     = sources.map(_.source.label.length).max
+      val evaluatedWidth = sources.map(_.evaluated.toString.length).max
+      val passedWidth    = sources.map(_.passed.toString.length).max
+      "By source:" :: sources.sortBy(_.source.ordinal).map { count =>
+        val evaluated = rightAligned(count.evaluated, evaluatedWidth)
+        val passed    = rightAligned(count.passed, passedWidth)
+        s"  ${count.source.label.padTo(labelWidth, ' ')}  $evaluated evaluated, $passed passed"
       }
     }
 
@@ -477,10 +522,19 @@ object RecruitmentApp {
     for {
       evaluatedCount <- RecruitmentCandidate.selectCountByRun(run.runId)
       rejections     <- RecruitmentCandidate.selectRejectionCountsByRun(run.runId)
+      sources        <- RecruitmentCandidate.selectSourceCountsByRun(run.runId)
       // With no finds to set aside, every row the run left `Deferred`.
       heldCount <- RecruitmentCandidate.selectHeldCountByRun(run.runId, Nil)
       inForce   <- CriteriaRecap.ofId(run.criteriaId)
-    } yield reportLines(run, inForce, invitedCount, heldCount, evaluatedCount, rejections)
+    } yield reportLines(
+      run,
+      inForce,
+      invitedCount = invitedCount,
+      heldCount = heldCount,
+      evaluatedCount = evaluatedCount,
+      rejections = rejections,
+      sources = sources
+    )
 
   // --- Match ref writing ---
 

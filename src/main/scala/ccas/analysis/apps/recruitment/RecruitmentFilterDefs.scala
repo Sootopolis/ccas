@@ -491,11 +491,9 @@ private[recruitment] object RecruitmentFilterDefs {
           }
         apiPlayer <- requireApiPlayer(env)
       } yield {
-        val cutoff90d = env.run.now.minus(StatsWindowDays, ChronoUnit.DAYS)
-        val dailyGamesFinished90d = archives.map(
-          _.flatMap(_.playedGames.filter(g => g.timeClass == "daily" && g.endTime >= cutoff90d.getEpochSecond)).size
-        )
-        val lastDailyTimeoutAt = archives.flatMap(extractLastDailyTimeout(_, env.candidate.username))
+        val cutoff90d             = env.run.now.minus(StatsWindowDays, ChronoUnit.DAYS)
+        val dailyGamesFinished90d = archives.map(_.flatMap(_.playedDailyGames(cutoff90d)).size)
+        val lastDailyTimeoutAt    = archives.flatMap(extractLastDailyTimeout(_, env.candidate.username))
         val mergedDailyTimeout = mergeOptionalInstants(
           a = lastDailyTimeoutAt,
           b = env.candidate.cacheOption.flatMap(_.lastDailyTimeoutAt)

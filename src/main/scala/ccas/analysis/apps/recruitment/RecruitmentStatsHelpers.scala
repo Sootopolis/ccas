@@ -11,6 +11,7 @@ import ccas.analysis.tables.RecruitmentCriteria
 import ccas.api.misc.enums.GameResultDetail
 import ccas.api.misc.subtypes.{PlayerId, Username}
 import ccas.api.player.ApiPlayerArchive
+import ccas.api.player.ApiPlayerArchive.ApiPlayerArchiveGame
 import ccas.utils.client.ChessComClient
 import ccas.utils.sql.PostgresClient
 
@@ -39,30 +40,14 @@ private[recruitment] object RecruitmentStatsHelpers {
         )
       )
     } else {
-      // Fetch last ~90 days of archives
       val cutoff = now.minus(StatsWindowDays, ChronoUnit.DAYS)
-      val months = recentArchiveMonths(now, StatsWindowDays)
-
-      def fetchMonth(uname: Username, ym: YearMonth): RIO[PostgresClient, (Username, ApiPlayerArchive)] =
-        client.get[ApiPlayerArchive](ApiPlayerArchive.getUrl(uname, ym.getYear, ym.getMonthValue)).map((uname, _))
-
-      val fetchArchives: RIO[PostgresClient, (Username, List[ApiPlayerArchive])] = recentArchivesOption match {
+      val fetchArchives = recentArchivesOption match {
         case Some(cached) => ZIO.succeed((username, cached))
-        case None =>
-          ZIO.foreachPar(months) { ym =>
-            fetchMonth(username, ym)
-              .withPlayerRenameRecovery(client, username, playerIdHint)(uname => fetchMonth(uname, ym))
-          }.map { fetched =>
-            // Each month recovers on its own, so any that did answered under the current handle.
-            val (unames, archives) = fetched.unzip
-            (unames.find(_ != username).getOrElse(username), archives)
-          }
+        case None         => recentArchives(client, username, playerIdHint, now)
       }
 
       fetchArchives.map { (effectiveUname, archives) =>
-        val tmGames = archives.flatMap(
-          _.playedGames.filter(g => g.timeClass == "daily" && g.`match`.isDefined && g.endTime >= cutoff.getEpochSecond)
-        )
+        val tmGames         = teamMatchGames(archives, cutoff)
         val tmGamesFinished = tmGames.size
         val tmTimeouts      = tmGames.filter(g => g.sideOf(effectiveUname).result == GameResultDetail.Timeout)
         val tmTimeoutPct    = Option.when(tmGamesFinished > 0)(tmTimeouts.size.toDouble / tmGamesFinished * 100.0)
@@ -70,10 +55,52 @@ private[recruitment] object RecruitmentStatsHelpers {
           .sortBy(_.endTime)(using Ordering[Long].reverse)
           .headOption
           .map(g => Instant.ofEpochSecond(g.endTime))
-        val opponentUsernames = tmGames.flatMap(nonTimeoutOpponent(_, effectiveUname)).toSet
+        val opponentUsernames = candidateOpponents(List(effectiveUname -> tmGames), criteria)
         TmStatsResult(tmGamesFinished, tmTimeoutPct, lastTmTimeoutAt, opponentUsernames, effectiveUname)
       }
     }
+  }
+
+  /** The player's archives covering the last 90 days, and the name they answered under: not `username` if the player has
+    * been renamed since. They are not cached, as a run rarely reads the archives an earlier one did.
+    */
+  def recentArchives(
+    client: ChessComClient,
+    username: Username,
+    playerId: PlayerId,
+    now: Instant
+  ): RIO[PostgresClient, (Username, List[ApiPlayerArchive])] = {
+    def fetchMonth(uname: Username, ym: YearMonth): RIO[PostgresClient, (Username, ApiPlayerArchive)] =
+      client.getUncached[ApiPlayerArchive](ApiPlayerArchive.getUrl(uname, ym.getYear, ym.getMonthValue)).map((uname, _))
+
+    ZIO.foreachPar(recentArchiveMonths(now, StatsWindowDays)) { ym =>
+      fetchMonth(username, ym)
+        .withPlayerRenameRecovery(client, username, playerId)(uname => fetchMonth(uname, ym))
+    }.map { fetched =>
+      // Each month recovers on its own, so any that did answered under the current handle.
+      val (unames, archives) = fetched.unzip
+      (unames.find(_ != username).getOrElse(username), archives)
+    }
+  }
+
+  /** The daily team-match games in `archives` that ended at `cutoff` or later. */
+  def teamMatchGames(archives: List[ApiPlayerArchive], cutoff: Instant): List[ApiPlayerArchiveGame] =
+    archives.flatMap(_.playedDailyGames(cutoff)).filter(_.`match`.isDefined)
+
+  /** The opponents to consider in the games of each player named: any met in a game they did not lose by timeout, less those whose
+    * rating in their latest game, whoever it was against, was outside the criteria's limits. That is their latest game of
+    * standard chess, or, for one met only at a variant, their latest of all.
+    */
+  def candidateOpponents(
+    gamesByPlayer: List[(Username, List[ApiPlayerArchiveGame])],
+    criteria: RecruitmentCriteria
+  ): Set[Username] = {
+    val met = gamesByPlayer.flatMap((username, games) => games.map(game => game -> game.opponentOf(username)))
+    // The last rating listed for a name wins, so the standard ones go after the variants'.
+    val latestRatings = met.sortBy((game, _) => (game.hasStandardRatings, game.endTime))
+      .map((_, opponent) => opponent.username -> opponent.rating).toMap
+    met.collect { case (_, opponent) if opponent.result != GameResultDetail.Timeout => opponent.username }.toSet
+      .filter(latestRatings.get(_).forall(criteria.admitsDailyElo))
   }
 
   def extractLastDailyTimeout(archives: List[ApiPlayerArchive], username: Username): Option[Instant] =

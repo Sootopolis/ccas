@@ -7,7 +7,7 @@ import com.augustnagro.magnum.*
 import zio.ZIO
 
 import ccas.api.misc.enums.{ClubMatchStatus, TimeClass}
-import ccas.api.misc.subtypes.{ClubId, ClubMatchId, PlayerId}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, Elo, PlayerId}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO}
 
@@ -26,6 +26,11 @@ object ClubMatchBoard {
 
   /** A player on a board of one of a club's matches when it started, on the club's side or against it. */
   final case class Sighting(playerId: PlayerId, startTime: Instant, forClub: Boolean) derives DbCodec
+
+  /** Someone a club's team met, and their rating in the last of those games to record one. That can be a chess960 rating,
+    * as we don't store a match's rules.
+    */
+  final case class MetOpponent(playerId: PlayerId, ratingOption: Option[Elo]) derives DbCodec
 
   private val selectCols = SqlLiteral(
     "match_id, board, team1_player_id, team1_fair_play, " +
@@ -83,15 +88,25 @@ object ClubMatchBoard {
             WHERE m.team2_club_id = $clubId AND b.team2_player_id IS NOT NULL""".query[PlayerId].run().toSet
     }
 
-  /** Every player who sat across from `clubId`'s side of a board in a finished match. */
-  def selectOpponentIdsForClub(clubId: ClubId): ZIO[PostgresClient, SQLException, Set[PlayerId]] =
+  /** The players who sat across from `clubId`'s side of a board in a finished match, those met most recently first. */
+  def selectOpponentsForClub(clubId: ClubId): ZIO[PostgresClient, SQLException, List[MetOpponent]] =
     connectZIO {
-      sql"""SELECT b.team2_player_id FROM club_match_board b JOIN club_match m ON m.match_id = b.match_id
-            WHERE m.team1_club_id = $clubId AND m.status = ${ClubMatchStatus.Finished} AND b.team2_player_id IS NOT NULL
-            UNION
-            SELECT b.team1_player_id FROM club_match_board b JOIN club_match m ON m.match_id = b.match_id
-            WHERE m.team2_club_id = $clubId AND m.status = ${ClubMatchStatus.Finished} AND b.team1_player_id IS NOT NULL"""
-        .query[PlayerId].run().toSet
+      // A game without its own end date goes by its match's.
+      sql"""WITH met AS (
+              SELECT b.team2_player_id AS player_id, g.team2_rating AS rating,
+                COALESCE(to_timestamp(g.end_time), m.end_time) AS met_at
+              FROM club_match m JOIN club_match_board b ON b.match_id = m.match_id
+              LEFT JOIN club_match_game g ON g.match_id = b.match_id AND g.board = b.board
+              WHERE m.team1_club_id = $clubId AND m.status = ${ClubMatchStatus.Finished} AND b.team2_player_id IS NOT NULL
+              UNION ALL
+              SELECT b.team1_player_id, g.team1_rating, COALESCE(to_timestamp(g.end_time), m.end_time)
+              FROM club_match m JOIN club_match_board b ON b.match_id = m.match_id
+              LEFT JOIN club_match_game g ON g.match_id = b.match_id AND g.board = b.board
+              WHERE m.team2_club_id = $clubId AND m.status = ${ClubMatchStatus.Finished} AND b.team1_player_id IS NOT NULL
+            )
+            SELECT player_id, (ARRAY_AGG(rating ORDER BY met_at DESC NULLS LAST) FILTER (WHERE rating IS NOT NULL))[1]
+            FROM met GROUP BY player_id ORDER BY MAX(met_at) DESC NULLS LAST, player_id"""
+        .query[MetOpponent].run().toList
     }
 
   /** Both players of every board of `clubId`'s started matches, for each player who sat on its side of one: no other

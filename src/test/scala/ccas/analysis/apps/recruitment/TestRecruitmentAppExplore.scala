@@ -33,11 +33,12 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
 
   private def suiteExploreMode = suite("explore mode")(
     test("isGrim pure logic") {
+      val kind = CandidateSource.SourceClub
       assertTrue(
-        !isGrim(SourceState(Nil, 99, 99, 99)), // below threshold
-        isGrim(SourceState(Nil, 10, 10, 100)), // consecutive threshold hit
-        !isGrim(SourceState(Nil, 40, 39, 5)),  // high ratio but low consecutive — not grim
-        !isGrim(SourceState(Nil, 0, 0, 0))     // fresh source
+        !isGrim(SourceState(kind, Nil, 99, 99, 99)), // below threshold
+        isGrim(SourceState(kind, Nil, 10, 10, 100)), // consecutive threshold hit
+        !isGrim(SourceState(kind, Nil, 40, 39, 5)),  // high ratio but low consecutive — not grim
+        !isGrim(SourceState(kind, Nil, 0, 0, 0))     // fresh source
       )
     },
     test("explore=false does not explore beyond source clubs") {
@@ -273,7 +274,7 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
           RecruitmentRun(priorRunId, clubId, criteriaId, RunTrigger.Cli, Times.t0, Some(Times.t1), 0, None, None, None)
         )
         _ <- RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(priorRunId, PlayerId(500), Times.t0, CandidateOutcome.Deferred, None, None)
+          RecruitmentCandidate(priorRunId, PlayerId(500), Times.t0, CandidateOutcome.Deferred, None, None, None)
         )
 
         // Verify selectDeferredByClub finds it
@@ -310,7 +311,7 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
           RecruitmentRun(runId1, clubId, criteriaId, RunTrigger.Cli, Times.t0, Some(Times.t1), 0, None, None, None)
         )
         _ <- RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runId1, PlayerId(600), Times.t0, CandidateOutcome.Deferred, None, None)
+          RecruitmentCandidate(runId1, PlayerId(600), Times.t0, CandidateOutcome.Deferred, None, None, None)
         )
 
         // Should find the deferred candidate
@@ -322,7 +323,7 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
           RecruitmentRun(runId2, clubId, criteriaId, RunTrigger.Cli, Times.t2, Some(Times.t3), 1, None, None, None)
         )
         _ <- RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runId2, PlayerId(600), Times.t2, CandidateOutcome.Invited, None, None)
+          RecruitmentCandidate(runId2, PlayerId(600), Times.t2, CandidateOutcome.Invited, None, None, None)
         )
 
         // Should no longer find the deferred candidate
@@ -340,7 +341,7 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
         _ <- Player.insertIfNew(Player(PlayerId(601), Times.t0, Username("cache-rejected"), Active, None, Times.t0))
         runId1 <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         _ <- RecruitmentCandidate.insertIfNew(
-          RecruitmentCandidate(runId1, PlayerId(601), Times.t0, CandidateOutcome.Deferred, None, None)
+          RecruitmentCandidate(runId1, PlayerId(601), Times.t0, CandidateOutcome.Deferred, None, None, None)
         )
         runId2 <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t2, None, None, None)
         _ <- RecruitmentCandidate.insertIfNew(
@@ -350,6 +351,7 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
             Times.t2,
             CandidateOutcome.RejectedFromCache,
             Some(RejectionReason.MaxClubs),
+            None,
             None
           )
         )

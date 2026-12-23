@@ -48,6 +48,7 @@ Write one when the decision is hard to reverse, involves a real trade-off, or ha
 | [0038](0038-a-membership-start-is-a-window.md) | A membership's start is a window too, and Chess.com's join is kept as listed | Accepted, 2026-12-17 |
 | [0039](0039-a-body-is-uploaded-once.md) | A body is uploaded once, and its object lives as long as a pointer names it | Accepted, 2026-12-20 |
 | [0040](0040-refusals-lengthen-the-request-spacing.md) | Refusals lengthen the time between requests | Accepted, 2026-12-21 |
+| [0041](0041-candidates-are-drawn-to-suit-the-criteria.md) | A run draws its candidates to suit its criteria | Accepted, 2026-12-23 |
 
 ## By area
 
@@ -55,6 +56,7 @@ Write one when the decision is hard to reverse, involves a real trade-off, or ha
 - **Response cache and body store:** 0007 (caching, conditional GETs, retention), 0008 (bodies outside Postgres), 0009 (deadlines, the S3 budget), 0039 (upload once, the object sweep, the store's owner), 0040 (no body for a 429).
 - **Names, renames and identity:** 0010 (rename recovery; its tombstones superseded by 0016), 0016, 0017 (what earns a history table), 0020 (name claims, advisory locks).
 - **Club membership:** 0017 (a relationship's two ends), 0021 (the ends as windows, roster coverage), 0022 (closed accounts, their club lists), 0023 (memberships inferred from matches), 0026 (a join the rows cannot place), 0027 (a verdict the rows cannot hold), 0036 (a member we cannot check), 0038 (the start as a window, a join listed late).
+- **Recruitment:** 0041 (where candidates come from, whom a run passes over).
 - **CLI:** 0011 (locality, `current_club`, config files).
 - **Server and jobs:** 0013 (the job-log sink), 0015 (the read-idle reaper), 0024 (where job logs live), 0028 (when the scheduler reads its schedules), 0029 (when an interval schedule is due), 0030 (a cron across a clock change), 0033 (a job's outcome, cancellation).
 - **Build, runtime and configuration:** 0002 (dependencies), 0003 (sbt 2), 0014 (both `DATABASE_URL` forms), 0018 (the two JVM flags), 0025 (conventions scalafix checks), 0031 (Magnum over zio-protoquill), 0034 (the rule for defect handlers), 0035 (members without a production caller), 0037 (a transaction's idle limit).

@@ -7,7 +7,7 @@ import zio.ZIO
 import zio.test.{assertCompletes, assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
-import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
 import ccas.utils.sql.{FreshSchemaLayer, TestDbCleanup}
 import ccas.utils.sql.PostgresClient.connectZIO
 
@@ -32,6 +32,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
     testClubMatchBoardDeleteMatch,
     testSightingsOfAClubsMatches,
     testOpponentsOfAClubsFinishedMatches,
+    testOpponentsMostRecentFirst,
     testHistoryPendingMatchInsert,
     testHistoryPendingMatchCount,
     testHistoryPendingMatchBatch,
@@ -471,6 +472,9 @@ object TestClubMatchSql extends ZIOSpecDefault {
       team2ClubIdOption = team2.map(_.clubId)
     )
 
+  private def player(id: Long, name: String): Player =
+    Player(PlayerId(id), Times.t0, Username(name), PlayerStatusCategory.Active, None, Times.t0)
+
   private def boardBetween(id: Long, number: Short, team1: Option[Player], team2: Option[Player]): ClubMatchBoard =
     boardA.copy(
       matchId = ClubMatchId(id),
@@ -531,8 +535,6 @@ object TestClubMatchSql extends ZIOSpecDefault {
   /** The other team's club can be unresolved, and so can the player across the board. */
   private def testOpponentsOfAClubsFinishedMatches =
     test("a club's opponents are the players across from it on the boards of its finished matches") {
-      def player(id: Long, name: String) =
-        Player(PlayerId(id), Times.t0, Username(name), PlayerStatusCategory.Active, None, Times.t0)
       val own             = player(70, "own-player")
       val metAsTeam1      = player(71, "met-as-team-1")
       val metAsTeam2      = player(72, "met-as-team-2")
@@ -558,12 +560,94 @@ object TestClubMatchSql extends ZIOSpecDefault {
       )
       val cleanUp = connectZIO(sql"DELETE FROM club_match WHERE match_id BETWEEN 1511 AND 1515".update.run())
       (for {
-        _           <- ZIO.foreachDiscard(List(clubA, clubB))(Club.upsert)
-        _           <- Player.writeBatch(inserted = players, updated = Nil)
-        _           <- ZIO.foreachDiscard(matches)(ClubMatch.upsert)
-        _           <- ClubMatchBoard.insertBatch(boards)
-        opponentIds <- ClubMatchBoard.selectOpponentIdsForClub(clubA.clubId)
-      } yield assertTrue(opponentIds == Set(metAsTeam1.playerId, metAsTeam2.playerId))).ensuring(cleanUp.orDie)
+        _         <- ZIO.foreachDiscard(List(clubA, clubB))(Club.upsert)
+        _         <- Player.writeBatch(inserted = players, updated = Nil)
+        _         <- ZIO.foreachDiscard(matches)(ClubMatch.upsert)
+        _         <- ClubMatchBoard.insertBatch(boards)
+        opponents <- ClubMatchBoard.selectOpponentsForClub(clubA.clubId)
+      } yield assertTrue(opponents.map(_.playerId).toSet == Set(metAsTeam1.playerId, metAsTeam2.playerId))).ensuring(
+        cleanUp.orDie
+      )
+    }
+
+  /** A finished match in which `opponent` met the club, whose `clubFirst` says it is the first team, with their rating
+    * and the day the game ended where known.
+    */
+  private case class Met(
+    matchId: Long,
+    clubFirst: Boolean,
+    opponent: Player,
+    ratingOption: Option[Int],
+    dayOption: Option[Int]
+  )
+
+  /** Each opponent's boards are in matches of their own, so only the games' dates and ratings tell them apart. */
+  private def testOpponentsMostRecentFirst =
+    test("finished-match opponents come most recent first, each with the last rating recorded") {
+      val own        = player(80, "order-own")
+      val metLast    = player(81, "order-met-last")
+      val metFirst   = player(82, "order-met-first")
+      val fallen     = player(83, "order-fallen-out")
+      val risen      = player(84, "order-risen-into")
+      val unrated    = player(85, "order-unrated")
+      val matchDated = player(86, "order-dated-by-match")
+      val players    = List(own, metLast, metFirst, fallen, risen, unrated, matchDated)
+      val met = List(
+        Met(1521, clubFirst = true, metFirst, ratingOption = Some(1500), dayOption = Some(1)),
+        Met(1522, clubFirst = false, metLast, ratingOption = Some(1900), dayOption = Some(50)),
+        Met(1523, clubFirst = true, fallen, ratingOption = Some(1700), dayOption = Some(2)),
+        Met(1524, clubFirst = true, fallen, ratingOption = Some(1400), dayOption = Some(40)),
+        Met(1525, clubFirst = false, risen, ratingOption = Some(1400), dayOption = Some(3)),
+        Met(1526, clubFirst = true, risen, ratingOption = Some(1600), dayOption = Some(18)),
+        // Their last game: it moves them ahead of `unrated`, and leaves the rating before it standing.
+        Met(1529, clubFirst = true, risen, ratingOption = None, dayOption = Some(30)),
+        Met(1527, clubFirst = true, unrated, ratingOption = None, dayOption = Some(20)),
+        Met(1528, clubFirst = true, matchDated, ratingOption = Some(1700), dayOption = None)
+      )
+      val matches = met.map { m =>
+        val (team1, team2) = if (m.clubFirst) (clubA, clubB) else (clubB, clubA)
+        matchBetween(id = m.matchId, team1 = Some(team1), team2 = Some(team2))
+          .copy(endTime = Some(Times.t0.plus(Duration.ofDays(10))))
+      }
+      val boards = met.map { m =>
+        val (team1, team2) = if (m.clubFirst) (own, m.opponent) else (m.opponent, own)
+        boardBetween(id = m.matchId, number = 1, team1 = Some(team1), team2 = Some(team2))
+      }
+      val games = met.map { m =>
+        val opponentRating = m.ratingOption.map(rating => Elo(rating.toShort))
+        // The club's own player is rated apart from everyone else, which shows if their side is read instead.
+        val ownRating = Some(Elo(1000))
+        ClubMatchGame(
+          matchId = ClubMatchId(m.matchId),
+          board = 1,
+          team1IsWhite = true,
+          gameIdOption = None,
+          startTime = None,
+          endTime = m.dayOption.map(day => Times.t0.plus(Duration.ofDays(day)).getEpochSecond),
+          winner = None,
+          detail = None,
+          team1Rating = if (m.clubFirst) ownRating else opponentRating,
+          team2Rating = if (m.clubFirst) opponentRating else ownRating
+        )
+      }
+      val cleanUp = connectZIO(sql"DELETE FROM club_match WHERE match_id BETWEEN 1521 AND 1529".update.run())
+      (for {
+        _     <- ZIO.foreachDiscard(List(clubA, clubB))(Club.upsert)
+        _     <- Player.writeBatch(inserted = players, updated = Nil)
+        _     <- ZIO.foreachDiscard(matches)(ClubMatch.upsert)
+        _     <- ClubMatchBoard.insertBatch(boards)
+        _     <- ClubMatchGame.insertBatch(games)
+        found <- ClubMatchBoard.selectOpponentsForClub(clubA.clubId)
+      } yield assertTrue(
+        found.map(opponent => (opponent.playerId, opponent.ratingOption.map(_.value.toInt))) == List(
+          metLast.playerId    -> Some(1900),
+          fallen.playerId     -> Some(1400),
+          risen.playerId      -> Some(1600),
+          unrated.playerId    -> None,
+          matchDated.playerId -> Some(1700),
+          metFirst.playerId   -> Some(1500)
+        )
+      )).ensuring(cleanUp.orDie)
     }
 
   // --- HistoryPendingMatch tests ---

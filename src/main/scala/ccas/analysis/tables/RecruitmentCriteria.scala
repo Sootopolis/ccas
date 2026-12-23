@@ -40,6 +40,10 @@ final case class RecruitmentCriteria(
     daysSinceRejected = daysSinceRejected.map(_.min(RecruitmentCriteria.MaxDaysSinceLookback))
   )
 
+  /** Whether a daily rating is within the limits set, both included. */
+  def admitsDailyElo(elo: Elo): Boolean =
+    dailyMinElo.forall(_.value <= elo.value) && dailyMaxElo.forall(_.value >= elo.value)
+
   /** What the [[RecruitmentCriteria.Rules]] for `setting` find wrong with it here, as one message: the CLI asks for that
     * setting again until there is none.
     */

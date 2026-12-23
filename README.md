@@ -77,7 +77,7 @@ ccas membership --all             # every managed club
 ccas membership --since 2026-11-01 --until 2026-12-01   # who joined, left or changed in November
 ccas recruit --target 30 --club team-alpha
 ccas recruit --cumulative         # top up to the target, counting the invites of today's earlier runs
-ccas recruit --report             # the last run: its criteria, counts, rejections and invites
+ccas recruit --report             # the last run: its criteria, counts, rejections, sources and invites
 ccas recruit --report --cumulative   # the same, then everyone today's runs invited, listed and copied together
 ccas blacklist list --club team-alpha
 ccas recruitment-criteria show    # the criteria recruit judges by; 'set' edits them

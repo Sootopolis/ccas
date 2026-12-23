@@ -1,5 +1,6 @@
 package ccas.api.player
 
+import java.time.Instant
 import java.util.UUID
 
 import zio.Chunk
@@ -17,6 +18,10 @@ final case class ApiPlayerArchive(games: Chunk[ApiPlayerArchiveGame]) derives Js
 
   /** [[games]] less those nobody finished, which no count of finished games should include. */
   def playedGames: Chunk[ApiPlayerArchiveGame] = games.filter(_.played)
+
+  /** The daily [[playedGames]] that ended at `since` or later. */
+  def playedDailyGames(since: Instant): Chunk[ApiPlayerArchiveGame] =
+    playedGames.filter(game => game.timeClass == "daily" && game.endTime >= since.getEpochSecond)
 }
 
 object ApiPlayerArchive {
@@ -45,6 +50,9 @@ object ApiPlayerArchive {
 
     /** False for a game nobody finished, such as an aborted one. */
     def played: Boolean = white.result.scored && black.result.scored
+
+    /** Whether each side's `rating` is their rating at standard chess, not at a variant with one of its own. */
+    def hasStandardRatings: Boolean = rules.contains("chess")
 
     /** The side `username` played: white if it is white's username, else black. */
     def sideOf(username: Username): ApiPlayerArchiveGamePlayer = if (white.username == username) white else black

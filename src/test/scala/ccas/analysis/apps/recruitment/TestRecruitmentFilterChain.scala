@@ -537,7 +537,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       // Create a prior run with alice invited recently
       priorRunId <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Instant.now(), None, None, None)
       _ <- RecruitmentCandidate.insertIfNew(
-        RecruitmentCandidate(priorRunId, pid0, Instant.now(), CandidateOutcome.Invited, None, None)
+        RecruitmentCandidate(priorRunId, pid0, Instant.now(), CandidateOutcome.Invited, None, None, None)
       )
       // Now evaluate alice again
       runId  <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
@@ -1218,11 +1218,11 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
       runCtx     <- runContextFor(client, criteria)
       filters = RecruitmentFilters.buildFilterChain(criteria)
-      _               <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), CandidateSource.SourceClub, runCtx, filters)
       adminsAfterTurn <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
       _               <- carolDown.set(false)
-      _               <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
-      cands           <- RecruitmentCandidate.selectByRun(runId)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), CandidateSource.SourceClub, runCtx, filters)
+      cands <- RecruitmentCandidate.selectByRun(runId)
     } yield assertTrue(
       adminsAfterTurn == Set(pid0),
       cands.size == 2,
@@ -1331,12 +1331,12 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       client     <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
       runCtx     <- runContextFor(client, criteria)
       filters = RecruitmentFilters.buildFilterChain(criteria)
-      _               <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), CandidateSource.SourceClub, runCtx, filters)
       adminsAfterTurn <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
       holder          <- ClubName.selectCurrentHolder(ClubSlug("new-club"))
       _               <- carolDown.set(false)
-      _               <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
-      cands           <- RecruitmentCandidate.selectByRun(runId)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), CandidateSource.SourceClub, runCtx, filters)
+      cands <- RecruitmentCandidate.selectByRun(runId)
     } yield assertTrue(
       adminsAfterTurn == Set(pid0),
       holder.map(_.clubId).contains(sizableClubId),
@@ -1429,12 +1429,18 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       base <- ZIO.service[PostgresClient]
       (holding, holdDs) =
         HoldDataSource.rig(base, _.contains("FROM club_name WHERE slug = ? AND until IS NULL"), At.AfterExecute)
-      carol <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
+      carol <- RecruitmentFilters.evaluateCandidate(
+        runId,
+        Username("carol"),
+        CandidateSource.SourceClub,
+        runCtx,
+        filters
+      )
         .updateService[PostgresClient](_ => holding)
         .fork
       held <- ZIO.attemptBlocking(holdDs.reached.await(30, TimeUnit.SECONDS))
       _    <- carolDown.set(true)
-      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), CandidateSource.SourceClub, runCtx, filters)
         .ensuring(carolDown.set(false) *> ZIO.succeed(holdDs.release.countDown()))
       admins <- ClubAdmin.selectPlayerIdsByClub(sizableClubId)
       _      <- carol.join
@@ -1470,12 +1476,18 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         _.startsWith("INSERT INTO club_admin "),
         At.AfterCommit
       )
-      alice <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+      alice <- RecruitmentFilters.evaluateCandidate(
+        runId,
+        Username("alice"),
+        CandidateSource.SourceClub,
+        runCtx,
+        filters
+      )
         .updateService[PostgresClient](_ => holding)
         .fork
       held <- ZIO.attemptBlocking(holdDs.reached.await(30, TimeUnit.SECONDS))
       _    <- carolDown.set(false)
-      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), CandidateSource.SourceClub, runCtx, filters)
         .ensuring(ZIO.succeed(holdDs.release.countDown()))
       _     <- alice.join
       cands <- RecruitmentCandidate.selectByRun(runId)
@@ -1507,12 +1519,18 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       filters = RecruitmentFilters.buildFilterChain(criteria)
       base <- ZIO.service[PostgresClient]
       (holding, holdDs) = HoldDataSource.rig(base, _.startsWith("SELECT player_id FROM club_admin "), At.BeforeExecute)
-      carol <- RecruitmentFilters.evaluateCandidate(runId, Username("carol"), runCtx, filters)
+      carol <- RecruitmentFilters.evaluateCandidate(
+        runId,
+        Username("carol"),
+        CandidateSource.SourceClub,
+        runCtx,
+        filters
+      )
         .updateService[PostgresClient](_ => holding)
         .fork
       held <- ZIO.attemptBlocking(holdDs.reached.await(30, TimeUnit.SECONDS))
       _    <- carolDown.set(true)
-      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+      _ <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), CandidateSource.SourceClub, runCtx, filters)
         .ensuring(carolDown.set(false) *> ZIO.succeed(holdDs.release.countDown()))
       _     <- carol.join
       cands <- RecruitmentCandidate.selectByRun(runId)
@@ -1551,11 +1569,17 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       base <- ZIO.service[PostgresClient]
       (aliceDb, aliceHold) = HoldDataSource.rig(base, _.startsWith("INSERT INTO club_admin "), At.BeforeExecute)
       (daveDb, daveHold) = HoldDataSource.rig(base, _.startsWith("SELECT player_id FROM club_admin "), At.AfterExecute)
-      alice <- RecruitmentFilters.evaluateCandidate(runId, Username("alice"), runCtx, filters)
+      alice <- RecruitmentFilters.evaluateCandidate(
+        runId,
+        Username("alice"),
+        CandidateSource.SourceClub,
+        runCtx,
+        filters
+      )
         .updateService[PostgresClient](_ => aliceDb)
         .fork
       aliceHeld <- ZIO.attemptBlocking(aliceHold.reached.await(30, TimeUnit.SECONDS))
-      dave <- RecruitmentFilters.evaluateCandidate(runId, Username("dave"), runCtx, filters)
+      dave <- RecruitmentFilters.evaluateCandidate(runId, Username("dave"), CandidateSource.SourceClub, runCtx, filters)
         .updateService[PostgresClient](_ => daveDb)
         .fork
       daveHeld  <- ZIO.attemptBlocking(daveHold.reached.await(30, TimeUnit.SECONDS))

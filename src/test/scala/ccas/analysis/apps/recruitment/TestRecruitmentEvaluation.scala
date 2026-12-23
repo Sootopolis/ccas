@@ -454,7 +454,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
 
       for {
         recorded <- evalSingleWithCache(responses, criteria, cache)
-        rejected <- RecruitmentCandidate.selectLatestRejectedByAlias(pid0, clubId, "default")
+        rejected <- RecruitmentCandidate.selectRejectedIdsAfter(clubId, "default", Instant.EPOCH)
       } yield assertTrue(
         recorded.contains(rejectedFromCacheFor(RejectionReason.MaxClubs)),
         rejected.isEmpty // the cooldown reads only `Rejected` rows
@@ -490,7 +490,8 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
           Times.t0,
           outcome,
           reasonOption,
-          Option.when(outcome == CandidateOutcome.Error)("boom")
+          Option.when(outcome == CandidateOutcome.Error)("boom"),
+          None
         )
       for {
         _          <- seedDb
@@ -746,9 +747,10 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
       val games =
         List(tmGame("player_200", "bob", "win", "checkmated"), tmGame("player_200", "carol", "aborted", "aborted"))
       for {
-        _       <- seedCache(cacheWithTimeouts(dailyTimeoutAgeDaysOption = None, tmTimeoutAgeDaysOption = None))
-        client  <- fakeChessComClient(archivesInWindow("player_200", now, archiveJson(games)))
-        sources <- RecruitmentExplore.discoverCandidateOpponents(client, now)
-      } yield assertTrue(sources == List(UsernameSource("db-candidate-opponents", List(Username.wrap("bob")))))
+        _         <- seedDb *> seedPlayer(pid0)
+        client    <- fakeChessComClient(archivesInWindow("player_200", now, archiveJson(games)))
+        gamesRead <- RecruitmentExplore.teamMatchGamesOf(client, now, List(pid0))
+        opponents = RecruitmentStatsHelpers.candidateOpponents(gamesRead, makeCriteria())
+      } yield assertTrue(opponents == Set(Username("bob")))
     }
 }

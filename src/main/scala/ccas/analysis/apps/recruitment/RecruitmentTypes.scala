@@ -8,12 +8,16 @@ import zio.json.{DeriveJsonCodec, JsonCodec}
 
 import RecruitmentFilterDefs.CheckAdminOfDiscoveredClub.FetchedAdminClubs
 
-import ccas.analysis.tables.{CandidateOutcome, PlayerRecruitmentCache, RecruitmentCriteria, RejectionReason}
+import ccas.analysis.tables.{
+  CandidateOutcome,
+  CandidateSource,
+  PlayerRecruitmentCache,
+  RecruitmentCriteria,
+  RejectionReason
+}
 import ccas.analysis.tables.subtypes.RecruitmentRunId
-import ccas.api.misc.enums.GameResultDetail
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.api.player.{ApiPlayer, ApiPlayerArchive, ApiPlayerClubs, ApiPlayerMatches}
-import ccas.api.player.ApiPlayerArchive.ApiPlayerArchiveGame
 import ccas.utils.ProgressBar
 import ccas.utils.client.ChessComClient
 import ccas.utils.sql.PostgresClient
@@ -47,7 +51,6 @@ private[recruitment] case class RunContext(
   client: ChessComClient,
   criteria: RecruitmentCriteria,
   clubId: ClubId,
-  alias: String,
   clubMatchIds: Set[URL],
   formerMemberIds: Set[PlayerId],
   adminExcludedPlayerIds: Set[PlayerId],
@@ -73,6 +76,7 @@ private[recruitment] case class RunContext(
   */
 private[recruitment] case class CandidateContext(
   username: Username,
+  source: CandidateSource,
   apiPlayerOption: Option[ApiPlayer],
   isNewPlayer: Boolean,
   cacheOption: Option[PlayerRecruitmentCache],
@@ -81,8 +85,8 @@ private[recruitment] case class CandidateContext(
   playerClubsOption: Option[ApiPlayerClubs] = None
 )
 private[recruitment] object CandidateContext {
-  def initial(username: Username): CandidateContext =
-    CandidateContext(username = username, apiPlayerOption = None, isNewPlayer = false, cacheOption = None)
+  def initial(username: Username, source: CandidateSource): CandidateContext =
+    CandidateContext(username, source, apiPlayerOption = None, isNewPlayer = false, cacheOption = None)
 }
 
 /** A candidate who passed every filter. `username` is the handle Chess.com last answered to — after a rename
@@ -102,14 +106,32 @@ private[recruitment] case class Rejection(outcome: CandidateOutcome, reason: Rej
 // --- Explore mode types ---
 
 private[recruitment] sealed trait SourceDescriptor {
-  val id: String
+
+  /** Names the source in the log and the progress line, and keys it in the pool. */
+  def id: String
+  def kind: CandidateSource
 }
 
 private[recruitment] case class ClubSource(clubSlug: ClubSlug) extends SourceDescriptor {
-  val id: String = ClubSlug.unwrap(clubSlug)
+  val id: String            = ClubSlug.unwrap(clubSlug)
+  val kind: CandidateSource = CandidateSource.SourceClub
 }
 
-private[recruitment] case class UsernameSource(id: String, usernames: List[Username]) extends SourceDescriptor
+private[recruitment] case class UsernameSource(kind: CandidateSource, usernames: List[Username])
+    extends SourceDescriptor {
+  val id: String = kind.label
+}
+
+/** What a [[SourceStrategy]] found, which can be no one, and how to draw on it again: None once it has no more. */
+private[recruitment] case class SourceDraw(source: UsernameSource, nextOption: Option[SourceStrategy])
+
+/** A way to find more sources once a run has used up those it has. */
+private[recruitment] type SourceStrategy = RIO[PostgresClient, SourceDraw]
+
+/** Players our own rows rule out, before any request about them; `label` says why, in the run's log. `chainRejects` is
+  * whether the filter chain would reject them for it too, storing a row.
+  */
+private[recruitment] case class RuledOut(label: String, playerIds: Set[PlayerId], chainRejects: Boolean)
 
 private[recruitment] case class TmStatsResult(
   gamesFinished: Int,
@@ -126,6 +148,7 @@ private[recruitment] case class ActivationResult(
 )
 
 private[recruitment] case class SourceState(
+  kind: CandidateSource,
   remaining: List[Username],
   evaluated: Int,
   rejected: Int,
@@ -152,8 +175,12 @@ private[recruitment] case class ExploreContext(
   target: Int,
   /** Nobody here is scouted: the club's members, and those a cumulative run already counts. */
   existingUsernames: Set[Username],
-  /** Un-evaluated usernames from grim-abandoned explore sources. `replenish` subtracts these so an abandoned
-    * candidate-opponents source is not rediscovered from the (never-cleared) `discoveredOpponents` accumulator.
+  /** Passed over unevaluated, but for those held over from an earlier run whom the filter chain would reject. The chain
+    * checks whoever is left again, since a name can have passed to another player since we stored it.
+    */
+  ruledOut: List[RuledOut],
+  /** Opponents still unevaluated in a source abandoned as grim, whom no later source offers again. A source club's
+    * members are not among them: they were not chosen for their rating, so its rejections say little of the rest.
     */
   abandonedOpponents: Ref[Set[Username]],
   exploreConcurrency: Int,
@@ -161,11 +188,3 @@ private[recruitment] case class ExploreContext(
   explore: Boolean,
   progressBar: ProgressBar
 )
-
-// --- Archive game helpers ---
-
-/** Returns the opponent's username if they did not lose by timeout. */
-private[recruitment] def nonTimeoutOpponent(g: ApiPlayerArchiveGame, username: Username): Option[Username] = {
-  val opponent = g.opponentOf(username)
-  Option.when(opponent.result != GameResultDetail.Timeout)(opponent.username)
-}

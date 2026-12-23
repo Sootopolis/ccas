@@ -34,6 +34,11 @@ Rejected: 60, 17 of them on cached figures
   dailyMaxTmTimeoutPercent (a timeout in 90 days)   2
   no reason recorded                                1
 
+By source:
+  held over from earlier runs     3 evaluated, 1 passed
+  opponents of players checked   21 evaluated, 0 passed
+  opponents of starting players  41 evaluated, 4 passed
+
 alice bob
 
 alice https://www.chess.com/member/alice

@@ -178,6 +178,12 @@ A player's monthly archive can hold a game whose two sides both read `"result": 
 
 *Observed 2026-11-29, sampling 60 players' archives for 2026/08 to 2026/11 (33,159 games; team-match regulars and members of one club, so daily-heavy): 24 aborted games, 23 of them in live tournaments, spread over 15 days to 2026-11-27. None among 10,331 daily games, 5,222 of them in team matches. The sample held no live team-match games.*
 
+### A game's `rating` is the one for its own rules
+
+In a rated game of a player's monthly archive, each side's `rating` is that player's rating at the game's own `rules` and time class, once the game had ended. So a daily chess960 game (`"rules": "chess960"`) carries the `chess960_daily` rating, which can be hundreds of points from the `chess_daily` one. Read `rules` before taking a rating for a player's standard one.
+
+*Observed 2026-12-23, 20 players with rated daily games of both kinds since September ([#709](https://github.com/Sootopolis/ccas/issues/709)): the rating in the latest rated game of each kind equalled the `last.rating` of `chess_daily` and `chess960_daily` in the player's stats, 40 times out of 40. A player's two ratings were 80 points apart at the median, and 598 at most. Unrated games were not checked.*
+
 ### `timeout_percent` counts rated standard games only, rounded down
 
 A player's daily `timeout_percent` is, as nearly as we can reproduce it, the timeouts among their **rated** standard daily games that ended in the last 90 days, divided by those games, rounded down, leaving out games in which nobody moved, whoever won them. A thematic game's PGN starts from its set-up position (`[SetUp "1"]`, `[FEN ...]`) without the opening moves that led there, so "nobody moved" counts from that position. Team-match games count when rated, as nearly all are; a match can be unrated, and nothing in the match endpoint says so, only each game's own `rated`. Casual (unrated) games do not count, and chess960 has its own figure under `chess960_daily`.
