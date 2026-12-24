@@ -202,10 +202,9 @@ private[cli] object CriteriaCommand {
   ): Task[Int] =
     for {
       // Refused here as the server would refuse it, before the operator is asked to save what can't be saved.
-      _     <- ZIO.fromEither(candidate.capped.validate).mapError(problem => CliError(s"not saved: $problem", 1))
-      _     <- capNote(candidate)
+      _     <- ZIO.fromEither(candidate.validate).mapError(problem => CliError(s"not saved: $problem", 1))
       names <- excludedNames(clubs, existing, candidate)
-      _ <- changeLines(existing, candidate.capped, names) match {
+      _ <- changeLines(existing, candidate, names) match {
         case Nil     => Console.printLine("No changes; nothing saved.")
         case changes => saveWhatChanged(api, club, name, candidate, changes, confirm)
       }
@@ -246,12 +245,6 @@ private[cli] object CriteriaCommand {
         else { Console.printLine("Not saved.") }
     } yield ()
 
-  // The server saves a lookback past the cap as the cap, which can leave nothing to save, so say so before the diff.
-  private def capNote(candidate: RecruitmentCriteria): Task[Unit] =
-    ZIO.foreachDiscard(RecruitmentCriteriaApp.diffLines(Some(candidate), candidate.capped, idText)) { capped =>
-      Console.printLine(s"Capped to the ${RecruitmentCriteria.MaxDaysSinceLookback}-day lookback: $capped")
-    }
-
   private def askToSave(club: ClubSlug, name: String): Task[Boolean] =
     for {
       _ <- Console.printLine(
@@ -261,7 +254,7 @@ private[cli] object CriteriaCommand {
       yes <- YesNo.ask("Save?", default = true)
     } yield yes
 
-  // Prints the recap as the server stored it, so its version, and any lookback the server capped, are what's shown.
+  // Prints the recap as the server stored it, so its version is the one shown.
   private def save(api: CcasApiClient, club: NamedClub, name: String, criteria: RecruitmentCriteria): Task[Unit] = {
     val byId = ClubQuery.ById(club.clubId)
     for {

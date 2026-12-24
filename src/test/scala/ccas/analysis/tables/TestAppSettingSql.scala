@@ -36,8 +36,8 @@ object TestAppSettingSql extends ZIOSpecDefault {
     }
 
   // A retention window of 0 or less puts the sweep's cutoff at or past now, so it would delete everything on every
-  // pass, and one of millions of days puts it before any timestamp Postgres stores, so every pass fails. A progress
-  // interval under 16 ms would busy-loop the sampler, and one of minutes would leave a bar looking hung.
+  // pass; its upper limit only refuses a slip. A progress interval under 16 ms would busy-loop the sampler, and one
+  // of minutes would leave a bar looking hung.
   private def testEachKeyRefusesOutsideItsRange =
     test(
       "a retention window outside 1 to a million days, and a progress interval outside 16 ms to a minute, do not parse"

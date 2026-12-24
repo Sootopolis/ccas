@@ -38,30 +38,26 @@ object RecruitmentCriteriaApp {
       _ <- ZIO.whenDiscard(a.length > MaxAliasLength) {
         ZIO.fail(BadRequestException(s"criteria name must be <= $MaxAliasLength chars (got ${a.length})"))
       }
-      _ <- ZIO.fromEither(criteria.capped.validate).mapError(BadRequestException(_))
+      _ <- ZIO.fromEither(criteria.validate).mapError(BadRequestException(_))
     } yield ()
   }
 
   def set(club: NamedClub, alias: String, criteria: RecruitmentCriteria): RIO[PostgresClient, Long] = {
-    val a      = alias.trim
-    val capped = criteria.capped
+    val a = alias.trim
     for {
-      _ <- validateSet(alias, criteria)
-      _ <- ZIO.whenDiscard(capped != criteria) {
-        ZIO.logInfo(s"Capped lookback fields to ${RecruitmentCriteria.MaxDaysSinceLookback} days for alias '$a'")
-      }
+      _       <- validateSet(alias, criteria)
       current <- latestCriteria(club.clubId, a)
       criteriaId <- current match {
         // Unchanged re-submit: reuse the existing version instead of growing the append-only tables.
-        case Some((id, stored)) if stored.copy(criteriaId = 0) == capped.copy(criteriaId = 0) =>
+        case Some((id, stored)) if stored.copy(criteriaId = 0) == criteria.copy(criteriaId = 0) =>
           ZIO
             .logInfo(s"Criteria for alias '$a' of club ${club.slug} unchanged (criteria_id=$id); skipping insert")
             .as(id)
         case _ =>
-          val changes = diffLines(current.map(_._2), capped, clubId => ClubId.unwrap(clubId).toString)
+          val changes = diffLines(current.map(_._2), criteria, clubId => ClubId.unwrap(clubId).toString)
           for {
             now <- Clock.instant
-            id  <- insertWithSinceRetry(club.clubId, a, capped, now, MaxSinceRetries)
+            id  <- insertWithSinceRetry(club.clubId, a, criteria, now, MaxSinceRetries)
             _ <- ZIO.logInfo(
               s"Set criteria (criteria_id=$id) for alias '$a' of club ${club.slug} | ${changes.mkString("; ")}"
             )

@@ -365,6 +365,18 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         posts.map(_.criteria) == List(stored.copy(maxClubs = Some(25), dailyMinScoreRate = Some(0.55)))
       )
     },
+    test("a rate typed as NaN is asked again") {
+      for {
+        _     <- TestConsole.feedLines((answersAskedAgain(DailyMinScoreRate, "NaN", "0.55") :+ "y")*)
+        f     <- fake(withDefault)
+        _     <- set(f, None, None, interactive = true)
+        posts <- f.posts.get
+        out   <- output
+      } yield assertTrue(
+        out.contains("  dailyMinScoreRate must be in [0, 1] (got NaN)\ndailyMinScoreRate ["),
+        posts.map(_.criteria.dailyMinScoreRate) == List(Some(0.55))
+      )
+    },
     test("a negative count is asked again") {
       for {
         _     <- TestConsole.feedLines((answersAskedAgain(MaxClubs, "-1", "25") :+ "y")*)
@@ -659,15 +671,16 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         out.contains("  maxClubs              25")
       )
     },
-    test("a lookback past the cap is named as capped before anything is saved") {
+    test("a wait past 180 days is shown and saved as typed") {
       for {
-        _   <- TestConsole.feedLines((answers(DaysSinceLastInvited -> "1000") :+ "n")*)
-        f   <- fake(withDefault)
-        _   <- set(f, None, None, interactive = true)
-        out <- output
+        _     <- TestConsole.feedLines((answers(DaysSinceLastInvited -> "1000") :+ "y")*)
+        f     <- fake(withDefault)
+        _     <- set(f, None, None, interactive = true)
+        posts <- f.posts.get
+        out   <- output
       } yield assertTrue(
-        out.contains("Capped to the 180-day lookback: daysSinceLastInvited: 1000 → 180"),
-        out.contains("  daysSinceLastInvited: 90 → 180")
+        out.contains("  daysSinceLastInvited: 90 → 1000"),
+        posts.map(_.criteria) == List(stored.copy(daysSinceLastInvited = Some(1000)))
       )
     },
     test("a save that another changed in between says the recap is a later version") {

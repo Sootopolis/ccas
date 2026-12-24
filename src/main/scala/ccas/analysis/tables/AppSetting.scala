@@ -34,8 +34,8 @@ object AppSetting {
     def between(min: Int, max: Int, unit: String): Codec[Int] =
       Codec(_.toIntOption.filter(n => n >= min && n <= max), _.toString, s"a whole number of $unit, from $min to $max")
 
-    // Postgres stores no timestamp before 4713 BC, some 2.46 million days back, so a longer window fails every sweep.
-    // A million stays clear of it, and of any "keep it for ever" an operator may already have stored.
+    // Below 1, every sweep would delete everything. The upper limit only refuses a slip: a sweep with a longer window
+    // works too, and deletes nothing. A million leaves room for any "keep it for ever" already stored.
     val RetentionDays: Codec[Int] = between(1, 1000000, "days")
   }
 
