@@ -21,6 +21,7 @@ object TestRecruitmentCriteriaApp extends ZIOSpecDefault {
     testSetInsertsCriteriaAndAlias,
     testSetVersioning,
     testSetDedupUnchanged,
+    testSetStoresALongWait,
     testSetRejectsInvalid,
     testSetRejectsLongAlias,
     testValidateRejectsBadRanges,
@@ -76,6 +77,18 @@ object TestRecruitmentCriteriaApp extends ZIOSpecDefault {
         distinct <- RecruitmentAlias.selectClub(clubId).map(_.size)
       } yield assertTrue(id1 == id2, distinct == 1)
     }
+
+  private def testSetStoresALongWait = test("a wait of more than 180 days is stored as set") {
+    val criteria = makeCriteria(daysSinceRejected = Some(366)).copy(daysSinceLastInvited = Some(365))
+    for {
+      _      <- seedDb
+      id     <- RecruitmentCriteriaApp.set(club, "default", criteria)
+      stored <- RecruitmentCriteria.selectId(id)
+    } yield assertTrue(
+      stored.exists(_.daysSinceLastInvited.contains(365)),
+      stored.exists(_.daysSinceRejected.contains(366))
+    )
+  }
 
   private def testSetRejectsInvalid = test("set rejects invalid criteria with BadRequestException") {
     val bad = makeCriteria().copy(dailyMinScoreRate = Some(2.0))

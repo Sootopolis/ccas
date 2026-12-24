@@ -35,10 +35,6 @@ final case class RecruitmentCriteria(
   dailyMaxOngoingGames: Option[Int],
   dailyMinOngoingTeamMatches: Option[Int]
 ) derives DbCodec {
-  def capped: RecruitmentCriteria = copy(
-    daysSinceLastInvited = daysSinceLastInvited.map(_.min(RecruitmentCriteria.MaxDaysSinceLookback)),
-    daysSinceRejected = daysSinceRejected.map(_.min(RecruitmentCriteria.MaxDaysSinceLookback))
-  )
 
   /** Whether a daily rating is within the limits set, both included. */
   def admitsDailyElo(elo: Elo): Boolean =
@@ -50,8 +46,8 @@ final case class RecruitmentCriteria(
   def problemsAt(setting: String): Option[String] =
     problems(RecruitmentCriteria.Rules.filter(_.setting == setting))
 
-  /** Every one of the [[RecruitmentCriteria.Rules]] these settings break, as one message. ([[capped]] applies the
-    * 180-day lookback cap, inside `insert`.) Surfaced as a `BadRequestException` by callers.
+  /** Every one of the [[RecruitmentCriteria.Rules]] these settings break, as one message. Surfaced as a
+    * `BadRequestException` by callers.
     */
   def validate: Either[String, Unit] =
     problems(RecruitmentCriteria.Rules).toLeft(())
@@ -64,7 +60,6 @@ final case class RecruitmentCriteria(
 }
 
 object RecruitmentCriteria {
-  val MaxDaysSinceLookback: Int = 180
 
   /** A rule the settings are held to, and the setting it is answered at, where a problem with it is reported. */
   final case class Rule(setting: String, check: RecruitmentCriteria => Option[String])
@@ -84,10 +79,10 @@ object RecruitmentCriteria {
     nonNeg("dailyMinOngoingGames", _.dailyMinOngoingGames),
     nonNeg("dailyMaxOngoingGames", _.dailyMaxOngoingGames),
     nonNeg("dailyMinOngoingTeamMatches", _.dailyMinOngoingTeamMatches),
-    inUnit("dailyMinScoreRate", _.dailyMinScoreRate),
-    inUnit("dailyMaxScoreRate", _.dailyMaxScoreRate),
-    inPercent("dailyMaxTimeoutPercent", _.dailyMaxTimeoutPercent),
-    inPercent("dailyMaxTmTimeoutPercent", _.dailyMaxTmTimeoutPercent),
+    within("dailyMinScoreRate", 1, _.dailyMinScoreRate),
+    within("dailyMaxScoreRate", 1, _.dailyMaxScoreRate),
+    within("dailyMaxTimeoutPercent", 100, _.dailyMaxTimeoutPercent),
+    within("dailyMaxTmTimeoutPercent", 100, _.dailyMaxTmTimeoutPercent),
     ordered("dailyMaxElo", "dailyElo", _.dailyMinElo, _.dailyMaxElo),
     ordered("dailyMaxScoreRate", "dailyScoreRate", _.dailyMinScoreRate, _.dailyMaxScoreRate),
     ordered("dailyMaxOngoingGames", "dailyOngoingGames", _.dailyMinOngoingGames, _.dailyMaxOngoingGames)
@@ -96,16 +91,12 @@ object RecruitmentCriteria {
   private def nonNeg(setting: String, value: RecruitmentCriteria => Option[Int]): Rule =
     Rule(setting, criteria => value(criteria).filter(_ < 0).map(x => s"$setting must be >= 0 (got $x)"))
 
-  private def inUnit(setting: String, value: RecruitmentCriteria => Option[Double]): Rule =
+  private def within(setting: String, max: Int, value: RecruitmentCriteria => Option[Double]): Rule =
     Rule(
       setting,
-      criteria => value(criteria).filter(d => d < 0.0 || d > 1.0).map(x => s"$setting must be in [0, 1] (got $x)")
-    )
-
-  private def inPercent(setting: String, value: RecruitmentCriteria => Option[Double]): Rule =
-    Rule(
-      setting,
-      criteria => value(criteria).filter(d => d < 0.0 || d > 100.0).map(x => s"$setting must be in [0, 100] (got $x)")
+      criteria =>
+        // Asked this way round, NaN is refused too: it is neither below a limit nor above one.
+        value(criteria).filterNot(x => x >= 0 && x <= max).map(x => s"$setting must be in [0, $max] (got $x)")
     )
 
   private def ordered[A](
@@ -169,8 +160,7 @@ object RecruitmentCriteria {
         .query[RecruitmentCriteria].run().headOption
     }
 
-  def insert(item: RecruitmentCriteria): ZIO[PostgresClient, SQLException, Long] = {
-    val criteria = item.capped
+  def insert(criteria: RecruitmentCriteria): ZIO[PostgresClient, SQLException, Long] =
     connectZIO {
       sql"""INSERT INTO recruitment_criteria (
               min_days_since_registration, days_since_last_invited, days_since_rejected,
@@ -190,7 +180,6 @@ object RecruitmentCriteria {
               ${criteria.dailyMinOngoingGames}, ${criteria.dailyMaxOngoingGames}, ${criteria.dailyMinOngoingTeamMatches}
             ) RETURNING criteria_id""".query[Long].run().headOption
     }.someOrFail(new SQLException("INSERT RETURNING produced no rows"))
-  }
 
   def defaultDaily: RecruitmentCriteria =
     RecruitmentCriteria(

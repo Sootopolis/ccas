@@ -1928,7 +1928,7 @@ object TestRoutes extends ZIOSpecDefault {
       } yield assertTrue(
         setResult.exists(r => r.resolution == renamed && r.resultOption.isDefined),
         showResult.exists(
-          _.resultOption.map(_.criteria).contains(CriteriaSpec.fromCriteria(RecruitmentCriteria.defaultDaily.capped))
+          _.resultOption.map(_.criteria).contains(CriteriaSpec.fromCriteria(RecruitmentCriteria.defaultDaily))
         ),
         listResult.exists(_.resultOption.exists(_.map(_.alias) == List("across-names")))
       )

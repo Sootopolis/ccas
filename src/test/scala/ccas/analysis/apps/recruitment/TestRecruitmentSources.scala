@@ -243,6 +243,7 @@ object TestRecruitmentSources extends ZIOSpecDefault {
     testHeldOverIsSettled,
     testHeldOverWaitsOutARejection,
     testRuledOutUntilTheLimitPasses,
+    testLongestWait,
     testWhoseRowsRuleOut,
     testRuledOutById,
     testPlayersOnRecord
@@ -366,6 +367,17 @@ object TestRecruitmentSources extends ZIOSpecDefault {
   private def ruledOutBy(groups: List[RuledOut], label: String): Set[PlayerId] =
     groups.filter(_.label == label).flatMap(_.playerIds).toSet
 
+  /** Whom a run starting at `now` under `criteria` rules out. */
+  private def ruledOutAt(
+    now: Instant,
+    criteria: RecruitmentCriteria
+  ): RIO[PostgresClient & BodyStore, List[RuledOut]] =
+    for {
+      client <- fakeChessComClient(clubResponses())
+      runCtx <- runContextFor(client, criteria)
+      groups <- RecruitmentApp.ruledOutOnRecord(runCtx.copy(now = now), "default")
+    } yield groups
+
   private def testWhoseRowsRuleOut =
     test("only the club's own rows rule out, and a rejection only under some version of the criteria name in use") {
       val (underOldVersion, underOtherName, byOtherClub) = (PlayerId(2540), PlayerId(2541), PlayerId(2542))
@@ -391,9 +403,7 @@ object TestRecruitmentSources extends ZIOSpecDefault {
         // An invite counts whatever the criteria's name.
         _      <- insertCandidate(ofOtherName, invitedHere, yesterday, CandidateOutcome.Invited, source = None)
         _      <- insertCandidate(ofOtherClub, invitedElsewhere, yesterday, CandidateOutcome.Invited, source = None)
-        client <- fakeChessComClient(clubResponses())
-        runCtx <- runContextFor(client, criteria)
-        groups <- RecruitmentApp.ruledOutOnRecord(runCtx.copy(now = Times.t3), "default")
+        groups <- ruledOutAt(Times.t3, criteria)
       } yield assertTrue(
         ruledOutBy(groups, "rejected recently") == Set(underOldVersion),
         ruledOutBy(groups, "invited recently") == Set(invitedHere)
@@ -417,12 +427,31 @@ object TestRecruitmentSources extends ZIOSpecDefault {
             insertCandidate(runId, exact, limit, outcome, source = None) *>
               insertCandidate(runId, within, limit.plusSeconds(1), outcome, source = None)
         }
-        client <- fakeChessComClient(clubResponses())
-        runCtx <- runContextFor(client, criteria)
-        groups <- RecruitmentApp.ruledOutOnRecord(runCtx.copy(now = now), "default")
+        groups <- ruledOutAt(now, criteria)
       } yield assertTrue(
         ruledOutBy(groups, "rejected recently") == Set(within),
         ruledOutBy(groups, "invited recently") == Set(within)
+      )
+    }
+
+  // The date that long ago is before any Postgres stores: the driver sends minus infinity in its place (#717).
+  private def testLongestWait =
+    test("a run can look back the longest wait that can be typed, after an invite and after a rejection") {
+      val (invited, rejected) = (PlayerId(2532), PlayerId(2533))
+      val longest             = Some(Int.MaxValue)
+      val criteria            = bandCriteria.copy(daysSinceLastInvited = longest, daysSinceRejected = longest)
+      val longAgo             = Times.t3.minus(Duration.ofDays(3650))
+      for {
+        _          <- seedDb
+        _          <- seedNamed(invited, "longest-invited") *> seedNamed(rejected, "longest-rejected")
+        criteriaId <- seedCriteria(criteria)
+        runId      <- insertRun(criteriaId)
+        _          <- insertCandidate(runId, invited, longAgo, CandidateOutcome.Invited, source = None)
+        _          <- insertCandidate(runId, rejected, longAgo, CandidateOutcome.Rejected, source = None)
+        groups     <- ruledOutAt(Times.t3, criteria)
+      } yield assertTrue(
+        ruledOutBy(groups, "invited recently") == Set(invited),
+        ruledOutBy(groups, "rejected recently") == Set(rejected)
       )
     }
 
