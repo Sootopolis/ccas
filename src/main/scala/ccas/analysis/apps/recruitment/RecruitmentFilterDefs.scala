@@ -479,6 +479,7 @@ private[recruitment] object RecruitmentFilterDefs {
     }
   }
 
+  /** Judges what the daily stats settle, so that a candidate they rule out has no archive read (#718). */
   object CheckDailyStats extends RecruitmentFilter {
     def apply(env: FilterEnv): RIO[PostgresClient, FilterResult] = {
       def fetch(uname: Username): RIO[PostgresClient, ApiPlayerStats] =
@@ -487,61 +488,62 @@ private[recruitment] object RecruitmentFilterDefs {
         apiPlayer               <- requireApiPlayer(env)
         (username, playerStats) <- fetchRecovering(env, apiPlayer.playerId)(fetch)
         candidate = env.candidate.copy(username = username)
-        result <- playerStats.chessDaily match {
-          case None             => ZIO.succeed(FilterResult(Some(NoDailyStats), candidate))
-          case Some(dailyStats) => applyDailyStats(env.copy(candidate = candidate), dailyStats)
-        }
-      } yield result
+      } yield playerStats.chessDaily match {
+        case None             => FilterResult(Some(NoDailyStats), candidate)
+        case Some(dailyStats) => judgeStats(env.copy(candidate = candidate), apiPlayer.playerId, dailyStats)
+      }
     }
 
-    private def applyDailyStats(
+    private def judgeStats(
       env: FilterEnv,
+      playerId: PlayerId,
       dailyStats: ApiPlayerStats.ApiPlayerDailyStats
-    ): RIO[PostgresClient, FilterResult] = {
-      val dailyElo        = dailyStats.last.rating
-      val dailyTimeoutPct = dailyStats.record.timeoutPercent
-      val criteria        = env.run.criteria
-      // The 90-day archives, for a timeout's date or the minimum's game count. At a limit of 0 even a rate of 0 needs
-      // them: the rate leaves out the casual, chess960 and unmoved games the limit counts (#476).
-      val zeroTolerance = criteria.dailyMaxTimeoutPercent.contains(0.0)
-      val readArchives  = dailyTimeoutPct > 0 || criteria.dailyMinGamesFinished.isDefined || zeroTolerance
-      for {
-        archives <-
-          ZIO.when(readArchives) {
-            val months = recentArchiveMonths(env.run.now, StatsWindowDays)
-            ZIO.foreachPar(months) { ym =>
-              val url = ApiPlayerArchive.getUrl(env.candidate.username, ym.getYear, ym.getMonthValue)
-              env.run.client.getUncached[ApiPlayerArchive](url)
-            }
-          }
-        apiPlayer <- requireApiPlayer(env)
-      } yield {
-        val cutoff90d             = env.run.now.minus(StatsWindowDays, ChronoUnit.DAYS)
-        val dailyGamesFinished90d = archives.map(_.flatMap(_.playedDailyGames(cutoff90d)).size)
-        val lastDailyTimeoutAt    = archives.flatMap(extractLastDailyTimeout(_, env.candidate.username))
-        val mergedDailyTimeout = mergeOptionalInstants(
-          a = lastDailyTimeoutAt,
-          b = env.candidate.cacheOption.flatMap(_.lastDailyTimeoutAt)
+    ): FilterResult = {
+      val record    = dailyStats.record
+      val slowMoves = env.run.criteria.dailyMaxHoursPerMove.exists(hours => record.timePerMove > hours * 3600)
+      val updatedCache = writeFigures(env, playerId) {
+        _.copy(
+          dailyElo = Some(dailyStats.last.rating),
+          dailyTimeoutPct = Some(record.timeoutPercent),
+          dailyScoreRate = Some(record.scoreRate)
         )
-        val dailyTimePerMove = dailyStats.record.timePerMove
-        val slowMoves        = criteria.dailyMaxHoursPerMove.exists(hours => dailyTimePerMove > hours * 3600)
+      }
+      val rejectionOption = judgeLive(env, FigureSource.DailyStats, updatedCache)
+        .orElse(Option.when(slowMoves)(DailyMaxHoursPerMove))
+      FilterResult(rejectionOption, env.candidate.copy(cacheOption = Some(updatedCache)))
+    }
+  }
+
+  object CheckDailyArchives extends RecruitmentFilter {
+
+    /** Whether a limit is set that only the archives can judge. A timeout limit of 0 is one even for a player whose rate
+      * is 0: the rate leaves out the casual, chess960 and unmoved games the limit counts (#476). A minimum of 0 games is
+      * not, as it rejects nobody.
+      */
+    def neededFor(criteria: RecruitmentCriteria): Boolean =
+      criteria.dailyMinGamesFinished.exists(_ > 0) || criteria.dailyMaxTimeoutPercent.contains(0.0)
+
+    def apply(env: FilterEnv): RIO[PostgresClient, FilterResult] = {
+      val now = env.run.now
+      for {
+        apiPlayer            <- requireApiPlayer(env)
+        (username, archives) <- recentArchives(env.run.client, env.candidate.username, apiPlayer.playerId, now)
+      } yield {
+        val cutoff = now.minus(StatsWindowDays, ChronoUnit.DAYS)
         val updatedCache = writeFigures(env, apiPlayer.playerId) { cache =>
           cache.copy(
-            dailyElo = Some(dailyElo),
-            dailyTimeoutPct = Some(dailyTimeoutPct),
-            // Every daily game in the archives, on purpose (#476); without them, the row's own 90-day count, never
-            // Chess.com's all-time record count.
-            dailyGamesFinished = dailyGamesFinished90d.orElse(cache.dailyGamesFinished),
-            lastDailyTimeoutAt = mergedDailyTimeout,
-            dailyScoreRate = Some(dailyStats.record.scoreRate)
+            // Every daily game in the archives, on purpose (#476), never Chess.com's all-time record count.
+            dailyGamesFinished = Some(archives.flatMap(_.playedDailyGames(cutoff)).size),
+            lastDailyTimeoutAt =
+              mergeOptionalInstants(extractLastDailyTimeout(archives, username), cache.lastDailyTimeoutAt)
           )
         }
-        val rejectionOption = judgeLive(env, FigureSource.DailyStats, updatedCache)
-          .orElse(Option.when(slowMoves)(DailyMaxHoursPerMove))
-        FilterResult(
-          rejectionOption,
-          env.candidate.copy(cacheOption = Some(updatedCache), recentArchivesOption = archives)
+        val candidate = env.candidate.copy(
+          username = username,
+          cacheOption = Some(updatedCache),
+          recentArchivesOption = Some(archives)
         )
+        FilterResult(judgeLive(env, FigureSource.DailyArchives, updatedCache), candidate)
       }
     }
   }

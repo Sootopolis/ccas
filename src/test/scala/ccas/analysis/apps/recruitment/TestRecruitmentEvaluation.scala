@@ -185,7 +185,7 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
     testRefreshedClubCountRejectsFromCacheNextTime,
     testRedatedRowKeepsEarlierTimeouts,
     testFreshRowKeepsItsFiguresAndDate,
-    testFreshRowKeepsGameCountWithoutArchives
+    testFreshRowKeepsArchiveFiguresWithoutArchives
   )
 
   /** A row too old for its figures to reject from cache, holding 100 ongoing games. */
@@ -293,18 +293,26 @@ object TestRecruitmentEvaluation extends ZIOSpecDefault {
       )
     }
 
-  private def testFreshRowKeepsGameCountWithoutArchives =
-    test("a daily stats check that reads no archives keeps a fresh row's daily game count") {
-      val seeded = cacheWithTimeouts(dailyTimeoutAgeDaysOption = None, tmTimeoutAgeDaysOption = None)
-        .copy(fetchedAt = Instant.now().minus(Duration.ofDays(5)), dailyGamesFinished = Some(37))
+  private def testFreshRowKeepsArchiveFiguresWithoutArchives =
+    test("a daily stats rejection, which reads no archives, keeps a fresh row's game count and last timeout") {
+      // Whole seconds, so the timeout survives the database's microsecond precision unchanged.
+      val now          = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+      val dailyTimeout = now.minus(Duration.ofDays(20))
+      val seeded = cacheWithTimeouts(dailyTimeoutAgeDaysOption = None, tmTimeoutAgeDaysOption = None).copy(
+        fetchedAt = now.minus(Duration.ofDays(5)),
+        dailyElo = Some(Elo(1700)), // within the limit, so the row itself does not reject
+        dailyGamesFinished = Some(37),
+        lastDailyTimeoutAt = Some(dailyTimeout)
+      )
       for {
         _         <- seedCache(seeded)
-        recorded  <- evaluateOnce(cleanEvaluationResponses, makeCriteria())
+        recorded  <- evaluateOnce(aliceAt1200, dailyStatsRejectsAlice)
         rowOption <- PlayerRecruitmentCache.selectId(pid0)
       } yield assertTrue(
-        recorded.contains(passed),
+        recorded.contains(rejectedFor(RejectionReason.DailyMinElo)),
         rowOption.flatMap(_.dailyElo).contains(Elo(1200)), // refreshed by the check, so it ran
-        rowOption.flatMap(_.dailyGamesFinished).contains(37)
+        rowOption.flatMap(_.dailyGamesFinished).contains(37),
+        rowOption.flatMap(_.lastDailyTimeoutAt).contains(dailyTimeout)
       )
     }
 

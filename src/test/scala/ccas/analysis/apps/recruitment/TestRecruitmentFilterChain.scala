@@ -71,6 +71,10 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testDailyMinGamesFinishedCountsEveryDailyGame,
     testUnratedNoMoveTmTimeoutCounts,
     testNoArchivesStoreNoGameCount,
+    testStatsRejectionsReadNoArchives,
+    testZeroLimitRateRejectsWithoutArchives,
+    testRateWithinLimitReadsNoArchives,
+    testMinimumOfNoGamesReadsNoArchives,
     testZeroLimitCasualTimeoutRejectsLive,
     testZeroLimitTeamMatchTimeoutRejectsLive,
     testArchiveFetchFailureRecordedInApiFetchFailure,
@@ -402,6 +406,62 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       )
     }
 
+  /** Alice with these stats, and archives nobody can read: an evaluation that asks for one ends as an `Error`. */
+  private def aliceWithUnreadableArchives(statsJson: String): Map[String, String] =
+    archivesInWindow("alice", Instant.now(), "NOT VALID JSON") ++ Map(
+      "player/alice"       -> apiPlayerJson(200, "alice"),
+      "player/alice/stats" -> statsJson
+    )
+
+  private def testStatsRejectionsReadNoArchives =
+    test("a candidate the daily stats rule out has no game archive read (#718)") {
+      // The minimum of games needs the archives of whoever the stats let through.
+      val criteria = makeCriteria().copy(
+        dailyMinElo = Some(Elo(1000)),
+        dailyMinScoreRate = Some(0.5),
+        dailyMaxTimeoutPercent = Some(10.0),
+        dailyMaxHoursPerMove = Some(24),
+        dailyMinGamesFinished = Some(1)
+      )
+      val ruledOut = List(
+        apiPlayerStatsJson(dailyElo = 999)                 -> RejectionReason.DailyMinElo,
+        apiPlayerStatsJson(wins = 0, losses = 9)           -> RejectionReason.DailyMinScoreRate,
+        apiPlayerStatsJson(timeoutPct = 15.0)              -> RejectionReason.DailyMaxTimeoutPercent,
+        apiPlayerStatsJson(timePerMove = 24 * 60 * 60 + 1) -> RejectionReason.DailyMaxHoursPerMove
+      )
+      for {
+        letThrough <- evalSingle(aliceWithUnreadableArchives(apiPlayerStatsJson()), criteria)
+        recorded <- ZIO.foreach(ruledOut) { (statsJson, _) =>
+          evalSingle(aliceWithUnreadableArchives(statsJson), criteria)
+        }
+      } yield assertTrue(
+        letThrough.contains((CandidateOutcome.Error, None)), // a read shows, so none was made for the rest
+        recorded == ruledOut.map((_, reason) => Some(rejectedFor(reason)))
+      )
+    }
+
+  private def testZeroLimitRateRejectsWithoutArchives =
+    test("at a daily timeout limit of 0, a rate above 0 rejects without reading the archives") {
+      val responses = aliceWithUnreadableArchives(apiPlayerStatsJson(timeoutPct = 4.0))
+      for { recorded <- evalSingle(responses, zeroDailyTolerance) } yield assertTrue(
+        recorded.contains(rejectedFor(RejectionReason.DailyMaxTimeoutPercent))
+      )
+    }
+
+  private def testRateWithinLimitReadsNoArchives =
+    test("a timeout rate within the limit reads no archives when no limit needs them") {
+      val responses = aliceWithUnreadableArchives(apiPlayerStatsJson(timeoutPct = 3.0))
+      val criteria  = makeCriteria().copy(dailyMaxTimeoutPercent = Some(5.0))
+      for { recorded <- evalSingle(responses, criteria) } yield assertTrue(recorded.contains(passed))
+    }
+
+  private def testMinimumOfNoGamesReadsNoArchives =
+    test("a minimum of 0 daily games, which rejects nobody, reads no archives") {
+      val responses = aliceWithUnreadableArchives(apiPlayerStatsJson())
+      val criteria  = makeCriteria().copy(dailyMinGamesFinished = Some(0))
+      for { recorded <- evalSingle(responses, criteria) } yield assertTrue(recorded.contains(passed))
+    }
+
   private def testArchiveFetchFailureRecordedInApiFetchFailure =
     test("archive fetch failure is recorded in ApiFetchFailure") {
       val now        = Instant.now()
@@ -448,11 +508,11 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       )
       val responses = Map(
         "player/alice"       -> apiPlayerJson(200, "alice"),
-        "player/alice/stats" -> apiPlayerStatsJson(timeoutPct = 5.0, wins = 100, losses = 50, draws = 10),
+        "player/alice/stats" -> apiPlayerStatsJson(),
         archiveKey           -> archiveJson(games)
       )
-      // timeoutPct > 0 triggers archive fetch; not high enough to reject
-      val criteria = makeCriteria().copy(dailyMaxTimeoutPercent = Some(10.0))
+      // dailyMinGamesFinished triggers archive fetch
+      val criteria = makeCriteria().copy(dailyMinGamesFinished = Some(1))
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
@@ -461,8 +521,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         _          <- evalCandidates(client, runId, List(Username.wrap("alice")), criteria)
         cache      <- PlayerRecruitmentCache.selectId(pid0)
       } yield assertTrue(
-        cache.isDefined,
-        cache.get.lastDailyTimeoutAt.isEmpty // blitz timeout should not be stored
+        cache.flatMap(_.dailyGamesFinished).contains(1), // the daily win, so the archives were read
+        cache.flatMap(_.lastDailyTimeoutAt).isEmpty      // blitz timeout should not be stored
       )
     }
 

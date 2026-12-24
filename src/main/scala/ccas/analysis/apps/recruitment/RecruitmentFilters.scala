@@ -51,14 +51,12 @@ private[recruitment] object RecruitmentFilters {
     val adminFilter     = Option.when(criteria.avoidAdminMinClubSize.isDefined)(CheckAdminOfSizableClub)
     val lateAdminFilter = Option.when(criteria.avoidAdminMinClubSize.isDefined)(CheckAdminOfDiscoveredClub)
     val formerMember    = Option.when(criteria.excludeFormerMembers)(CheckFormerMember)
+    val dailyArchives   = Option.when(CheckDailyArchives.neededFor(criteria))(CheckDailyArchives)
     val rest = List(
       CheckCacheCriteria,
       CheckOpponentMatch,
       CheckClubs
-    ) ++ lateAdminFilter ++ List(
-      CheckDailyStats,
-      CheckOngoingGames
-    )
+    ) ++ lateAdminFilter ++ List(CheckDailyStats) ++ dailyArchives ++ List(CheckOngoingGames)
     val teamMatch = Option.when(
       criteria.dailyMinTmGamesFinished.isDefined || criteria.dailyMaxTmTimeoutPercent.isDefined
     )(CheckTmStats)

@@ -34,7 +34,7 @@ enum RejectionReason(val check: Check) {
   case DailyMinOngoingTeamMatches extends RejectionReason(Field("dailyMinOngoingTeamMatches", None))
   case DailyMinTmGamesFinished    extends RejectionReason(Field("dailyMinTmGamesFinished", None))
   case DailyMaxTmTimeoutPercent   extends RejectionReason(Field("dailyMaxTmTimeoutPercent", Some("rate")))
-  // The cached zero-tolerance checks: a timeout inside the window, not a rate.
+  // The zero-tolerance checks: a timeout inside the window, not a rate.
   case RecentDailyTimeout
       extends RejectionReason(Field("dailyMaxTimeoutPercent", Some(s"a timeout in $StatsWindowDays days")))
   case RecentTmTimeout
