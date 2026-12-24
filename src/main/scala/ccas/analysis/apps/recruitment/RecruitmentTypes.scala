@@ -68,14 +68,22 @@ private[recruitment] case class RunContext(
   fetchedAdminClubs: Ref[FetchedAdminClubs]
 )
 
+/** A player as a source lists them. `playerIdOption` is theirs when the name comes from our own rows, which a rename can
+  * leave behind; a name Chess.com has just listed has none, as nothing says whose it is (#719).
+  */
+private[recruitment] case class ListedPlayer(username: Username, playerIdOption: Option[PlayerId])
+
 /** Accumulated per-candidate state — populated as filters run.
   *
   * @param username
   *   The handle Chess.com last answered to. A filter whose fetch recovers a rename writes the fresh one back, so later
   *   filters and persistence never act on the name the player left.
+  * @param listedIdOption
+  *   Who the source says the candidate is, if it knows: see [[ListedPlayer]].
   */
 private[recruitment] case class CandidateContext(
   username: Username,
+  listedIdOption: Option[PlayerId],
   source: CandidateSource,
   apiPlayerOption: Option[ApiPlayer],
   isNewPlayer: Boolean,
@@ -85,8 +93,15 @@ private[recruitment] case class CandidateContext(
   playerClubsOption: Option[ApiPlayerClubs] = None
 )
 private[recruitment] object CandidateContext {
-  def initial(username: Username, source: CandidateSource): CandidateContext =
-    CandidateContext(username, source, apiPlayerOption = None, isNewPlayer = false, cacheOption = None)
+  def initial(listed: ListedPlayer, source: CandidateSource): CandidateContext =
+    CandidateContext(
+      username = listed.username,
+      listedIdOption = listed.playerIdOption,
+      source = source,
+      apiPlayerOption = None,
+      isNewPlayer = false,
+      cacheOption = None
+    )
 }
 
 /** A candidate who passed every filter. `username` is the handle Chess.com last answered to — after a rename
@@ -117,13 +132,13 @@ private[recruitment] case class ClubSource(clubSlug: ClubSlug) extends SourceDes
   val kind: CandidateSource = CandidateSource.SourceClub
 }
 
-private[recruitment] case class UsernameSource(kind: CandidateSource, usernames: List[Username])
+private[recruitment] case class PlayerSource(kind: CandidateSource, players: List[ListedPlayer])
     extends SourceDescriptor {
   val id: String = kind.label
 }
 
 /** What a [[SourceStrategy]] found, which can be no one, and how to draw on it again: None once it has no more. */
-private[recruitment] case class SourceDraw(source: UsernameSource, nextOption: Option[SourceStrategy])
+private[recruitment] case class SourceDraw(source: PlayerSource, nextOption: Option[SourceStrategy])
 
 /** A way to find more sources once a run has used up those it has. */
 private[recruitment] type SourceStrategy = RIO[PostgresClient, SourceDraw]
@@ -149,7 +164,7 @@ private[recruitment] case class ActivationResult(
 
 private[recruitment] case class SourceState(
   kind: CandidateSource,
-  remaining: List[Username],
+  remaining: List[ListedPlayer],
   evaluated: Int,
   rejected: Int,
   consecutiveRejects: Int
@@ -175,6 +190,8 @@ private[recruitment] case class ExploreContext(
   target: Int,
   /** Nobody here is scouted: the club's members, and those a cumulative run already counts. */
   existingUsernames: Set[Username],
+  /** The same people by id, as far as our rows know them. */
+  existingIds: Set[PlayerId],
   /** Passed over unevaluated, but for those held over from an earlier run whom the filter chain would reject. The chain
     * checks whoever is left again, since a name can have passed to another player since we stored it.
     */
@@ -187,4 +204,11 @@ private[recruitment] case class ExploreContext(
   evalChunkSize: Int,
   explore: Boolean,
   progressBar: ProgressBar
-)
+) {
+
+  /** Whether `player` is among those not scouted: by id where the source knows it, since a member may have taken the name
+    * they are listed under.
+    */
+  def isExisting(player: ListedPlayer): Boolean =
+    player.playerIdOption.fold(existingUsernames(player.username))(existingIds)
+}

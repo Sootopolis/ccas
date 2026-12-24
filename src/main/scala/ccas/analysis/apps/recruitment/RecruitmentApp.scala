@@ -111,7 +111,10 @@ object RecruitmentApp {
         .withClubSlugRenameRecovery(client, effectiveSlug, Some(clubId))(fresh => ApiClubMembers.get(client, fresh))
       // Found again, someone already counted would use up target without adding a name.
       countedUsernames <- PlayerName.selectCurrentNamesOf(alreadyInvited.map(_.playerId))
-      existingUsernames = targetMembers.toMap.keySet ++ countedUsernames
+      memberUsernames   = targetMembers.toMap.keySet
+      existingUsernames = memberUsernames ++ countedUsernames
+      memberHolders <- PlayerName.selectCurrentHolders(memberUsernames)
+      existingIds = memberHolders.values.toSet ++ alreadyInvited.map(_.playerId)
 
       clubMatches <- client.get[ApiClubMatches](ApiClubMatches.getUrl(effectiveSlug))
         .withClubSlugRenameRecovery(client, effectiveSlug, Some(clubId)) { fresh =>
@@ -166,6 +169,7 @@ object RecruitmentApp {
         evalCountRef = evalCountRef,
         target = effectiveTarget,
         existingUsernames = existingUsernames,
+        existingIds = existingIds,
         ruledOut = ruledOut,
         abandonedOpponents = abandonedOpponents,
         exploreConcurrency = effectiveConcurrency,
@@ -245,17 +249,15 @@ object RecruitmentApp {
   ): RIO[ChessComClient & PostgresClient, RecruitmentRun] =
     for {
       // --- Load deferred candidates from prior runs as a priority source ---
-      deferredCandidates  <- RecruitmentCandidate.selectDeferredByClub(ctx.runCtx.clubId)
-      deferredResolvedMap <- PlayerName.selectCurrentNames(deferredCandidates.map(_.playerId))
-      deferredUsernames = deferredResolvedMap.values.filterNot(ctx.existingUsernames).toList.distinct
-      _ <- ZIO.whenDiscard(deferredUsernames.nonEmpty) {
-        ZIO.logInfo(s"Found ${deferredUsernames.size} deferred candidates from prior runs")
+      deferredCandidates <- RecruitmentCandidate.selectDeferredByClub(ctx.runCtx.clubId)
+      deferredPlayers <- RecruitmentExplore.playersOnRecord(deferredCandidates.map(_.playerId).distinct)
+        .map(_.filterNot(ctx.isExisting))
+      _ <- ZIO.whenDiscard(deferredPlayers.nonEmpty) {
+        ZIO.logInfo(s"Found ${deferredPlayers.size} deferred candidates from prior runs")
       }
 
       // --- Build initial sources from provided source clubs ---
-      deferredSource = Option.when(deferredUsernames.nonEmpty)(
-        UsernameSource(CandidateSource.HeldOver, deferredUsernames)
-      )
+      deferredSource = Option.when(deferredPlayers.nonEmpty)(PlayerSource(CandidateSource.HeldOver, deferredPlayers))
       initialSources = deferredSource.toList ++ sourceClubs.map(ClubSource(_))
 
       // --- Ways to find more sources (only used when explore == true) ---

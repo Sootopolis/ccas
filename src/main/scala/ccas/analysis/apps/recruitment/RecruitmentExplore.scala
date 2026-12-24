@@ -135,16 +135,18 @@ private[recruitment] object RecruitmentExplore {
     val pool3         = pool.updated(sourceId, sourceState.copy(remaining = rest))
     for {
       alreadyEvaluated <- ctx.evaluatedRef.get
-      freshChunk = chunk.filterNot(alreadyEvaluated)
+      freshChunk = chunk.filterNot(listed => alreadyEvaluated(listed.username))
 
       // Evaluate chunk with bounded parallelism — update refs per-candidate for lively progress
-      results <- ZIO.foreachPar(freshChunk) { u =>
+      results <- ZIO.foreachPar(freshChunk) { listed =>
         for {
-          foundOption <- RecruitmentFilters.evaluateCandidate(ctx.runId, u, sourceState.kind, ctx.runCtx, ctx.filters)
-          count       <- ctx.evalCountRef.updateAndGet(_ + 1)
-          _           <- ctx.evaluatedRef.update(_ + u)
-          _           <- ZIO.foreachDiscard(foundOption)(found => ctx.foundRef.update(found :: _))
-          _           <- ZIO.whenDiscard(count % 4 == 0)(printProgress(ctx, sourceId))
+          foundOption <- RecruitmentFilters
+            .evaluateCandidate(ctx.runId, listed, sourceState.kind, ctx.runCtx, ctx.filters)
+          count <- ctx.evalCountRef.updateAndGet(_ + 1)
+          // A find also under the name they answered to, which another source may list them by.
+          _ <- ctx.evaluatedRef.update(_ ++ foundOption.map(_.username) + listed.username)
+          _ <- ZIO.foreachDiscard(foundOption)(found => ctx.foundRef.update(found :: _))
+          _ <- ZIO.whenDiscard(count % 4 == 0)(printProgress(ctx, sourceId))
         } yield foundOption
       }.withParallelism(ApiConcurrency.fiberCap(ctx.runCtx.client))
       _ <- printProgress(ctx, sourceId) // ensure final state is rendered
@@ -170,7 +172,7 @@ private[recruitment] object RecruitmentExplore {
           // The opponents left in it are remembered: offered again by a later source, they would be evaluated after all,
           // with the count of rejections back at 0.
           ZIO.whenDiscard(sourceState.kind.givesOpponents) {
-            ctx.abandonedOpponents.update(_ ++ updatedSource.remaining)
+            ctx.abandonedOpponents.update(_ ++ updatedSource.remaining.map(_.username))
           } *>
             ZIO.logInfo(
               s"Abandoning grim source: $sourceId (eval=${updatedSource.evaluated}, rej=${updatedSource.rejected})"
@@ -285,7 +287,7 @@ private[recruitment] object RecruitmentExplore {
     ctx: ExploreContext,
     source: SourceDescriptor,
     evaluatedUsernames: Set[Username]
-  ): RIO[PostgresClient, List[Username]] =
+  ): RIO[PostgresClient, List[ListedPlayer]] =
     for {
       listed <- source match {
         case ClubSource(clubSlug) =>
@@ -295,10 +297,11 @@ private[recruitment] object RecruitmentExplore {
             excludeSourceAdmins = ctx.runCtx.criteria.excludeSourceAdmins,
             existingUsernames = ctx.existingUsernames,
             evaluatedUsernames = evaluatedUsernames
-          )
-        case UsernameSource(_, usernames) =>
+          ).map(_.map(ListedPlayer(_, playerIdOption = None)))
+        case PlayerSource(_, players) =>
           ctx.abandonedOpponents.get.map { abandoned =>
-            usernames.filterNot(ctx.existingUsernames ++ evaluatedUsernames ++ abandoned)
+            val passedOver = evaluatedUsernames ++ abandoned
+            players.filterNot(player => ctx.isExisting(player) || passedOver(player.username))
           }
       }
       // Someone held over whom the filter chain would reject needs that evaluation to settle them, or every later run
@@ -311,18 +314,23 @@ private[recruitment] object RecruitmentExplore {
       _ <- ZIO.logInfo(s"Activated source: ${source.id} (${candidates.size} candidates${leftOut(ctx, ruledOut)})")
     } yield candidates
 
-  /** Those of `usernames` in one of `groups`, and why. A name nobody holds in our rows rules no one out. */
-  private def ruledOutOnRecord(
+  /** Those of `players` in one of `groups`, and why. A player listed without their id is taken for the name's holder in
+    * our rows; a name nobody holds there rules no one out.
+    */
+  private[recruitment] def ruledOutOnRecord(
     groups: List[RuledOut],
-    usernames: List[Username]
-  ): RIO[PostgresClient, Map[Username, String]] =
-    PlayerName.selectCurrentHolders(usernames).map { holders =>
-      holders.flatMap { (username, playerId) =>
-        groups.find(_.playerIds.contains(playerId)).map(group => username -> group.label)
-      }
+    players: List[ListedPlayer]
+  ): RIO[PostgresClient, Map[ListedPlayer, String]] =
+    PlayerName.selectCurrentHolders(players.filter(_.playerIdOption.isEmpty).map(_.username)).map { holders =>
+      players.flatMap { player =>
+        for {
+          playerId <- player.playerIdOption.orElse(holders.get(player.username))
+          group    <- groups.find(_.playerIds.contains(playerId))
+        } yield player -> group.label
+      }.toMap
     }
 
-  private def leftOut(ctx: ExploreContext, ruledOut: Map[Username, String]): String =
+  private def leftOut(ctx: ExploreContext, ruledOut: Map[ListedPlayer, String]): String =
     if (ruledOut.isEmpty) { "" }
     else {
       val counts  = ruledOut.values.groupMapReduce(identity)(_ => 1)(_ + _)
@@ -344,7 +352,7 @@ private[recruitment] object RecruitmentExplore {
         opponents <- ctx.runCtx.discoveredOpponents.getAndSet(Set.empty)
         result <-
           if (opponents.nonEmpty) {
-            val source = UsernameSource(CandidateSource.CheckedPlayerOpponent, opponents.toList)
+            val source = opponentsMet(CandidateSource.CheckedPlayerOpponent, opponents)
             ZIO.logInfo(s"The games of players checked gave ${opponents.size} opponents to consider")
               .as(ReplenishResult(List(source), strategies))
           } else {
@@ -352,7 +360,7 @@ private[recruitment] object RecruitmentExplore {
               case Nil => ZIO.succeed(ReplenishResult(Nil, Nil))
               case head :: tail =>
                 head.map { draw =>
-                  ReplenishResult(List(draw.source).filter(_.usernames.nonEmpty), draw.nextOption.toList ++ tail)
+                  ReplenishResult(List(draw.source).filter(_.players.nonEmpty), draw.nextOption.toList ++ tail)
                 }
             }
           }
@@ -407,7 +415,21 @@ private[recruitment] object RecruitmentExplore {
     }
 
   private def startingPlayerDraw(opponents: Set[Username], nextOption: Option[SourceStrategy]): SourceDraw =
-    SourceDraw(UsernameSource(CandidateSource.StartingPlayerOpponent, opponents.toList), nextOption)
+    SourceDraw(opponentsMet(CandidateSource.StartingPlayerOpponent, opponents), nextOption)
+
+  /** The opponents some players' game archives name: Chess.com's names, with nothing to say whose they are. */
+  private def opponentsMet(kind: CandidateSource, opponents: Set[Username]): PlayerSource =
+    PlayerSource(kind, opponents.toList.map(ListedPlayer(_, playerIdOption = None)))
+
+  /** The players our own rows list, in the order given, each under the last name they held: even one another player has
+    * taken since leads to them, by their id (#719). Anyone our rows never recorded a name for is left out.
+    */
+  def playersOnRecord(playerIds: List[PlayerId]): RIO[PostgresClient, List[ListedPlayer]] =
+    PlayerName.selectPlayers(playerIds).map { windows =>
+      // A player's windows come oldest first, so the last one stands.
+      val lastNames = windows.map(window => window.playerId -> window.username).toMap
+      playerIds.flatMap(playerId => lastNames.get(playerId).map(ListedPlayer(_, Some(playerId))))
+    }
 
   /** The team-match games of the last 90 days of each player whose games can be read, by the name they go by now. */
   def teamMatchGamesOf(
@@ -430,8 +452,8 @@ private[recruitment] object RecruitmentExplore {
   def finishedMatchOpponents(run: RunContext): SourceStrategy =
     for {
       met <- ClubMatchBoard.selectOpponentsForClub(run.clubId)
-      inLimits = met.filter(_.ratingOption.forall(run.criteria.admitsDailyElo))
-      usernames <- PlayerName.selectCurrentNamesOf(inLimits.map(_.playerId))
-      _         <- ZIO.logInfo(s"The club's finished matches gave ${usernames.size} opponents to consider")
-    } yield SourceDraw(UsernameSource(CandidateSource.FinishedMatchOpponent, usernames), nextOption = None)
+      inLimits = met.filter(_.ratingOption.forall(run.criteria.admitsDailyElo)).map(_.playerId)
+      players <- playersOnRecord(inLimits)
+      _       <- ZIO.logInfo(s"The club's finished matches gave ${players.size} opponents to consider")
+    } yield SourceDraw(PlayerSource(CandidateSource.FinishedMatchOpponent, players), nextOption = None)
 }

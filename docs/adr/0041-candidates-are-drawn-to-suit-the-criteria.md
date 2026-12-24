@@ -1,6 +1,6 @@
 # A run draws its candidates to suit its criteria
 
-**Status:** Accepted, 2026-12-23 (#709).
+**Status:** Accepted, 2026-12-23 (#709). Amended by #719: a candidate our own rows list is looked up by player id.
 
 ## Context
 
@@ -24,6 +24,8 @@ Much of the work was avoidable. 37% of evaluations ended in a rejection for the 
 - The filter chain still makes the same checks, since a name can have passed to another player since we stored it. Only `daysSinceRejected` has no check there.
 - Candidates held over from an earlier run are evaluated all the same, as the chain has to write the row that settles them. Those rejected too recently are the exception: they stay held over until the wait has passed.
 - The names met by the players checked are taken from their list as it is read. Left in it, a name that every source drops would be offered on every round, and the run would never end.
+
+**A candidate our own rows list is looked up by player id.** Those held over and the finished-match opponents come under the last name we stored for them, which a rename leaves behind and another player can take. If that name is reported missing, or answers for someone else, the run searches for their new one ([0010](0010-rename-recovery-for-usernames-and-club-slugs.md)). If none is found, they are rejected as `NameNotFound`: that settles someone held over, whom every later run would otherwise ask for by the same dead name (#719). It never counts as a recent rejection, because nobody was checked: our rows still give them the name, so it would pass over whoever Chess.com now lists under it. The price is that each run that reaches a finished-match opponent whom no name leads to searches again. Whether they are a member already, or ruled out on record, also goes by their id.
 
 **Finished-match opponents come most recent first**, less those outside the limits in the last game against the club to record a rating.
 
@@ -63,7 +65,8 @@ One full run on that copy then met its target of 30 with 184 players evaluated (
 ## Consequences
 
 - A player whose rating has moved into the band since the game is missed until they are met again.
-- A player whose name our rows still give to someone ruled out is passed over too, until some other job records that the other has changed name, which may be never. Checking them first would cost a request for each player ruled out, to save one in a rare case.
+- A player listed by name alone, whose name our rows still give to someone ruled out, is passed over too, until a job records that the other has changed name, which may be never. Checking them first would cost a request for each player ruled out, to save one in a rare case.
+- The search for a new name cannot tell a match board that shows none from one it could not read, or could not make out because the opponent has renamed too. So a renamed candidate held over can be rejected because of one failed request. If another source lists them by their new name, even in the same run, they are evaluated all the same.
 - A player met only at chess960 is missed if that rating is outside the band and their standard one inside.
 - We don't store a match's rules, so a finished-match opponent last met in a chess960 match is judged by that rating, even if an earlier match gave a standard one.
 - "Evaluated" counts are lower than before for the same work, as players ruled out on record no longer appear in them. Across the change, compare requests or minutes per find, not pass rates.

@@ -2,16 +2,17 @@ package ccas.analysis.apps.recruitment
 
 import java.time.{Duration, Instant}
 
-import zio.{durationInt, Ref, RIO, ZIO, ZLayer}
+import zio.{durationInt, RIO, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
 import ccas.analysis.tables.CandidateSource.*
 import ccas.analysis.tables.subtypes.RecruitmentRunId
-import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId}
+import ccas.api.misc.enums.PlayerStatusCategory
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{BodyStore, ChessComClient}
+import ccas.utils.client.BodyStore
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 /** Where a run's candidates come from, in what order, and whom it passes over without a request (ADR 0041). */
@@ -68,31 +69,6 @@ object TestRecruitmentSources extends ZIOSpecDefault {
     s"club/$sourceSlug"         -> apiClubJson(ClubId(801).value, sourceSlug.value),
     s"club/$sourceSlug/members" -> apiClubMembersJson(sourceMembers.toList.map(_ -> Times.t0.getEpochSecond))
   )
-
-  /** A client, and the names whose profile was asked for, in order: one for each candidate a run evaluated. */
-  private def recordingClient(
-    responses: Map[String, String]
-  ): RIO[PostgresClient & BodyStore, (ChessComClient, Ref[List[String]])] =
-    for {
-      asked  <- Ref.make(List.empty[String])
-      client <- fakeChessComClientOnProfile(responses, name => asked.update(_ :+ name))
-    } yield (client, asked)
-
-  private def insertRun(criteriaId: Long, runBy: ClubId = clubId): RIO[PostgresClient, RecruitmentRunId] =
-    RecruitmentRun.insert(runBy, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
-
-  private def insertCandidate(
-    runId: RecruitmentRunId,
-    playerId: PlayerId,
-    evaluatedAt: Instant,
-    outcome: CandidateOutcome,
-    source: Option[CandidateSource]
-  ): RIO[PostgresClient, Unit] = {
-    val reason = Option.when(outcome == CandidateOutcome.Rejected)(RejectionReason.DailyMinElo)
-    RecruitmentCandidate.insertIfNew(
-      RecruitmentCandidate(runId, playerId, evaluatedAt, outcome, reason, errorMessage = None, source = source)
-    ).unit
-  }
 
   private def blacklist(playerId: PlayerId): RIO[PostgresClient, Unit] =
     RecruitmentBlacklist.upsert(RecruitmentBlacklist(clubId, playerId, Times.t0, None, None)).unit
@@ -267,7 +243,9 @@ object TestRecruitmentSources extends ZIOSpecDefault {
     testHeldOverIsSettled,
     testHeldOverWaitsOutARejection,
     testRuledOutUntilTheLimitPasses,
-    testWhoseRowsRuleOut
+    testWhoseRowsRuleOut,
+    testRuledOutById,
+    testPlayersOnRecord
   )
 
   private def testRuledOutCostsNoRequest =
@@ -448,6 +426,45 @@ object TestRecruitmentSources extends ZIOSpecDefault {
       )
     }
 
+  private def testRuledOutById =
+    test("a player listed with their id is ruled out by their own rows, not by those of whoever holds the name now") {
+      val (renamed, taker, blacklisted) = (PlayerId(2545), PlayerId(2546), PlayerId(2547))
+      val takenName                     = Username("on-record-taken")
+      val groups = List(
+        RuledOut("rejected recently", Set(taker), chainRejects = false),
+        RuledOut("blacklisted", Set(blacklisted), chainRejects = true)
+      )
+      val byNameAlone     = ListedPlayer(takenName, None)
+      val asTheirFormerId = ListedPlayer(takenName, Some(renamed))
+      val underOldName    = ListedPlayer(Username("on-record-nobodys"), Some(blacklisted))
+      for {
+        _        <- seedDb
+        _        <- seedNamed(taker, takenName.value)
+        ruledOut <- RecruitmentExplore.ruledOutOnRecord(groups, List(byNameAlone, asTheirFormerId, underOldName))
+      } yield assertTrue(ruledOut == Map(byNameAlone -> "rejected recently", underOldName -> "blacklisted"))
+    }
+
+  private def testPlayersOnRecord =
+    test("players from our own rows come in the order given, each under the last name they held") {
+      val (renamed, nameless) = (PlayerId(2590), PlayerId(2591))
+      val renamedTo           = Username("on-record-renamed-to")
+      val sinceTaken          = Username("on-record-since-taken")
+      for {
+        _ <- seedDb
+        _ <- seedNamed(renamed, "on-record-renamed-from")
+        _ <- Player.updateCurrentState(
+          Player(renamed, Times.t0, renamedTo, PlayerStatusCategory.Active, None, Times.t1)
+        )
+        _           <- seedNamed(nameless, sinceTaken.value)
+        _           <- seedNamed(PlayerId(2592), sinceTaken.value)
+        currentName <- PlayerName.selectCurrentName(nameless)
+        listed      <- RecruitmentExplore.playersOnRecord(List(nameless, renamed))
+      } yield assertTrue(
+        currentName.isEmpty,
+        listed == List(ListedPlayer(sinceTaken, Some(nameless)), ListedPlayer(renamedTo, Some(renamed)))
+      )
+    }
+
   // --- Finished-match opponents ---
 
   /** The game `board` of match 8001 played, whose first team is the club, `day` days in, with its opponent's rating. */
@@ -486,7 +503,7 @@ object TestRecruitmentSources extends ZIOSpecDefault {
         runCtx <- runContextFor(client, bandCriteria)
         draw   <- RecruitmentExplore.finishedMatchOpponents(runCtx)
       } yield assertTrue(
-        draw.source.usernames.map(_.value) == (9 to 1 by -1).toList.map(day => s"finished-day-$day"),
+        draw.source.players.map(_.username.value) == (9 to 1 by -1).toList.map(day => s"finished-day-$day"),
         draw.nextOption.isEmpty
       )
     }
