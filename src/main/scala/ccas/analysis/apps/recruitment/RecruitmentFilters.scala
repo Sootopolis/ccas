@@ -7,7 +7,6 @@ import RecruitmentPersistence.*
 
 import ccas.analysis.tables.{CandidateSource, RecruitmentCriteria}
 import ccas.analysis.tables.subtypes.RecruitmentRunId
-import ccas.api.misc.subtypes.Username
 import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 
@@ -15,17 +14,17 @@ private[recruitment] object RecruitmentFilters {
 
   // --- Public API ---
 
-  /** Evaluates the player `source` lists as `username`; `Some` when every filter passed and this evaluation wrote the run's
+  /** Evaluates the player `source` lists as `listed`; `Some` when every filter passed and this evaluation wrote the run's
     * `Deferred` row for them, so a player the run already evaluated under another name is not found twice.
     */
   def evaluateCandidate(
     runId: RecruitmentRunId,
-    username: Username,
+    listed: ListedPlayer,
     source: CandidateSource,
     runCtx: RunContext,
     filters: List[RecruitmentFilter]
   ): RIO[PostgresClient, Option[FoundCandidate]] = {
-    val candidateCtx = CandidateContext.initial(username, source)
+    val candidateCtx = CandidateContext.initial(listed, source)
     for {
       now <- Clock.instant
       env = FilterEnv(runCtx.copy(now = now), candidateCtx)

@@ -122,7 +122,8 @@ object RecruitmentCandidate {
     }
 
   /** The players rejected since `after`, itself left out, under any version of the club's criteria of that name. A
-    * rejection on cached figures alone does not count.
+    * rejection on cached figures alone does not count, nor does one for finding no one by the name, which checked nobody
+    * (#719).
     */
   def selectRejectedIdsAfter(
     clubId: ClubId,
@@ -136,7 +137,8 @@ object RecruitmentCandidate {
               AND rr.criteria_id IN (
                 SELECT criteria_id FROM recruitment_alias WHERE club_id = $clubId AND alias = $alias
               )
-              AND rc.outcome = ${CandidateOutcome.Rejected} AND rc.evaluated_at > $after""".query[PlayerId].run().toSet
+              AND rc.outcome = ${CandidateOutcome.Rejected} AND rc.evaluated_at > $after
+              AND rc.rejection_reason IS DISTINCT FROM ${RejectionReason.NameNotFound}""".query[PlayerId].run().toSet
     }
 
   /** Everyone invited by the club's runs that started from `from` to `to`, both included. With `aliasOption`, only by
@@ -268,6 +270,18 @@ object RecruitmentCandidate {
             VALUES (${item.runId}, ${item.playerId}, ${item.evaluatedAt}, ${item.outcome}, ${item.rejectionReason},
               ${item.errorMessage}, ${item.source})
             ON CONFLICT (run_id, player_id) DO NOTHING""".update.run()
+    }
+
+  /** Puts `item` in place of the run's row for the player if that one says only that no name led to them: 0 when it says
+    * anything else, or there is none.
+    */
+  def replaceNameNotFound(item: RecruitmentCandidate): ZIO[PostgresClient, SQLException, Int] =
+    connectZIO {
+      sql"""UPDATE recruitment_candidate
+            SET evaluated_at = ${item.evaluatedAt}, outcome = ${item.outcome}, rejection_reason = ${item.rejectionReason},
+              error_message = ${item.errorMessage}, source = ${item.source}
+            WHERE run_id = ${item.runId} AND player_id = ${item.playerId}
+              AND rejection_reason = ${RejectionReason.NameNotFound}""".update.run()
     }
 
   def updateOutcome(

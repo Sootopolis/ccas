@@ -385,6 +385,10 @@ object RecruitmentTestSupport {
       ),
       Method.GET / "pub" / "match" / long("matchId") -> handler { (matchId: Long, _: Request) =>
         responses.get(s"match/$matchId").fold(notFoundResponse)(Response.json(_))
+      },
+      Method.GET / "pub" / "match" / long("matchId") / long("board") -> handler {
+        (matchId: Long, board: Long, _: Request) =>
+          responses.get(s"match/$matchId/$board").fold(notFoundResponse)(Response.json(_))
       }
     )
   }
@@ -415,6 +419,17 @@ object RecruitmentTestSupport {
     }
     TestChessComClientSupport.fakeClient(buildRoutes(responses = responses, playerProfileOverride = Some(profileRoute)))
   }
+
+  /** A client, and the names whose profile was asked for, in order: one for each candidate a run evaluated,
+    * and one more for a new name it finds them under.
+    */
+  def recordingClient(
+    responses: Map[String, String]
+  ): RIO[PostgresClient & BodyStore, (ChessComClient, Ref[List[String]])] =
+    for {
+      asked  <- Ref.make(List.empty[String])
+      client <- fakeChessComClientOnProfile(responses, name => asked.update(_ :+ name))
+    } yield (client, asked)
 
   /** [[fakeChessComClient]], answering each player's profile once; any later request for it fails with a 500. */
   def fakeChessComClientProfileOnce(responses: Map[String, String]): RIO[PostgresClient & BodyStore, ChessComClient] =
@@ -639,6 +654,25 @@ object RecruitmentTestSupport {
       Player(playerId, TestTimes.t0, Username(name), PlayerStatusCategory.Active, None, TestTimes.t0)
     ).unit
 
+  def insertRun(criteriaId: Long, runBy: ClubId = clubId): RIO[PostgresClient, RecruitmentRunId] =
+    RecruitmentRun.insert(runBy, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
+
+  def insertCandidate(
+    runId: RecruitmentRunId,
+    playerId: PlayerId,
+    evaluatedAt: Instant,
+    outcome: CandidateOutcome,
+    source: Option[CandidateSource]
+  ): RIO[PostgresClient, Unit] = {
+    val reason = Option.when(outcome == CandidateOutcome.Rejected)(RejectionReason.DailyMinElo)
+    RecruitmentCandidate.insertIfNew(
+      RecruitmentCandidate(runId, playerId, evaluatedAt, outcome, reason, errorMessage = None, source = source)
+    ).unit
+  }
+
+  /** A player a source lists by name alone, as a club's member list does. */
+  def byName(username: String): ListedPlayer = ListedPlayer(Username(username), playerIdOption = None)
+
   /** Test-side helper that calls real production code: builds a RunContext, filter chain, and loops evaluateCandidate —
     * matching what the explore loop does.
     */
@@ -655,10 +689,9 @@ object RecruitmentTestSupport {
       revInvited <- ZIO.foldLeft(candidates)(List.empty[Username]) { case (invited, username) =>
         if (invited.size >= target) ZIO.succeed(invited)
         else
-          RecruitmentFilters.evaluateCandidate(runId, username, CandidateSource.SourceClub, runCtx, filters).map {
-            foundOption =>
-              foundOption.fold(invited)(_.username :: invited)
-          }
+          RecruitmentFilters
+            .evaluateCandidate(runId, ListedPlayer(username, None), CandidateSource.SourceClub, runCtx, filters)
+            .map(foundOption => foundOption.fold(invited)(_.username :: invited))
       }
     } yield revInvited.reverse
 

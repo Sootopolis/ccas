@@ -3,11 +3,11 @@ package ccas.analysis.apps.recruitment
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
-import zio.{IO, Promise, RIO, UIO, URIO, ZIO}
+import zio.{IO, Promise, RIO, Task, UIO, URIO, ZIO}
 
 import RecruitmentStatsHelpers.*
 
-import ccas.analysis.apps.{withClubSlugRenameRecovery, withPlayerRenameRecovery}
+import ccas.analysis.apps.{withClubSlugRenameRecovery, withPlayerRenameRecovery, UsernameRenameResolver}
 import ccas.analysis.apps.clubdata.ClubAdminResolver
 import ccas.analysis.apps.clubdata.ClubAdminResolver.AdminResolution
 import ccas.analysis.tables.*
@@ -65,11 +65,36 @@ private[recruitment] object RecruitmentFilterDefs {
 
   object FetchAndCheckPlayer extends RecruitmentFilter {
     def apply(env: FilterEnv): RIO[PostgresClient, FilterResult] =
+      env.candidate.listedIdOption.fold(profileByName(env).asSome)(profileById(env, _)).flatMap {
+        case Some(apiPlayer) => checkProfile(env, apiPlayer)
+        case None            => ZIO.succeed(FilterResult(Some(NameNotFound), env.candidate))
+      }
+
+    /** No rename recovery: with no player id, it could only guess the candidate is the name's former holder, and Chess.com
+      * lists them under their current name next run (#634).
+      */
+    private def profileByName(env: FilterEnv): Task[ApiPlayer] =
+      env.run.client.getUncached[ApiPlayer](ApiPlayer.getUrl(env.candidate.username))
+
+    /** The profile of the player our rows list, found by their id if the name is reported missing or answers for someone
+      * else. `None` once no name leads to them: our rows would offer the same name on every run (#719).
+      */
+    private def profileById(env: FilterEnv, playerId: PlayerId): RIO[PostgresClient, Option[ApiPlayer]] = {
+      val client   = env.run.client
+      val listedAs = env.candidate.username
+      client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(listedAs)).map(_.filter(_.playerId == playerId)).flatMap {
+        case Some(apiPlayer) => ZIO.some(apiPlayer)
+        case None =>
+          UsernameRenameResolver.resolveAndReconcile(client, listedAs, playerId).tap {
+            case Some(apiPlayer) => ZIO.logInfo(s"  Rename recovered: $listedAs → ${apiPlayer.username}")
+            case None            => ZIO.logInfo(s"  No name found for player $playerId, last known as $listedAs")
+          }
+      }
+    }
+
+    // The Player write is RecruitmentPersistence's, by `isNewPlayer`.
+    private def checkProfile(env: FilterEnv, apiPlayer: ApiPlayer): RIO[PostgresClient, FilterResult] =
       for {
-        // No rename recovery: with no player id, it could only guess the candidate is the name's former holder, and the
-        // candidate's source lists them under their current name next run (#634). The Player write is
-        // RecruitmentPersistence's, by `isNewPlayer`.
-        apiPlayer            <- env.run.client.getUncached[ApiPlayer](ApiPlayer.getUrl(env.candidate.username))
         existingPlayerOption <- Player.selectId(apiPlayer.playerId)
 
         // Load existing cache

@@ -10,6 +10,7 @@ import ccas.utils.sql.EnumSql
   */
 enum RejectionReason(val check: Check) {
   case AccountNotActive           extends RejectionReason(Standing("account not active"))
+  case NameNotFound               extends RejectionReason(Standing("no longer found by name"))
   case MinDaysSinceRegistration   extends RejectionReason(Field("minDaysSinceRegistration", None))
   case Nationality                extends RejectionReason(Field("nationalityCountries", None))
   case DaysSinceLastInvited       extends RejectionReason(Field("daysSinceLastInvited", None))

@@ -58,7 +58,7 @@ object TestRecruitmentAppNetworkOutage extends ZIOSpecDefault {
         filters = RecruitmentFilters.buildFilterChain(criteria)
         exit <- RecruitmentFilters.evaluateCandidate(
           runId,
-          Username("bob"),
+          byName("bob"),
           CandidateSource.SourceClub,
           runCtx,
           filters

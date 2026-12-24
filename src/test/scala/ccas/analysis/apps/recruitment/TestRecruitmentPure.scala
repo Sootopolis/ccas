@@ -343,6 +343,7 @@ object TestRecruitmentPure extends ZIOSpecDefault {
       assertTrue(
         RejectionReason.values.toList.filter(fieldOf(_).isEmpty).map(_.label) == List(
           "account not active",
+          "no longer found by name",
           "blacklisted",
           "in one of the club's matches",
           "no daily stats"
