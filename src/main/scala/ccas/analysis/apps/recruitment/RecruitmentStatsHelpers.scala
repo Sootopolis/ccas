@@ -73,14 +73,21 @@ private[recruitment] object RecruitmentStatsHelpers {
     def fetchMonth(uname: Username, ym: YearMonth): RIO[PostgresClient, (Username, ApiPlayerArchive)] =
       client.getUncached[ApiPlayerArchive](ApiPlayerArchive.getUrl(uname, ym.getYear, ym.getMonthValue)).map((uname, _))
 
-    ZIO.foreachPar(recentArchiveMonths(now, StatsWindowDays)) { ym =>
-      fetchMonth(username, ym)
-        .withPlayerRenameRecovery(client, username, playerId)(uname => fetchMonth(uname, ym))
-    }.map { fetched =>
+    val months = recentArchiveMonths(now, StatsWindowDays)
+    for {
+      fetched <- ZIO.foreachPar(months) { ym =>
+        fetchMonth(username, ym)
+          .withPlayerRenameRecovery(client, username, playerId)(uname => fetchMonth(uname, ym))
+      }
       // Each month recovers on its own, so any that did answered under the current handle.
-      val (unames, archives) = fetched.unzip
-      (unames.find(_ != username).getOrElse(username), archives)
-    }
+      currentName = fetched.collectFirst { case (uname, _) if uname != username => uname }.getOrElse(username)
+      // A month that still answered under the old handle names the player by it, and read under the current one its
+      // games would give the opponent's result as theirs. So it is asked for again.
+      archives <- ZIO.foreachPar(months.zip(fetched)) { case (ym, (uname, archive)) =>
+        if (uname == currentName) { ZIO.succeed(archive) }
+        else { fetchMonth(currentName, ym).map((_, renamed) => renamed) }
+      }
+    } yield (currentName, archives)
   }
 
   /** The daily team-match games in `archives` that ended at `cutoff` or later. */

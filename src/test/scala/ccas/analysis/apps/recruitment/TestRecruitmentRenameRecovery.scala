@@ -34,6 +34,8 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     checkClubsWrapRecoversFromClubs404,
     checkOngoingGamesWrapRecoversFromGames404,
     checkDailyStatsWrapRecoversFromStats404,
+    checkDailyArchivesWrapRecoversFromArchive404,
+    renameBetweenMonthsKeepsTheOpponentsTimeoutTheirs,
     checkTmStatsWrapRecoversFromArchive404,
     statsFiltersReadGamesUnderAnsweredHandle,
     recoveredHandleIsNotWrittenBack,
@@ -159,6 +161,18 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
   private def freshArchives(now: Instant, archive: String): Map[String, String] =
     archivesInWindow("alice-new", now, archive)
 
+  /** A daily game alice-new lost on time a day before `now`: read under the stale handle, the opponent did. */
+  private def timeoutGame(now: Instant, matchUrl: Option[String]): String = archiveGameJson(
+    white = "alice-new",
+    black = "opponent",
+    whiteResult = "timeout",
+    blackResult = "win",
+    endTime = now.minusSeconds(86400).getEpochSecond,
+    matchUrl = matchUrl
+  )
+
+  private val someMatch = Some("https://www.chess.com/match/9999")
+
   // --- fetchTmStats ---
 
   private def fetchTmStatsRecoversFromArchive404 =
@@ -199,28 +213,17 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     }
 
   private def checkTmStatsReadsCachedArchivesUnderRecoveredHandle =
-    test("CheckTmStats: archives cached by a recovering CheckDailyStats are read under the recovered handle") {
-      // CheckTmStats reuses CheckDailyStats' archives without fetching, so only the handle CheckDailyStats wrote back
-      // tells it which side of each game is the candidate's. Under the stale one, the timeout counts as the opponent's.
-      val now = Instant.now()
-      val game = archiveGameJson(
-        white = "alice-new",
-        black = "opponent",
-        whiteResult = "timeout",
-        blackResult = "win",
-        endTime = now.minusSeconds(86400).getEpochSecond,
-        matchUrl = Some("https://www.chess.com/match/9999"),
-        timeClass = "daily"
-      )
-      val responses = Map[String, String](
-        "player/alice-new"       -> apiPlayerJson(200, "alice-new"),
-        "player/alice-new/stats" -> apiPlayerStatsJson(timeoutPct = 5.0)
-      ) ++ freshArchives(now, archiveJson(List(game)))
+    test("CheckTmStats: archives read by a recovering CheckDailyArchives are read under the recovered handle") {
+      // CheckTmStats reuses CheckDailyArchives' archives without fetching, so only the handle CheckDailyArchives wrote
+      // back tells it which side of each game is the candidate's. Under the stale one, the timeout counts as the
+      // opponent's.
+      val now       = Instant.now()
+      val responses = freshProfile ++ freshArchives(now, archiveJson(List(timeoutGame(now, someMatch))))
       for {
         _      <- seedRenameHistory
         client <- fakeChessComClient(responses = responses, failures = Set("alice-old"))
         runCtx <- runContext(client).map(_.copy(now = now))
-        daily  <- RecruitmentFilterDefs.CheckDailyStats.apply(FilterEnv(runCtx, staleCandidate))
+        daily  <- RecruitmentFilterDefs.CheckDailyArchives.apply(FilterEnv(runCtx, staleCandidate))
         tm     <- RecruitmentFilterDefs.CheckTmStats.apply(FilterEnv(runCtx, daily.candidate))
       } yield assertTrue(
         daily.candidate.recentArchivesOption.isDefined,
@@ -306,6 +309,50 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
       )
     }
 
+  private def checkDailyArchivesWrapRecoversFromArchive404 =
+    test("CheckDailyArchives: archive 404 → wrap recovers and carries the fresh handle") {
+      val now       = Instant.now()
+      val responses = freshProfile ++ freshArchives(now, archiveJson(List(timeoutGame(now, matchUrl = None))))
+      for {
+        _      <- seedRenameHistory
+        client <- fakeChessComClient(responses = responses, failures = Set("alice-old"))
+        runCtx <- runContext(client).map(_.copy(now = now))
+        result <- RecruitmentFilterDefs.CheckDailyArchives.apply(FilterEnv(runCtx, staleCandidate))
+      } yield assertTrue(
+        result.rejectionOption.isEmpty,
+        result.candidate.username == freshU,
+        result.candidate.cacheOption.exists(_.lastDailyTimeoutAt.isDefined)
+      )
+    }
+
+  private def renameBetweenMonthsKeepsTheOpponentsTimeoutTheirs =
+    test("CheckDailyArchives: a rename that only some months answer to leaves the opponent's timeout theirs") {
+      val now = Instant.now()
+      def opponentTimedOut(player: String): String = archiveJson(
+        List(
+          archiveGameJson(
+            white = player,
+            black = "opponent",
+            blackResult = "timeout",
+            endTime = now.minusSeconds(86400).getEpochSecond
+          )
+        )
+      )
+      // The current month 404s under alice-old, while the months before it still answer to that name.
+      val responses = freshProfile ++ freshArchives(now, opponentTimedOut("alice-new")) ++
+        archivesInWindow("alice-old", now, opponentTimedOut("alice-old"))
+      for {
+        _      <- seedRenameHistory
+        client <- fakeChessComClient(responses, notFound = Set(currentMonthArchiveKey("alice-old", now)))
+        runCtx <- runContext(client).map(_.copy(now = now))
+        result <- RecruitmentFilterDefs.CheckDailyArchives.apply(FilterEnv(runCtx, staleCandidate))
+      } yield assertTrue(
+        result.candidate.username == freshU,
+        result.candidate.cacheOption.flatMap(_.dailyGamesFinished).exists(_ > 0),
+        result.candidate.cacheOption.exists(_.lastDailyTimeoutAt.isEmpty)
+      )
+    }
+
   private def checkTmStatsWrapRecoversFromArchive404 =
     test("CheckTmStats: archive 404 → wrap recovers via Tier A and carries the fresh handle") {
       for {
@@ -320,21 +367,12 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     }
 
   private def statsFiltersReadGamesUnderAnsweredHandle = test(
-    "CheckDailyStats and CheckTmStats: a player renamed since we stored them has their games read under the handle Chess.com answered to, not ours"
+    "CheckDailyArchives and CheckTmStats: a player renamed since we stored them has their games read under the handle Chess.com answered to, not ours"
   ) {
-    val now = Instant.now()
-    def timeoutGame(matchUrl: Option[String]): String = archiveGameJson(
-      white = "alice-new",
-      black = "opponent",
-      whiteResult = "timeout",
-      blackResult = "win",
-      endTime = now.minusSeconds(86400).getEpochSecond,
-      matchUrl = matchUrl
-    )
-    val games = List(timeoutGame(matchUrl = None), timeoutGame(matchUrl = Some("https://www.chess.com/match/9999")))
-    val responses = Map("player/alice-new/stats" -> apiPlayerStatsJson(timeoutPct = 5.0)) ++
-      freshArchives(now, archiveJson(games))
-    val joined = Instant.parse("2019-01-01T00:00:00Z")
+    val now       = Instant.now()
+    val games     = List(timeoutGame(now, matchUrl = None), timeoutGame(now, someMatch))
+    val responses = freshArchives(now, archiveJson(games))
+    val joined    = Instant.parse("2019-01-01T00:00:00Z")
     for {
       _ <- seedDb
       // We still hold the name the player has left. Nothing recovers: the profile already answered under the new one.
@@ -342,7 +380,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
       client <- fakeChessComClient(responses = responses)
       runCtx <- runContext(client).map(_.copy(now = now))
       cand = staleCandidate.copy(username = freshU, apiPlayerOption = Some(staleApiPlayer.copy(username = freshU)))
-      daily <- RecruitmentFilterDefs.CheckDailyStats.apply(FilterEnv(runCtx, cand))
+      daily <- RecruitmentFilterDefs.CheckDailyArchives.apply(FilterEnv(runCtx, cand))
       tm    <- RecruitmentFilterDefs.CheckTmStats.apply(FilterEnv(runCtx, daily.candidate))
     } yield assertTrue(
       daily.candidate.cacheOption.exists(_.lastDailyTimeoutAt.isDefined),
@@ -365,15 +403,15 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
 
   private def failedEvaluationLeavesStoredNameAlone =
     test("evaluateCandidate: an evaluation that fails after recovering a rename leaves the stored name alone") {
-      // CheckDailyStats recovers alice-new for the stats, then fails on the archives, so the `Error` row is written from
-      // the candidate as it entered CheckDailyStats, still under alice-old.
-      val now = Instant.now()
-      val responses = laggingProfile ++ Map("player/alice-new/stats" -> apiPlayerStatsJson(timeoutPct = 5.0)) ++
-        freshArchives(now, "NOT VALID JSON")
+      // CheckDailyArchives recovers alice-new, then can't read its archives, so the `Error` row is written from the
+      // candidate as it entered CheckDailyArchives, still under alice-old.
+      val now       = Instant.now()
+      val responses = laggingProfile ++ freshArchives(now, "NOT VALID JSON")
+      val missing   = archivesInWindow("alice-old", now, "").keySet
       for {
         runId   <- seedRenameHistoryAndRun
-        client  <- fakeChessComClient(responses = responses, notFound = Set("player/alice-old/stats"))
-        _       <- evalCandidates(client, runId, List(staleU), makeCriteria())
+        client  <- fakeChessComClient(responses = responses, notFound = missing)
+        _       <- evalCandidates(client, runId, List(staleU), makeCriteria().copy(dailyMinGamesFinished = Some(1)))
         rows    <- RecruitmentCandidate.selectByRun(runId)
         current <- PlayerName.selectCurrentName(pid)
       } yield assertTrue(

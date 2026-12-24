@@ -28,7 +28,7 @@ private[recruitment] def figuresFresh(cache: PlayerRecruitmentCache, now: Instan
 
 /** The filter that fetches a group of figures, writes them to the row and judges them there. */
 private[recruitment] enum FigureSource {
-  case Clubs, DailyStats, OngoingGames, TmStats
+  case Clubs, DailyStats, DailyArchives, OngoingGames, TmStats
 }
 
 /** A check on a row's figures, defined once: the filter named by `liveIn` judges the row it has just written, and
@@ -49,7 +49,7 @@ private[recruitment] enum FigureCriterion(
   case ZeroToleranceDailyTimeout
       extends FigureCriterion(
         reason = RejectionReason.RecentDailyTimeout,
-        liveIn = Some(FigureSource.DailyStats),
+        liveIn = Some(FigureSource.DailyArchives),
         stalenessDays = StatsWindowDays,
         shouldReject = in =>
           in.criteria.dailyMaxTimeoutPercent.contains(0.0) && in.timeoutInWindow(in.cache.lastDailyTimeoutAt)
@@ -115,7 +115,7 @@ private[recruitment] enum FigureCriterion(
   case MinDailyGamesFinished
       extends FigureCriterion(
         reason = RejectionReason.DailyMinGamesFinished,
-        liveIn = Some(FigureSource.DailyStats),
+        liveIn = Some(FigureSource.DailyArchives),
         stalenessDays = FigureStalenessDays,
         shouldReject = in =>
           in.criteria.dailyMinGamesFinished.exists(min => in.cache.dailyGamesFinished.exists(_ < min))
