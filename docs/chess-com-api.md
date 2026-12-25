@@ -251,6 +251,7 @@ What draws a 429 is the rate of requests, not how many are in flight, and the ra
 - **April 2026:** at 8 requests in flight, sending one every 50 or 60 ms drew 429s. Every 75 ms drew none, except in one session that overlapped another.
 - **2026-05-13 to 2026-12-18:** none in 4.7M requests, at up to 20 in flight, 75 ms apart (about 13 a second at most).
 - **2026-12-20:** 13% refused at about 9 a second, with about 8 a second getting through. The next two bursts, on the 20th and 21st, drew them within a minute.
+- **2026-12-22 to 2026-12-25:** 1.5% refused at 80 ms apart on the 22nd, then none in 97,331 requests at 120 ms apart ([#673](https://github.com/Sootopolis/ccas/issues/673)).
 
 Cloudflare sometimes answers with a challenge 403, which says nothing about the resource; other 403s are permanent ([0012](adr/0012-gate-based-adaptive-throttle.md)).
 
