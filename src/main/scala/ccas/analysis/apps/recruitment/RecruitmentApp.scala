@@ -121,7 +121,7 @@ object RecruitmentApp {
           client.get[ApiClubMatches](ApiClubMatches.getUrl(fresh))
         }
       targetMatchIds = (clubMatches.registered.map(_.`@id`) ++ clubMatches.inProgress.map(_.`@id`)).toSet
-      _ <- writeClubMatchRef(client, clubId, effectiveSlug, clubMatches).ignore
+      _ <- RefHelpers.storeClubRefIfMissing(client, apiClub, clubMatches)
 
       formerMemberIds <-
         if (criteria.excludeFormerMembers) formerMembersOf(clubId)
@@ -537,23 +537,4 @@ object RecruitmentApp {
       rejections = rejections,
       sources = sources
     )
-
-  // --- Match ref writing ---
-
-  private def writeClubMatchRef(
-    client: ChessComClient,
-    clubId: ClubId,
-    clubSlug: ClubSlug,
-    clubMatches: ApiClubMatches
-  ): RIO[PostgresClient, Unit] =
-    ZIO.whenZIODiscard(ClubMatchRef.findOrInfer(clubId).map(_.isEmpty)) {
-      ZIO.foreachDiscard(clubMatches.finished.headOption) { m =>
-        val parsed = RefHelpers.parseMatchUrl(m.`@id`)
-        RefHelpers.fetchTeamMatchTeamsOptional(client, parsed.matchId, parsed.isLive).flatMap { teamsOption =>
-          ZIO.foreachDiscard(teamsOption.flatMap(_.findClubIsTeam1(clubSlug))) { isTeam1 =>
-            ClubMatchRef.upsert(ClubMatchRef(clubId, parsed.matchId, parsed.isLive, isTeam1)).unit
-          }
-        }
-      }
-    }
 }

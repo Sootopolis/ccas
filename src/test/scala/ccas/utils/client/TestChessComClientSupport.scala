@@ -187,6 +187,18 @@ object TestChessComClientSupport {
       makeClient(_ => ZIO.succeed(Response(status = Status.NotFound))).provideSomeLayer(Scope.default).map(_._1)
     }
 
+  /** [[fakeClient]], with the path of every request made, in order. */
+  def recordingClient(
+    routes: Routes[Any, Response]
+  ): RIO[PostgresClient & BodyStore, (ChessComClient, Ref[List[String]])] =
+    for {
+      asked <- Ref.make(List.empty[String])
+      recording = Routes(Method.GET / trailing -> handler { (_: Path, request: Request) =>
+        asked.update(_ :+ request.url.path.encode) *> ZIO.scoped(routes.runZIO(request))
+      })
+      client <- fakeClient(recording)
+    } yield (client, asked)
+
   /** Build a [[ChessComClient]] backed by in-memory [[Routes]] instead of a real HTTP connection. Eliminates the
     * boilerplate of creating ThrottleRefs, a ZClient.Driver, and wiring them together that was previously duplicated
     * across test files.

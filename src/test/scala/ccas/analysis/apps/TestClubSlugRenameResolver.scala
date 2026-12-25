@@ -3,8 +3,8 @@ package ccas.analysis.apps
 import java.time.Instant
 
 import com.augustnagro.magnum.sql
-import zio.RIO
-import zio.http.{handler, long, Method, Request, Response, Routes}
+import zio.{RIO, ZEnvironment, ZIO}
+import zio.http.{handler, long, string, Method, Request, Response, Routes}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
@@ -40,6 +40,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
       tierCSkipsAdminHoldingNoName,
       tierCSkipsClosedAdminUsername,
       tierCSkipsSlugsAlreadyKnownToDb,
+      tierCFindsANameRecordedMeanwhile,
       tierCAdvancesPastAdminWhose404s,
       tierCNoOpWithoutHint
     ),
@@ -302,6 +303,31 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
         client <- fakeChessComClient(responses)
         result <- ClubSlugRenameResolver.resolveAndPersist(client, staleSlug, Some(targetClubId))
       } yield assertTrue(result.exists(_.slug == freshSlug))
+    }
+
+  // Two clubs that swap names and are refreshed together: each one's refresh records the other's new name.
+  private def tierCFindsANameRecordedMeanwhile =
+    test("Tier C: the club's new name is found though another job records it during the look-up") {
+      val clubId              = ClubId(901_020)
+      val adminId             = PlayerId(901_021)
+      def named(slug: String) = Club(clubId, t0, ClubSlug(slug), "Swapped", None, None, None)
+      for {
+        pgClient <- ZIO.service[PostgresClient]
+        _        <- Club.upsert(named("before-swap"))
+        _        <- insertPlayer(adminId, "swap-admin")
+        _        <- insertAdmin(clubId, adminId)
+        routes = Routes(
+          Method.GET / "pub" / "player" / string("username") / "clubs" -> handler { (_: String, _: Request) =>
+            Club.upsert(named("after-swap")).provideEnvironment(ZEnvironment(pgClient)).orDie
+              .as(Response.json(apiPlayerClubsJson(List("after-swap"))))
+          },
+          Method.GET / "pub" / "club" / string("slug") -> handler { (slug: String, _: Request) =>
+            Response.json(apiClubJson(ClubId.unwrap(clubId), slug))
+          }
+        )
+        client <- TestChessComClientSupport.fakeClient(routes)
+        found  <- ClubSlugRenameResolver.resolveAndPersist(client, ClubSlug("before-swap"), Some(clubId))
+      } yield assertTrue(found.exists(_.slug == ClubSlug("after-swap")))
     }
 
   private def tierCAdvancesPastAdminWhose404s =

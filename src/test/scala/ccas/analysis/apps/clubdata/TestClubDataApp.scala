@@ -12,6 +12,7 @@ import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
   apiClubJson,
   apiClubMatchesJson,
   apiDailyMatchJson,
+  apiPlayerClubsJson,
   apiPlayerJson,
   emptyClubMatchesJson
 }
@@ -31,6 +32,7 @@ object TestClubDataApp extends ZIOSpecDefault {
   override def spec: Spec[Any, Throwable] = suite("TestClubDataApp")(
     suiteRefreshClub,
     suiteLatestMatchDate,
+    suiteUnconfirmedName,
     suiteNetworkOutage,
     suiteRefreshNamed,
     suiteResolveAndPersistAdmins
@@ -99,6 +101,7 @@ object TestClubDataApp extends ZIOSpecDefault {
       }
     } yield ()
 
+  /** A club with no `club/<slug>/matches` in `responses` gets `clubMatches` as its match list. */
   private def fakeClient(
     responses: Map[String, String],
     profileFailureStatus: Status = Status.NotFound,
@@ -106,12 +109,32 @@ object TestClubDataApp extends ZIOSpecDefault {
     clubMatches: String = emptyClubMatchesJson,
     matchesFailure: Option[(Status, String)] = None,
     playerFailures: Map[String, (Status, String)] = Map.empty
-  ): RIO[PostgresClient & BodyStore, ChessComClient] = {
-    val routes: Routes[Any, Response] = Routes(
-      Method.GET / "pub" / "club" / string("slug") / "matches" -> handler { (_: String, _: Request) =>
+  ): RIO[PostgresClient & BodyStore, ChessComClient] =
+    TestChessComClientSupport.fakeClient(
+      clubRoutes(responses, profileFailureStatus, profileFailureBody, clubMatches, matchesFailure, playerFailures)
+    )
+
+  private def recordingClient(
+    responses: Map[String, String],
+    profileFailureStatus: Status
+  ): RIO[PostgresClient & BodyStore, (ChessComClient, Ref[List[String]])] =
+    TestChessComClientSupport.recordingClient(
+      clubRoutes(responses, profileFailureStatus, reportedNotFoundBody, emptyClubMatchesJson, None, Map.empty)
+    )
+
+  private def clubRoutes(
+    responses: Map[String, String],
+    profileFailureStatus: Status,
+    profileFailureBody: String,
+    clubMatches: String,
+    matchesFailure: Option[(Status, String)],
+    playerFailures: Map[String, (Status, String)]
+  ): Routes[Any, Response] =
+    Routes(
+      Method.GET / "pub" / "club" / string("slug") / "matches" -> handler { (slug: String, _: Request) =>
         matchesFailure match {
           case Some((status, body)) => Response.json(body).copy(status = status)
-          case None                 => Response.json(clubMatches)
+          case None                 => Response.json(responses.getOrElse(s"club/$slug/matches", clubMatches))
         }
       },
       Method.GET / "pub" / "club" / string("slug") -> handler { (slug: String, _: Request) =>
@@ -126,6 +149,10 @@ object TestClubDataApp extends ZIOSpecDefault {
           case None       => Response.json(reportedNotFoundBody).copy(status = Status.NotFound)
         }
       },
+      Method.GET / "pub" / "player" / string("username") / "clubs" -> handler { (username: String, _: Request) =>
+        responses.get(s"player/$username/clubs")
+          .fold(Response.json(reportedNotFoundBody).copy(status = Status.NotFound))(Response.json(_))
+      },
       Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
         playerFailures.get(username) match {
           case Some((status, body)) => Response.json(body).copy(status = status)
@@ -135,8 +162,6 @@ object TestClubDataApp extends ZIOSpecDefault {
         }
       }
     )
-    TestChessComClientSupport.fakeClient(routes)
-  }
 
   // Every club, counted as it went, without the job's verdict on a run that refreshed none.
   private def runRefresh(client: ChessComClient): RIO[ProgressDisplay & PostgresClient, ClubDataApp.RefreshResult] =
@@ -549,6 +574,137 @@ object TestClubDataApp extends ZIOSpecDefault {
   )
 
   // ==========================================================================
+  // Suite: a match list is only read under a name the club's profile has confirmed (#727)
+  // ==========================================================================
+
+  private val listMatchId = 9_999_003L
+  private val listAdminId = PlayerId(9330)
+  private val listAdmin   = Username.wrap("list-admin")
+
+  /** A match list whose one match, against another club, started at `TestTimes.t0`, and that match's page. */
+  private def listOf(slug: ClubSlug): Map[String, String] = Map(
+    s"club/${slug.value}/matches" -> apiClubMatchesJson(finishedIds = List(listMatchId)),
+    s"match/$listMatchId" -> apiDailyMatchJson(
+      matchId = listMatchId,
+      team1Club = "opponent-club",
+      team2Club = slug.value,
+      team1Players = List(("alice", 1)),
+      team2Players = List(("bob", 1))
+    )
+  )
+
+  // An admin is what finds a new name for a club that has no match ref.
+  private val seedClubWithAdmin: RIO[PostgresClient, Unit] =
+    for {
+      _ <- clearTables *> TestDbCleanup.clearApiCache
+      _ <- seedClub(stuckClubId, oldSlug)
+      _ <- seedPlayer(listAdminId, listAdmin)
+      _ <- ClubAdmin.replaceForClub(stuckClubId, Set(listAdminId))
+    } yield ()
+
+  private def suiteUnconfirmedName = suite("a club's match list and its name")(
+    test("a name another club has taken gives this club neither that club's match date nor a ref to its match") {
+      for {
+        _      <- clearTables *> TestDbCleanup.clearApiCache
+        _      <- seedClub(stuckClubId, oldSlug)
+        client <- fakeClient(listOf(oldSlug) + profileOf(otherClubId, oldSlug))
+        _      <- runRefresh(client)
+        club   <- Club.selectId(stuckClubId)
+        ref    <- ClubMatchRef.selectId(stuckClubId)
+        holder <- ClubName.selectCurrentHolder(oldSlug)
+      } yield assertTrue(
+        club.exists(_.latestMatchAt.isEmpty),
+        ref.isEmpty,
+        holder.exists(_.clubId == otherClubId)
+      )
+    },
+    test("a renamed club is dated and given a match ref under its new name, on the sweep that finds it") {
+      val responses = listOf(newSlug) + profileOf(stuckClubId, newSlug) +
+        (s"player/${listAdmin.value}/clubs" -> apiPlayerClubsJson(List(newSlug.value)))
+      for {
+        _      <- seedClubWithAdmin
+        client <- fakeClient(responses)
+        _      <- runRefresh(client)
+        club   <- Club.selectId(stuckClubId)
+        ref    <- ClubMatchRef.selectId(stuckClubId)
+      } yield assertTrue(
+        club.exists(_.slug == newSlug),
+        club.exists(_.latestMatchAt.contains(TestTimes.t0)),
+        ref.contains(ClubMatchRef(stuckClubId, ClubMatchId(listMatchId), isLive = false, isTeam1 = false))
+      )
+    },
+    test("two clubs that swapped names are each found and dated under the other's old one, in one sweep") {
+      val swappedAdminId = PlayerId(9331)
+      val swappedAdmin   = Username.wrap("swapped-admin")
+      val responses = Map(
+        profileOf(otherClubId, oldSlug),
+        profileOf(stuckClubId, otherSlug),
+        s"club/${oldSlug.value}/matches"      -> apiClubMatchesJson(finishedIds = List(listMatchId)),
+        s"club/${otherSlug.value}/matches"    -> apiClubMatchesJson(inProgressIds = List(listMatchId + 1)),
+        s"player/${listAdmin.value}/clubs"    -> apiPlayerClubsJson(List(otherSlug.value)),
+        s"player/${swappedAdmin.value}/clubs" -> apiPlayerClubsJson(List(oldSlug.value))
+      )
+      for {
+        _      <- seedClubWithAdmin
+        _      <- seedClub(otherClubId, otherSlug)
+        _      <- seedPlayer(swappedAdminId, swappedAdmin)
+        _      <- ClubAdmin.replaceForClub(otherClubId, Set(swappedAdminId))
+        client <- fakeClient(responses)
+        result <- runRefresh(client)
+        stuck  <- Club.selectId(stuckClubId)
+        other  <- Club.selectId(otherClubId)
+        names  <- ClubName.selectCurrentName(stuckClubId) <&> ClubName.selectCurrentName(otherClubId)
+      } yield assertTrue(
+        result.clubsRefreshed == 2,
+        names == (Some(otherSlug), Some(oldSlug)),
+        stuck.exists(_.latestMatchAt.contains(TestTimes.t1)),
+        other.exists(_.latestMatchAt.contains(TestTimes.t0))
+      )
+    },
+    test("a club whose profile fails keeps its date, and its match list is not read") {
+      for {
+        _         <- clearTables *> TestDbCleanup.clearApiCache
+        _         <- seedClub(stuckClubId, oldSlug)
+        _         <- Club.updateLatestMatchAt(stuckClubId, Some(seedMatchStart))
+        recording <- recordingClient(listOf(oldSlug), Status.InternalServerError)
+        (client, asked) = recording
+        result <- runRefresh(client)
+        club   <- Club.selectId(stuckClubId)
+        paths  <- asked.get
+      } yield assertTrue(
+        result.clubsFailed == 1,
+        club.exists(_.latestMatchAt.contains(seedMatchStart)),
+        paths == List(profilePath)
+      )
+    },
+    test("a club whose profile fails is still dated by a later match we store") {
+      for {
+        _      <- clearTables *> TestDbCleanup.clearApiCache
+        _      <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = true, withExplicitRef = false)
+        _      <- Club.updateLatestMatchAt(stuckClubId, Some(seedCreated))
+        client <- fakeClient(responses = Map.empty, profileFailureStatus = Status.InternalServerError)
+        result <- runRefresh(client)
+        club   <- Club.selectId(stuckClubId)
+      } yield assertTrue(result.clubsFailed == 1, club.exists(_.latestMatchAt.contains(seedMatchStart)))
+    },
+    test("a missing club's new name is looked for once a sweep") {
+      for {
+        _ <- seedClubWithAdmin
+        recording <- recordingClient(
+          Map(s"player/${listAdmin.value}/clubs" -> apiPlayerClubsJson(Nil)),
+          Status.NotFound
+        )
+        (client, asked) = recording
+        result <- runRefresh(client)
+        paths  <- asked.get
+      } yield assertTrue(
+        result.clubsNotFound == 1,
+        paths == List(profilePath, s"/pub/player/${listAdmin.value}/clubs")
+      )
+    }
+  )
+
+  // ==========================================================================
   // Suite: network outage
   // ==========================================================================
 
@@ -618,13 +774,11 @@ object TestClubDataApp extends ZIOSpecDefault {
         } yield assertTrue(isOutage(exit), !refreshed, admins == Set(oldAdminId)).label(path)
       }.map(_.reduce(_ && _))
     },
-    // Three clubs reach six URLs, a match list and a profile each: the fifth to answer 5xx is an outage (#579).
+    // Each club asks for its profile alone once that fails, and the fifth URL to answer 5xx is an outage (#579).
     test("a Chess.com 5xx outage stops the sweep rather than counting every club failed") {
       for {
         _      <- clearTables *> TestDbCleanup.clearApiCache
-        _      <- seedClub(stuckClubId, oldSlug)
-        _      <- seedClub(otherClubId, otherSlug)
-        _      <- seedClub(thirdClubId, thirdSlug)
+        _      <- ZIO.foreachDiscard(1 to 5)(n => seedClub(ClubId(9020L + n), ClubSlug(s"failing-club-$n")))
         exit   <- ZIO.scoped(serverErrorClient.flatMap(runRefresh(_))).exit
         logged <- ZTestLogger.logOutput.map(_.map(_.message()))
       } yield assertTrue(
@@ -633,9 +787,6 @@ object TestClubDataApp extends ZIOSpecDefault {
       )
     }
   ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
-
-  private val thirdClubId = ClubId(9020)
-  private val thirdSlug   = ClubSlug("third-club")
 
   // ==========================================================================
   // Suite: refreshNamed
@@ -716,6 +867,45 @@ object TestClubDataApp extends ZIOSpecDefault {
         name     <- ClubName.selectCurrentName(stuckClubId)
         named    <- isRefreshed(stuckClubId)
       } yield assertTrue(nameless.isEmpty, name.contains(newSlug), named)
+    },
+    test("a club that holds no name is found under its new one, though its old name's profile fails") {
+      val matchJson = apiDailyMatchJson(
+        matchId = ClubMatchId.unwrap(refMatchId),
+        team1Club = newSlug.value,
+        team2Club = "opponent-club",
+        team1Players = List(("alice", 1)),
+        team2Players = List(("bob", 1))
+      )
+      val responses = Map(profileOf(stuckClubId, newSlug), s"match/${ClubMatchId.unwrap(refMatchId)}" -> matchJson)
+      for {
+        _      <- clearTables
+        _      <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = true, withExplicitRef = false)
+        _      <- seedClub(otherClubId, oldSlug) // takes the name
+        client <- fakeClient(responses, profileFailureStatus = Status.InternalServerError)
+        _      <- runNamed(client, None)(ClubQuery.ById(stuckClubId))
+        name   <- ClubName.selectCurrentName(stuckClubId)
+      } yield assertTrue(name.contains(newSlug))
+    },
+    test("a club that holds no name and has no new one is not found, though its old name's profile is an error page") {
+      for {
+        _      <- clearTables
+        _      <- seedClub(stuckClubId, oldSlug)
+        _      <- seedClub(otherClubId, oldSlug) // takes the name
+        client <- fakeClient(responses = Map.empty, profileFailureBody = transientNotFoundBody)
+        result <- runNamed(client, None)(ClubQuery.ById(stuckClubId)).either
+      } yield assertTrue(result.left.exists(_.getMessage == "No club was refreshed: 0 failed, 1 not found"))
+    },
+    test("a club that gets its old name back is found under it") {
+      for {
+        _        <- clearTables
+        _        <- seedClub(stuckClubId, oldSlug)
+        _        <- seedClub(otherClubId, oldSlug) // takes the name
+        nameless <- ClubName.selectCurrentName(stuckClubId)
+        client   <- fakeClient(Map(profileOf(stuckClubId, oldSlug)))
+        _        <- runNamed(client, None)(ClubQuery.ById(stuckClubId))
+        name     <- ClubName.selectCurrentName(stuckClubId)
+        named    <- isRefreshed(stuckClubId)
+      } yield assertTrue(nameless.isEmpty, name.contains(oldSlug), named)
     },
     test("two names for one club refresh it once, and the log says which is a former one") {
       for {

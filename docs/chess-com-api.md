@@ -70,7 +70,9 @@ Other timestamps checked show no such shift: games' `end_time` in archives and o
 
 A renamed club's old slug 404s, and may later answer for another club ([0016](adr/0016-identity-is-the-id-names-are-observations.md)). Chess.com can also answer a request under a slug it has normalised away, so take a club's current slug from the `@id` in the response, never from the slug requested.
 
-*Renames 2026-05-07 ([#23](https://github.com/Sootopolis/ccas/issues/23)); normalisation 2026-09-16 ([#254](https://github.com/Sootopolis/ccas/issues/254)).*
+A match page names its teams by the slugs they hold now, not those they played under, so a stored match finds a renamed club again. Two clubs can swap slugs, leaving neither old one to 404.
+
+*Renames 2026-05-07 ([#23](https://github.com/Sootopolis/ccas/issues/23)); normalisation 2026-09-16 ([#254](https://github.com/Sootopolis/ccas/issues/254)). Read 2026-12-25 ([#727](https://github.com/Sootopolis/ccas/issues/727)): match 1895227, played in January 2026 as "C.A. Nueva Chicago vs C.A Los Andes", gave its first team as `dartford-fc-2`, the slug that club had held since it swapped with another by 2026-09-27.*
 
 ### A player's club list names clubs by slug only
 
@@ -213,6 +215,10 @@ A body of the form `"X \"id\" not found."` reports that the thing does not exist
 On player profiles, the malfunction has not been seen: all 21 profile 404s in the 30 days of `api_fetch_failure` to 2026-12-09 were reported ones, so rename recovery fails on an unreported one rather than reading it as absence ([0010](adr/0010-rename-recovery-for-usernames-and-club-slugs.md), superseded in part).
 
 *2026-12-09 ([#593](https://github.com/Sootopolis/ccas/issues/593)).*
+
+On club profiles it comes and goes: production recorded none in the 30 days to 2026-12-25, when every profile 404 was a reported one.
+
+*2026-12-25 ([#727](https://github.com/Sootopolis/ccas/issues/727)).*
 
 ### A 404 is not permanent
 
