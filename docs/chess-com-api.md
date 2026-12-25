@@ -114,15 +114,21 @@ For a match's games and results, prefer the players' game archives. How long the
 
 ### A cancelled match reports itself finished
 
-A cancelled match that still answers has `status: finished`, so `finished` does not mean the match was played. What marks one is that nobody did: no player on either side has a `board` or a game result, and both teams score 0. Either of those alone is too little to act on, since reading a played match as cancelled deletes its boards. Many cancelled matches 404 instead, and a high count of those is expected noise, not an outage.
+A cancelled match that still answers has `status: finished`, so `finished` does not mean the match was played. What marks one is that nobody did: no player on either side has a `board` or a game result, and both teams score 0. Either of those alone is too little to act on, since reading a played match as cancelled deletes its boards. A club's match list shows neither: there a cancelled match has its planned `start_time` and `result: draw`, like a drawn one. Many cancelled matches 404 instead, and a high count of those is expected noise, not an outage.
 
-*Shape 2026-03-24; 404s recorded by 2026-08-12 ([#208](https://github.com/Sootopolis/ccas/pull/208)). Marker measured 2026-11-03 ([#416](https://github.com/Sootopolis/ccas/issues/416)): all 172 finished daily matches stored without boards answered this way, one with no players at all, and none of 100 random matches stored with boards did.*
+*Shape 2026-03-24; 404s recorded by 2026-08-12 ([#208](https://github.com/Sootopolis/ccas/pull/208)). Marker measured 2026-11-03 ([#416](https://github.com/Sootopolis/ccas/issues/416)): all 172 finished daily matches stored without boards answered this way, one with no players at all, and none of 100 random matches stored with boards did. List entries read 2026-12-25 ([#691](https://github.com/Sootopolis/ccas/issues/691)): eight cancelled matches, all alike.*
 
 ### A club's match list holds only its latest 500 finished daily matches
 
 `/pub/club/{slug}/matches` lists every match in progress or registering, but under `finished` only the 500 most recent daily matches, plus its live ones. For a club playing a few dozen matches a year that reaches back to its founding; for one playing hundreds it reaches back a year or so. Players' own match lists reach years further, so a busy club's older matches are found only through them.
 
 *Observed 2026-10-17: devon-chess's 500 reached 2009, the-great-british-empire's only January 2025, against 11,021 of its matches found through players' lists back to its founding in 2013.*
+
+### A match can stay in registration for years
+
+A match that never starts can stay under `registered` in its clubs' match lists, with `status: registration` on its own page, long after a club it is listed for stopped playing. The list and the page may give it no start time, or a planned one long past. So never take a registration as a sign that a club is active, nor its planned start as a start.
+
+*Observed 2026-12-24 ([#691](https://github.com/Sootopolis/ccas/issues/691)): of 53 clubs with a match in registration, among those ClubData had left undated, 31 had last started a match over a year before. `teens-of-chess` last started one in October 2011 and still listed match 7268; `team-ivano-frankivsk` listed live matches planned for April 2020.*
 
 ### A player's match list has no dates
 

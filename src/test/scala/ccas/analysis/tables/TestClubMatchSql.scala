@@ -17,7 +17,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
     testClubMatchUpsert,
     testClubMatchUpsertUpdate,
     testClubMatchSelectMatchIdsForClub,
-    testClubMatchSelectLatestActivity,
+    testClubMatchSelectLatestStart,
     testClubMatchSelectStaleForClub,
     testClubMatchSelectActiveForClub,
     testClubMatchSelectSettledForClub,
@@ -151,13 +151,12 @@ object TestClubMatchSql extends ZIOSpecDefault {
     )
   }
 
-  private def testClubMatchSelectLatestActivity =
+  private def testClubMatchSelectLatestStart =
     test(
-      "selectLatestActivityForClub returns max start_time across all matches; a Registration match counts as the " +
-        "instant given"
+      "selectLatestStartForClub returns the latest start, not one only planned for a match in registration or aborted"
     ) {
       // Its own clubs and matches, so it reads nothing an earlier test wrote. Club C plays a finished match against D
-      // (t0) and one in progress (t1); a Registration match for D then counts as active at `now`.
+      // (t0) and one in progress (t1); D also has one in registration and one aborted, each with a planned start.
       val clubC = clubA.copy(clubId = ClubId(320), slug = ClubSlug("club-c"), name = "Club C")
       val clubD = clubB.copy(clubId = ClubId(321), slug = ClubSlug("club-d"), name = "Club D")
       val finished = matchFinished.copy(
@@ -169,25 +168,26 @@ object TestClubMatchSql extends ZIOSpecDefault {
       val registered = matchFinished.copy(
         matchId = ClubMatchId(1103),
         status = ClubMatchStatus.Registration,
-        startTime = None,
+        startTime = Some(Times.t4),
         endTime = None,
         team1ClubIdOption = Some(clubD.clubId),
         team2ClubIdOption = None
       )
-      val now = Times.t4
+      val aborted = registered.copy(
+        matchId = ClubMatchId(1104),
+        status = ClubMatchStatus.Aborted,
+        startTime = Some(Times.t3)
+      )
       for {
-        _            <- ZIO.foreachDiscard(List(clubC, clubD))(Club.upsert)
-        _            <- ZIO.foreachDiscard(List(finished, inProgress))(ClubMatch.upsert)
-        latestCNoReg <- ClubMatch.selectLatestActivityForClub(clubC.clubId, now)
-        latestDNoReg <- ClubMatch.selectLatestActivityForClub(clubD.clubId, now)
-        _            <- ClubMatch.upsert(registered)
-        latestDReg   <- ClubMatch.selectLatestActivityForClub(clubD.clubId, now)
-        latestNone   <- ClubMatch.selectLatestActivityForClub(ClubId(999), now)
-        _            <- connectZIO(sql"DELETE FROM club_match WHERE match_id IN (1101, 1102, 1103)".update.run())
+        _          <- ZIO.foreachDiscard(List(clubC, clubD))(Club.upsert)
+        _          <- ZIO.foreachDiscard(List(finished, inProgress, registered, aborted))(ClubMatch.upsert)
+        latestC    <- ClubMatch.selectLatestStartForClub(clubC.clubId)
+        latestD    <- ClubMatch.selectLatestStartForClub(clubD.clubId)
+        latestNone <- ClubMatch.selectLatestStartForClub(ClubId(999))
+        _          <- connectZIO(sql"DELETE FROM club_match WHERE match_id IN (1101, 1102, 1103, 1104)".update.run())
       } yield assertTrue(
-        latestCNoReg.contains(Times.t1),
-        latestDNoReg.contains(Times.t0),
-        latestDReg.contains(now),
+        latestC.contains(Times.t1),
+        latestD.contains(Times.t0),
         latestNone.isEmpty
       )
     }

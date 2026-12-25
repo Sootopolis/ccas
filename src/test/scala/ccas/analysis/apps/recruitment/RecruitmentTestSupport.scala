@@ -92,7 +92,8 @@ object RecruitmentTestSupport {
 
   def apiClubMatchesJson(
     registeredIds: List[String] = Nil,
-    finishedIds: List[Long] = Nil
+    finishedIds: List[Long] = Nil,
+    inProgressIds: List[Long] = Nil
   ): String = {
     val regs = registeredIds.map { id =>
       s"""{"name": "match", "@id": "$id", "opponent": "https://api.chess.com/pub/club/other", "time_class": "daily"}"""
@@ -100,7 +101,12 @@ object RecruitmentTestSupport {
     val finished = finishedIds.map { matchId =>
       s"""{"name": "Match $matchId", "@id": "https://api.chess.com/pub/match/$matchId", "opponent": "https://api.chess.com/pub/club/other", "time_class": "daily", "start_time": ${TestTimes.t0.getEpochSecond}, "result": "win"}"""
     }
-    s"""{"finished": [${finished.mkString(",")}], "in_progress": [], "registered": [${regs.mkString(",")}]}"""
+    val inProgress = inProgressIds.map { matchId =>
+      s"""{"name": "Match $matchId", "@id": "https://api.chess.com/pub/match/$matchId", "opponent": "https://api.chess.com/pub/club/other", "time_class": "daily", "start_time": ${TestTimes.t1.getEpochSecond}}"""
+    }
+    s"""{"finished": [${finished.mkString(",")}], "in_progress": [${inProgress.mkString(
+        ","
+      )}], "registered": [${regs.mkString(",")}]}"""
   }
 
   def apiPlayerMatchesJson(registeredIds: List[String] = Nil): String = {

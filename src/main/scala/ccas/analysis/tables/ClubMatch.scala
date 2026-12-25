@@ -101,15 +101,14 @@ object ClubMatch {
         .query[ClubMatchId].run().toSet
     }
 
-  /** Returns the most recent activity timestamp for the club across all its known matches. Registered matches count as
-    * active at `now` because both clubs have signed up but the match hasn't started; in-progress and finished matches
-    * use their `start_time`. Returns `None` if there are no matches in our DB for this club.
+  /** When the latest match we store for the club started. One in registration or aborted doesn't count, as its
+    * `start_time` may be a planned start that never came.
     */
-  def selectLatestActivityForClub(clubId: ClubId, now: Instant): ZIO[PostgresClient, SQLException, Option[Instant]] =
+  def selectLatestStartForClub(clubId: ClubId): ZIO[PostgresClient, SQLException, Option[Instant]] =
     connectZIO {
-      sql"""SELECT MAX(CASE WHEN status = 'Registration' THEN $now ELSE start_time END)
-            FROM club_match
-            WHERE team1_club_id = $clubId OR team2_club_id = $clubId"""
+      sql"""SELECT MAX(start_time) FROM club_match
+            WHERE (team1_club_id = $clubId OR team2_club_id = $clubId)
+            AND status NOT IN ('Registration', 'Aborted')"""
         .query[Option[Instant]].run().headOption.flatten
     }
 

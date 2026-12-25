@@ -1,8 +1,8 @@
 package ccas.analysis.apps.clubdata
 
-import java.time.{Duration, Instant}
+import java.time.Duration
 
-import zio.{Clock, NonEmptyChunk, Ref, RIO, Task, URIO, ZIO}
+import zio.{Clock, NonEmptyChunk, Ref, RIO, URIO, ZIO}
 
 import ccas.analysis.apps.{withClubSlugRenameRecovery, ClubQuery, ClubResolution, ClubSlugRenameResolver}
 import ccas.analysis.apps.ClubSlugRenameResolver.ResolvedClub
@@ -249,7 +249,7 @@ object ClubDataApp {
       .sorted
       .map(name => s"  $prefix $name")
 
-  /** Refreshes `club.latest_match_at` using a tiered strategy to minimise API calls:
+  /** Refreshes `club.latest_match_at`, when its latest match started, using a tiered strategy to minimise API calls:
     *   1. If the cached value on `club` is fresher than [[ClubAdmin.ApiSkipThreshold]], trust it and do nothing.
     *   2. Otherwise scan our `club_match` table — it's biased towards matches against our home clubs but cheap. If it
     *      shows a match within the skip threshold, store that and stop.
@@ -267,7 +267,7 @@ object ClubDataApp {
     val skipCutoff        = now.minus(ClubAdmin.ApiSkipThreshold)
     val cachedFreshEnough = club.latestMatchAt.exists(_.isAfter(skipCutoff))
     ZIO.whenDiscard(!cachedFreshEnough) {
-      ClubMatch.selectLatestActivityForClub(club.clubId, now).flatMap { dbLatest =>
+      ClubMatch.selectLatestStartForClub(club.clubId).flatMap { dbLatest =>
         val dbFreshEnough = dbLatest.exists(_.isAfter(skipCutoff))
         if (dbFreshEnough) Club.updateLatestMatchAt(club.clubId, dbLatest).unit
         else {
@@ -275,11 +275,7 @@ object ClubDataApp {
             // A club that holds no name has nothing to fetch the listing under, so the API tier is skipped for it and
             // the profile fetch that follows is what looks for the name it answers to now.
             matchesOption <- ZIO.foreach(currentNameOption)(fetchMatches(client, club.clubId, _)).map(_.flatten)
-            // `matchesOption` is None on an unchanged listing as well as on a failure short of an outage (see
-            // `fetchClubMatches`): the DB-vs-cached reconciliation below still runs, but the API-derived timestamp
-            // and the opportunistic ref population are skipped by design when nothing changed.
-            apiLatest = matchesOption.flatMap(latestTimestamp(_, now))
-            combined  = List(club.latestMatchAt, dbLatest, apiLatest).flatten.maxOption
+            combined = List(club.latestMatchAt, dbLatest, matchesOption.flatMap(_.latestStart)).flatten.maxOption
             _ <- ZIO.whenDiscard(combined != club.latestMatchAt)(Club.updateLatestMatchAt(club.clubId, combined))
             _ <- ZIO.foreachDiscard(matchesOption.zip(currentNameOption)) { case (matches, slug) =>
               tryPopulateClubMatchRef(client, club.clubId, slug, matches)
@@ -295,38 +291,16 @@ object ClubDataApp {
     clubId: ClubId,
     slug: ClubSlug
   ): RIO[PostgresClient, Option[ApiClubMatches]] =
-    fetchClubMatches(client, slug)
-      .withClubSlugRenameRecovery(client, slug, Some(clubId))(fresh => fetchClubMatches(client, fresh))
+    client
+      .get[ApiClubMatches](ApiClubMatches.getUrl(slug))
+      .withClubSlugRenameRecovery(client, slug, Some(clubId)) { fresh =>
+        client.get[ApiClubMatches](ApiClubMatches.getUrl(fresh))
+      }
+      .asSome
       .catchAll {
         case _: ReportedNotFound => ZIO.none // the profile step that follows reports a club that has gone
         case error               => ZIO.logInfo(s"Match fetch failed for $slug: ${error.safeMessage}").as(None)
       }
-
-  /** Fetches the club's `/matches` listing, folding an unchanged cache result (Fresh / 304-revalidated / byte-identical
-    * 200) to `None` so the caller skips the `SELECT body` Neon read — the #190 egress cut. The row stays cached, so the
-    * 304 still spares Chess.com's bandwidth; only our metered read is dropped.
-    *
-    * Deliberate consequence at the callsite: an unchanged listing yields no API-derived timestamp and no opportunistic
-    * `ClubMatchRef` population. A club with registered / in-progress matches is therefore no longer re-stamped
-    * `latestMatchAt = now`, so once its stamp ages past `ApiSkipThreshold` (180d) *and* the listing stays byte-stable,
-    * it revalidates (a cheap 304, no egress) each sweep instead of being gate-skipped. That is the intended trade —
-    * unmetered Chess.com revalidation over metered Neon egress, same as the rest of #190. Active clubs play matches
-    * within 180d, hit the `Changed` branch, and re-stamp normally, so only stalled registered matches see the extra
-    * 304s. `RefApp` stays the primary `ClubMatchRef` populator, so the skipped opportunistic write is backfilled there.
-    */
-  private def fetchClubMatches(client: ChessComClient, clubSlug: ClubSlug): Task[Option[ApiClubMatches]] =
-    client
-      .getResult[ApiClubMatches](ApiClubMatches.getUrl(clubSlug))
-      .flatMap(_.foldPresentZIO(_ => ZIO.none, changed => ZIO.some(changed.value)))
-
-  /** Returns the most recent activity timestamp: `now` if any registered match exists (signalling current activity),
-    * otherwise the max `start_time` across in-progress and finished matches.
-    */
-  private def latestTimestamp(matches: ApiClubMatches, now: Instant): Option[Instant] =
-    if (matches.registered.nonEmpty) Some(now)
-    else
-      (matches.inProgress.map(_.startTime) ++ matches.finished.map(_.startTime))
-        .map(Instant.ofEpochSecond).maxOption
 
   /** Opportunistically populates a `ClubMatchRef` for a club that doesn't have one yet, using already-fetched
     * `ApiClubMatches` data. Failures short of an outage are silently caught — RefApp will pick up any missed clubs on
