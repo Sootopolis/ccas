@@ -10,9 +10,9 @@ import RefUtils.*
 import ccas.analysis.apps.{ClubSlugRenameResolver, UsernameRenameResolver}
 import ccas.analysis.apps.ref.RefHelpers.parseMatchUrl
 import ccas.analysis.tables.*
-import ccas.api.club.ApiClubMatches
+import ccas.api.club.{ApiClub, ApiClubMatches}
 import ccas.api.clubmatch.TeamMatchTeams
-import ccas.api.misc.subtypes.{ClubMatchId, ClubSlug, PlayerId, TournamentSlug, Username}
+import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, TournamentSlug, Username}
 import ccas.api.player.{ApiPlayer, ApiPlayerMatches, ApiPlayerTournaments}
 import ccas.api.player.ApiPlayerMatches.ApiPlayerMatch
 import ccas.api.tournament.ApiTournamentRound
@@ -269,53 +269,89 @@ private[ref] object RefResolution {
             _ <- ZIO.logDebug(s"  ${club.slug}: resolved via DB")
           } yield true
         case None =>
-          ctx.client.getResult[ApiClubMatches](ApiClubMatches.getUrl(club.slug)).flatMap { result =>
-            def iterate(clubMatches: ApiClubMatches): RIO[ProgressDisplay & PostgresClient, Boolean] =
-              if (clubMatches.finished.isEmpty) {
-                skipClub(ctx, club, RefSkipReason.NoData, poolReadAt).as(false)
-              } else {
-                tryClubMatches(ctx, club, clubMatches.finished.toList).flatMap {
-                  case true  => ZIO.succeed(true)
-                  case false => skipClub(ctx, club, RefSkipReason.ResolutionFailed, poolReadAt).as(false)
-                }
-              }
-            unchangedGate(ctx, result, ClubRefSkip.selectId(club.clubId).map(_.map(_.reason))) { earlier =>
-              for {
-                _ <- ctx.clubMatchesUnchanged.update(_ + 1)
-                _ <- ZIO.logDebug(s"  ${club.slug}: club-matches unchanged, skipping candidate iteration")
-                _ <- skipClub(ctx, club, earlier, poolReadAt)
-              } yield false
-            }(iterate)
-          }
+          resolveClubFromList(ctx, club, confirmedOption = None, poolReadAt)
       }
-    } yield resolved).catchAll {
-      case e: ReportedNotFound =>
-        // Symmetric to `resolvePlayer` above (see `afterClubRecovery`).
-        ClubSlugRenameResolver.resolveAndPersist(ctx.client, club.slug, Some(club.clubId)).foldZIO(
-          error => skipClubOnError(ctx, club, poolReadAt, error),
-          recovered => afterClubRecovery(ctx, club, poolReadAt, e, recovered.map(_.slug))
-        )
-      case error => skipClubOnError(ctx, club, poolReadAt, error)
-    }
+    } yield resolved).catchAll(error => skipClubOnError(ctx, club, poolReadAt, error))
 
-  /** A rename found retries under the new slug; recursion ends because `resolveAndPersist` stored it, so a second 404
-    * for the club hits Tier A's `current.slug == staleSlug` case. None found is a NotFound skip.
+  /** Takes the club's ref from its match list. The list came by name, so the club's profile must confirm the name before
+    * a match on it is used: `confirmedOption` holds it when a rename search has just read it. A confirmed club is not
+    * looked for again, which is what ends the retry under a new name. An empty list is taken at its word, since
+    * confirming it would cost a request for each club without matches.
     */
-  private def afterClubRecovery(
+  private def resolveClubFromList(
     ctx: RefContext,
     club: UnresolvedClub,
-    poolReadAt: Instant,
-    notFound: ReportedNotFound,
-    freshOption: Option[ClubSlug]
+    confirmedOption: Option[ApiClub],
+    poolReadAt: Instant
+  ): RIO[ProgressDisplay & PostgresClient, Boolean] = {
+    // A skip made under the old name says nothing of the new one's list.
+    val priorSkip =
+      if (confirmedOption.isDefined) { ZIO.none }
+      else { ClubRefSkip.selectId(club.clubId).map(_.map(_.reason)) }
+    (for {
+      result <- ctx.client.getResult[ApiClubMatches](ApiClubMatches.getUrl(club.slug))
+      resolved <- unchangedGate(ctx, result, priorSkip) { earlier =>
+        for {
+          _ <- ctx.clubMatchesUnchanged.update(_ + 1)
+          _ <- ZIO.logDebug(s"  ${club.slug}: club-matches unchanged, skipping candidate iteration")
+          _ <- skipClub(ctx, club, earlier, poolReadAt)
+        } yield false
+      } { clubMatches =>
+        if (clubMatches.finished.isEmpty) { skipClub(ctx, club, RefSkipReason.NoData, poolReadAt).as(false) }
+        else { resolveFromMatches(ctx, club, confirmedOption, clubMatches.finished.toList, poolReadAt) }
+      }
+    } yield resolved).catchSome { case e: ReportedNotFound =>
+      // Only the list raises this: a profile reported missing is a `None` in `resolveFromMatches`.
+      val lookUp =
+        if (confirmedOption.isDefined) { ZIO.none }
+        else { ClubSlugRenameResolver.resolveAndPersist(ctx.client, club.slug, Some(club.clubId)) }
+      lookUp.flatMap(retryRenamed(ctx, club, _, s"404 — ${e.safeMessage}", poolReadAt))
+    }
+  }
+
+  private def resolveFromMatches(
+    ctx: RefContext,
+    club: UnresolvedClub,
+    confirmedOption: Option[ApiClub],
+    candidates: List[ApiClubMatches.ApiClubMatchFinished],
+    poolReadAt: Instant
+  ): RIO[ProgressDisplay & PostgresClient, Boolean] =
+    confirmedOption match {
+      case Some(apiClub) =>
+        tryClubMatches(ctx, apiClub, candidates).tap { found =>
+          ZIO.whenDiscard(!found)(skipClub(ctx, club, RefSkipReason.ResolutionFailed, poolReadAt))
+        }
+      case None =>
+        ClubSlugRenameResolver.followClub(ctx.client, club.clubId, club.slug).flatMap {
+          case Some(resolved) if resolved.slug == club.slug =>
+            resolveFromMatches(ctx, club, Some(resolved.api), candidates, poolReadAt)
+          case freshOption =>
+            retryRenamed(
+              ctx,
+              club,
+              freshOption,
+              "the club's profile is not under this name, and no new name was found",
+              poolReadAt
+            )
+        }
+    }
+
+  /** A new name found retries under it, and none found is a NotFound skip for the reason `ifNone`. */
+  private def retryRenamed(
+    ctx: RefContext,
+    club: UnresolvedClub,
+    freshOption: Option[ClubSlugRenameResolver.ResolvedClub],
+    ifNone: String,
+    poolReadAt: Instant
   ): RIO[ProgressDisplay & PostgresClient, Boolean] =
     freshOption match {
       case Some(fresh) =>
-        ZIO.logInfo(s"  ${club.slug}: slug rename recovered → $fresh; retrying resolution") *>
-          resolveClub(ctx, club.copy(slug = fresh), poolReadAt)
+        ZIO.logInfo(s"  ${club.slug}: slug rename recovered → ${fresh.slug}; retrying resolution") *>
+          resolveClubFromList(ctx, club.copy(slug = fresh.slug), Some(fresh.api), poolReadAt)
       case None =>
         for {
-          _ <- ZIO.logInfo(s"  ${club.slug}: 404 — ${notFound.safeMessage}")
-          _ <- skipClub(ctx, club, RefSkipReason.NotFound, poolReadAt, Some(notFound.safeMessage))
+          _ <- ZIO.logInfo(s"  ${club.slug}: $ifNone")
+          _ <- skipClub(ctx, club, RefSkipReason.NotFound, poolReadAt, Some(ifNone))
         } yield false
     }
 
@@ -335,7 +371,7 @@ private[ref] object RefResolution {
 
   private def tryClubMatches(
     ctx: RefContext,
-    club: UnresolvedClub,
+    club: ApiClub,
     candidates: List[ApiClubMatches.ApiClubMatchFinished]
   ): RIO[ProgressDisplay & PostgresClient, Boolean] =
     ZIO.foldLeft(candidates)(false) { (resolved, m) =>
@@ -345,7 +381,7 @@ private[ref] object RefResolution {
 
   private def tryOneClubMatch(
     ctx: RefContext,
-    club: UnresolvedClub,
+    club: ApiClub,
     m: ApiClubMatches.ApiClubMatchFinished
   ): RIO[PostgresClient, Boolean] = {
     val parsed = parseMatchUrl(m.`@id`)
@@ -356,10 +392,9 @@ private[ref] object RefResolution {
           error => ctx.recordFailedUrl(parsed.matchUrl, error).as(false),
           result =>
             onTeamMatchTeams(ctx, parsed.matchUrl, result, false) { teams =>
-              teams.findClubIsTeam1(club.slug) match {
+              RefHelpers.clubRef(club, parsed, teams) match {
                 case None => ZIO.succeed(false)
-                case Some(isTeam1) =>
-                  val ref = ClubMatchRef(club.clubId, parsed.matchId, parsed.isLive, isTeam1)
+                case Some(ref) =>
                   for {
                     _ <- withTransaction {
                       ClubMatchRef.upsert(ref) *> ClubRefSkip.deleteId(club.clubId)

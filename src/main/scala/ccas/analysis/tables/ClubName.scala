@@ -75,13 +75,14 @@ object ClubName {
       sql"SELECT slug FROM club_name WHERE club_id = $clubId AND until IS NULL".query[ClubSlug].run().headOption
     }
 
-  /** The subset of `slugs` some club holds now, in one round trip. */
-  def selectHeldSlugs(slugs: Set[ClubSlug]): ZIO[PostgresClient, SQLException, Set[ClubSlug]] =
+  /** The subset of `slugs` that clubs other than `clubId` hold now, in one round trip. */
+  def selectSlugsHeldByOthers(slugs: Set[ClubSlug], clubId: ClubId): ZIO[PostgresClient, SQLException, Set[ClubSlug]] =
     if (slugs.isEmpty) { ZIO.succeed(Set.empty) }
     else {
       connectZIO {
         val slugList = slugs.toList
-        sql"SELECT slug FROM club_name WHERE until IS NULL AND slug = ANY($slugList)".query[ClubSlug].run().toSet
+        sql"SELECT slug FROM club_name WHERE until IS NULL AND slug = ANY($slugList) AND club_id <> $clubId"
+          .query[ClubSlug].run().toSet
       }
     }
 

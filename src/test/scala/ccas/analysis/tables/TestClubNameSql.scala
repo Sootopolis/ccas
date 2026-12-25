@@ -62,14 +62,16 @@ object TestClubNameSql extends ZIOSpecDefault {
         names == Map(next.clubId -> former.slug)
       )
     },
-    test("selectHeldSlugs answers with the names some club holds now, not the ones given up") {
+    test("selectSlugsHeldByOthers answers with the names other clubs hold now, not the ones given up or its own") {
       val c = club(160, "held-before")
       for {
-        _     <- Club.upsert(c)
-        _     <- Club.upsert(c.copy(slug = ClubSlug("held-now")))
-        empty <- ClubName.selectHeldSlugs(Set.empty)
-        held  <- ClubName.selectHeldSlugs(Set(ClubSlug("held-before"), ClubSlug("held-now"), ClubSlug("never-held")))
-      } yield assertTrue(empty.isEmpty, held == Set(ClubSlug("held-now")))
+        _ <- Club.upsert(c)
+        _ <- Club.upsert(c.copy(slug = ClubSlug("held-now")))
+        asked = Set(ClubSlug("held-before"), ClubSlug("held-now"), ClubSlug("never-held"))
+        empty <- ClubName.selectSlugsHeldByOthers(Set.empty, ClubId(161))
+        held  <- ClubName.selectSlugsHeldByOthers(asked, ClubId(161))
+        own   <- ClubName.selectSlugsHeldByOthers(asked, c.clubId)
+      } yield assertTrue(empty.isEmpty, held == Set(ClubSlug("held-now")), own.isEmpty)
     },
     // What the `_stale_<id>` tombstone used to stand in for (#254 step 4): the loser of a name holds none we know of
     // until we see the one it answers to, and its `club.slug` keeps the name as the display cache it now is.

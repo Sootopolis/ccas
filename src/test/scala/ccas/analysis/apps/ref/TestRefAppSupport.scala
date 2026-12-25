@@ -3,9 +3,10 @@ package ccas.analysis.apps.ref
 import java.time.{Instant, LocalDateTime, ZoneOffset}
 
 import com.augustnagro.magnum.sql
-import zio.{RIO, Scope, ZIO, ZLayer}
+import zio.{Ref, RIO, Scope, ZIO, ZLayer}
 import zio.http.*
 
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiPlayerClubsJson}
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.PlayerStatusCategory.Active
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
@@ -30,6 +31,9 @@ object TestRefAppSupport {
   val clubId1: ClubId     = ClubId(701)
   val clubSlug0: ClubSlug = ClubSlug("our-club")
   val clubSlug1: ClubSlug = ClubSlug("other-club")
+
+  /** A club that no test starts with, for one that turns up under another's name. */
+  val takerClubId: ClubId = ClubId(702)
 
   val matchId1 = 9001L
   val matchId2 = 9002L
@@ -107,6 +111,13 @@ object TestRefAppSupport {
   ): RIO[PostgresClient & BodyStore, ChessComClient] =
     TestChessComClientSupport.fakeClient(routes = refRoutes(responses, failures, notFound), permits = 5)
 
+  /** [[fakeChessComClient]], with the path of every request made, in order. */
+  def recordingChessComClient(
+    responses: Map[String, String],
+    notFound: Map[String, String]
+  ): RIO[PostgresClient & BodyStore, (ChessComClient, Ref[List[String]])] =
+    TestChessComClientSupport.recordingClient(refRoutes(responses, Set.empty, notFound))
+
   /** A client that serves `responses` normally but fails the requests matching `isDown` with a DNS error. Lets a test
     * exercise the outage reaching a deeper fetch (e.g. a served match-listing whose per-match fetch is down).
     */
@@ -142,6 +153,9 @@ object TestRefAppSupport {
             responses.get(s"player/$username/matches").fold(Response.json(emptyPlayerMatchesJson))(Response.json(_))
           )
       },
+      Method.GET / "pub" / "player" / string("username") / "clubs" -> handler { (username: String, _: Request) =>
+        responses.get(s"player/$username/clubs").fold(Response.json(apiPlayerClubsJson(Nil)))(Response.json(_))
+      },
       Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
         if (failures.contains(username)) Response(status = Status.InternalServerError)
         else
@@ -154,6 +168,17 @@ object TestRefAppSupport {
         maybeNotFound(s"club/$clubName/matches").getOrElse(
           responses.get(s"club/$clubName/matches").fold(Response.json(emptyClubMatchesJson))(Response.json(_))
         )
+      },
+      Method.GET / "pub" / "club" / string("club") -> handler { (clubName: String, _: Request) =>
+        if (failures.contains(clubName)) { Response(status = Status.InternalServerError) }
+        else {
+          maybeNotFound(s"club/$clubName").getOrElse(
+            responses.get(s"club/$clubName").orElse(seededClubProfiles.get(clubName))
+              .fold(Response.json(reportedNotFoundBody("Club", clubName)).copy(status = Status.NotFound))(
+                Response.json(_)
+              )
+          )
+        }
       },
       Method.GET / "pub" / "match" / long("matchId") -> handler { (matchId: Long, _: Request) =>
         responses.get(s"match/$matchId").fold(
@@ -178,12 +203,17 @@ object TestRefAppSupport {
     "charlie" -> PlayerId.unwrap(pid2)
   )
 
+  private val seededClubProfiles: Map[String, String] =
+    List(clubSlug0 -> clubId0, clubSlug1 -> clubId1).map { (slug, clubId) =>
+      slug.value -> apiClubJson(ClubId.unwrap(clubId), slug.value)
+    }.toMap
+
   private def apiPlayerJson(username: String, playerId: Long): String =
     s"""{"player_id":$playerId,"username":"$username","country":"https://api.chess.com/pub/country/XX",
        |"status":"premium","joined":1000000000,"last_online":1000000000,"followers":0,"is_streamer":false,"verified":false}""".stripMargin
 
   private val testPlayerIds = List(pid0, pid1, pid2)
-  private val testClubIds   = List(clubId0, clubId1)
+  private val testClubIds   = List(clubId0, clubId1, takerClubId)
 
   def seedDb: RIO[PostgresClient, Unit] =
     for {
@@ -196,6 +226,7 @@ object TestRefAppSupport {
       _ <- connectZIO(sql"DELETE FROM player_match_ref".update.run())
       _ <- connectZIO(sql"DELETE FROM player_tournament_ref".update.run())
       _ <- connectZIO(sql"DELETE FROM club_match_ref".update.run())
+      _ <- connectZIO(sql"DELETE FROM club_admin".update.run())
       _ <- ZIO.foreachDiscard(testPlayerIds) { pid =>
         connectZIO(sql"DELETE FROM player_snapshot WHERE player_id = $pid".update.run())
       }

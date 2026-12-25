@@ -60,7 +60,7 @@ object ClubSlugRenameResolver {
     * (post-recovery) [[ResolvedClub]] — saves callers a re-fetch when they need both halves. On 404 with no rename
     * inferred, the original 404 propagates. Mirrors [[UsernameRenameResolver.fetchOrRecover]] for the club path.
     */
-  def fetchOrRecover(
+  private def fetchOrRecover(
     client: ChessComClient,
     slug: ClubSlug,
     clubIdHint: Option[ClubId]
@@ -68,6 +68,23 @@ object ClubSlugRenameResolver {
     ApiClub.get(client, slug).map(ResolvedClub.fromApi).catchSome { case e: ReportedNotFound =>
       resolveAndPersist(client, slug, clubIdHint).someOrFail(e)
     }
+
+  /** The profile of the club we hold `slug` for, under whichever name it answers to now, or `None` if none is found. Both
+    * ways of losing a name land on the rename tiers, which verify their candidate against the id (ADR 0016): a slug that
+    * 404s, and one that answers as another club. An answer with another id or slug than we hold is recorded under the
+    * slug it shows. Where that is `slug`, now another club's, this closes our club's hold on it, which would otherwise answer
+    * for the wrong club on every run.
+    */
+  def followClub(client: ChessComClient, clubId: ClubId, slug: ClubSlug): RIO[PostgresClient, Option[ResolvedClub]] =
+    for {
+      answerOption <- ApiClub.getOptional(client, slug)
+      newsOption = answerOption.filter(apiClub => apiClub.clubId != clubId || apiClub.canonicalSlug != slug)
+      _ <- ZIO.foreachDiscard(newsOption)(apiClub => Club.upsert(Club.fromApi(apiClub)))
+      resolvedOption <- answerOption.filter(_.clubId == clubId) match {
+        case Some(apiClub) => ZIO.some(ResolvedClub.fromApi(apiClub))
+        case None          => resolveAndPersist(client, slug, Some(clubId))
+      }
+    } yield resolvedOption
 
   /** Chess.com answered `slug` as a different club from the one the caller resolved it to. */
   final class ClubMismatchException(slug: ClubSlug, expected: ClubId, actual: ClubId)
@@ -152,8 +169,8 @@ object ClubSlugRenameResolver {
       .swallowRecoveryErrors(s"slug resolver for $staleSlug")
 
   /** Tier C: fans out across stored `ClubAdmin` rows for the hint, querying each admin's `/pub/player/{u}/clubs`
-    * and looking for a slug whose verified `ApiClub.clubId` matches the hint. Slugs a known club holds now are
-    * skipped (they're guaranteed-not-the-rename, else Tier A would have caught it). A failed fetch yields `None`, to
+    * and looking for a slug whose verified `ApiClub.clubId` matches the hint. Slugs another known club holds
+    * now are skipped; one `hint` holds is not, since a job running alongside may have recorded it after Tier A looked. A failed fetch yields `None`, to
     * preserve the caller's original 404; a database error fails ([[swallowRecoveryErrors]]).
     */
   private def tierCAdminClubs(
@@ -187,7 +204,7 @@ object ClubSlugRenameResolver {
     effect.swallowRecoveryErrors(s"Tier C slug recovery for $staleSlug")
   }
 
-  /** Per-admin step of Tier C: fetch the admin's clubs list, filter to slugs we don't already know, and verify
+  /** Per-admin step of Tier C: fetch the admin's clubs list, filter out slugs other clubs hold, and verify
     * candidates against `clubIdHint` via `ApiClub`. Per-admin failures (404, decode) return `None` so the outer
     * `collectFirst` advances to the next admin instead of aborting the whole tier.
     */
@@ -200,7 +217,7 @@ object ClubSlugRenameResolver {
     val effect = for {
       apiClubs <- client.getUncached[ApiPlayerClubs](ApiPlayerClubs.getUrl(username))
       candidates = apiClubs.clubs.map(_.clubName).distinct.filter(_ != staleSlug)
-      knownSlugs <- ClubName.selectHeldSlugs(candidates.toSet)
+      knownSlugs <- ClubName.selectSlugsHeldByOthers(candidates.toSet, hint)
       unknown = candidates.filterNot(knownSlugs.contains).toList
       result <- ZIO.collectFirst(unknown)(verifyClubIdMatch(client, _, hint))
     } yield result

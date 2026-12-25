@@ -1,14 +1,18 @@
 package ccas.analysis.apps.ref
 
-import zio.Scope
+import java.time.Duration
+
+import zio.{Clock, Scope}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
+import RefUtils.RetryWindows
 import TestRefAppSupport.*
 
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiDailyMatchJson, apiPlayerClubsJson}
 import ccas.analysis.tables.*
+import ccas.api.club.ApiClubMatches
 import ccas.api.misc.enums.PlayerStatusCategory.Active
-import ccas.api.misc.subtypes.{ClubMatchId, TournamentSlug, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, TournamentSlug, Username}
 import ccas.utils.sql.FreshSchemaLayer
 
 object TestRefAppResolution extends ZIOSpecDefault {
@@ -183,34 +187,176 @@ object TestRefAppResolution extends ZIOSpecDefault {
     testResolvesClubOnTeam2,
     testSkipsClubWithNoFinishedMatch,
     testSkipsClubNotFoundInEitherTeam,
-    testDoesNotResolveClubUnderATakenName
+    testDoesNotResolveClubUnderATakenName,
+    testNameThatAnswersForAnotherClub,
+    testTakenNameResolvedUnderNewOne,
+    testOldNameStillReachesClub,
+    testOldSkipDoesNotCoverNewName,
+    testNewNameConfirmedOnce,
+    testNewNameWithoutList,
+    testMissingProfileSearchedOnce,
+    testUnreadableClubProfile
   )
 
   // #254: a club whose name another club took keeps it as its display cache. Resolving under that would fetch the
   // taker's matches and record the taker's board side as this club's ref.
   private def testDoesNotResolveClubUnderATakenName = test("does not resolve a club under a name another club took") {
-    val matchJson = apiDailyMatchJson(
+    for {
+      _      <- seedDb
+      _      <- Club.upsert(Club(clubId1, t0, clubSlug0, "Club 1", None, None, None))
+      client <- fakeChessComClient(takenNameResponses(clubId1))
+      _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+      loser  <- ClubMatchRef.selectId(clubId0)
+      taker  <- ClubMatchRef.selectId(clubId1)
+      skip   <- ClubRefSkip.selectId(clubId0)
+    } yield assertTrue(loser.isEmpty, skip.isEmpty, taker.exists(_.isTeam1))
+  }
+
+  /** `our-club` answers as `taker`, down to its match page, so only the profile's id says the name has moved (#727). */
+  private def takenNameResponses(taker: ClubId): Map[String, String] = Map(
+    "club/our-club"         -> apiClubJson(ClubId.unwrap(taker), clubSlug0.value),
+    "club/our-club/matches" -> apiClubMatchesJson(List(matchId1)),
+    s"match/$matchId1" -> apiDailyMatchJson(
       matchId = matchId1,
       team1Club = "our-club",
       team2Club = "some-club",
       team1Players = List(("player1", 1)),
       team2Players = List(("player2", 2))
     )
+  )
+
+  private def testNameThatAnswersForAnotherClub = test(
+    "a club whose name answers for another club gets no ref from that club's matches, and the name is recorded as the other club's"
+  ) {
     for {
-      _ <- seedDb
-      _ <- Club.upsert(Club(clubId1, t0, clubSlug0, "Club 1", None, None, None))
-      client <- fakeChessComClient(
-        Map(
-          s"club/our-club/matches" -> apiClubMatchesJson(List(matchId1)),
-          s"match/$matchId1"       -> matchJson
-        )
-      )
-      _     <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
-      loser <- ClubMatchRef.selectId(clubId0)
-      taker <- ClubMatchRef.selectId(clubId1)
-      skip  <- ClubRefSkip.selectId(clubId0)
-    } yield assertTrue(loser.isEmpty, skip.isEmpty, taker.exists(_.isTeam1))
+      _      <- seedDb
+      client <- fakeChessComClient(takenNameResponses(takerClubId))
+      _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+      ref    <- ClubMatchRef.selectId(clubId0)
+      skip   <- ClubRefSkip.selectId(clubId0)
+      holder <- ClubName.selectCurrentHolder(clubSlug0)
+    } yield assertTrue(
+      ref.isEmpty,
+      skip.exists(_.reason == RefSkipReason.NotFound),
+      holder.exists(_.clubId == takerClubId)
+    )
   }
+
+  /** [[takenNameResponses]], with our club found as `new-club` through its admin, alice. */
+  private val takenNameAndNewOne: Map[String, String] = takenNameResponses(takerClubId) ++ Map(
+    "player/alice/clubs"    -> apiPlayerClubsJson(List("new-club")),
+    "club/new-club"         -> apiClubJson(ClubId.unwrap(clubId0), "new-club"),
+    "club/new-club/matches" -> apiClubMatchesJson(List(matchId2)),
+    s"match/$matchId2" -> apiDailyMatchJson(
+      matchId = matchId2,
+      team1Club = "some-club",
+      team2Club = "new-club",
+      team1Players = List(("player1", 1)),
+      team2Players = List(("player2", 2))
+    )
+  )
+
+  private def testTakenNameResolvedUnderNewOne =
+    test("a club whose name was taken gets its ref under its new name, when one is found") {
+      for {
+        _      <- seedDb
+        _      <- ClubAdmin.replaceForClub(clubId0, Set(pid0))
+        client <- fakeChessComClient(takenNameAndNewOne)
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        ref    <- ClubMatchRef.selectId(clubId0)
+        name   <- ClubName.selectCurrentName(clubId0)
+      } yield assertTrue(
+        ref.contains(ClubMatchRef(clubId0, ClubMatchId(matchId2), isLive = false, isTeam1 = false)),
+        name.contains(ClubSlug("new-club"))
+      )
+    }
+
+  private def testOldNameStillReachesClub =
+    test("a club whose old name still reaches it has its new name recorded, and gets its ref under it") {
+      val responses = takenNameAndNewOne + ("club/our-club" -> apiClubJson(ClubId.unwrap(clubId0), "new-club"))
+      for {
+        _      <- seedDb
+        client <- fakeChessComClient(responses)
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        ref    <- ClubMatchRef.selectId(clubId0)
+        name   <- ClubName.selectCurrentName(clubId0)
+      } yield assertTrue(ref.exists(_.matchId == ClubMatchId(matchId2)), name.contains(ClubSlug("new-club")))
+    }
+
+  private def testOldSkipDoesNotCoverNewName =
+    test("a club found under a new name has its matches tried, though it was skipped under the old one") {
+      for {
+        _      <- seedDb
+        _      <- ClubAdmin.replaceForClub(clubId0, Set(pid0))
+        client <- fakeChessComClient(takenNameAndNewOne)
+        _      <- client.getResult[ApiClubMatches](ApiClubMatches.getUrl(ClubSlug("new-club"))) // another job's read
+        now    <- Clock.instant
+        lapsed = now.minus(Duration.ofDays(RetryWindows.ResolutionFailed + 1))
+        _   <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.ResolutionFailed, None, lapsed))
+        _   <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        ref <- ClubMatchRef.selectId(clubId0)
+      } yield assertTrue(ref.exists(_.matchId == ClubMatchId(matchId2)))
+    }
+
+  private def testNewNameConfirmedOnce =
+    test("a club found under a new name is not asked for its profile again") {
+      for {
+        _         <- seedDb
+        _         <- ClubAdmin.replaceForClub(clubId0, Set(pid0))
+        recording <- recordingChessComClient(takenNameAndNewOne, notFound = Map.empty)
+        (client, asked) = recording
+        _     <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        paths <- asked.get
+        fromNewList = paths.dropWhile(_ != "/pub/club/new-club/matches")
+      } yield assertTrue(fromNewList.nonEmpty, !fromNewList.contains("/pub/club/new-club"))
+    }
+
+  private def testNewNameWithoutList =
+    test("a club whose new name has no match list is not looked for again") {
+      val noList = Map("club/new-club/matches" -> reportedNotFoundBody("Club", "new-club"))
+      for {
+        _         <- seedDb
+        _         <- ClubAdmin.replaceForClub(clubId0, Set(pid0))
+        recording <- recordingChessComClient(takenNameAndNewOne, noList)
+        (client, asked) = recording
+        _     <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        skip  <- ClubRefSkip.selectId(clubId0)
+        paths <- asked.get
+      } yield assertTrue(
+        skip.exists(_.reason == RefSkipReason.NotFound),
+        paths.count(_ == "/pub/player/alice/clubs") == 1
+      )
+    }
+
+  private def testMissingProfileSearchedOnce =
+    test("a club whose match list answers but whose profile is reported missing is looked for once") {
+      val missing = Map("club/our-club" -> reportedNotFoundBody("Club", "our-club"))
+      for {
+        _         <- seedDb
+        _         <- ClubAdmin.replaceForClub(clubId0, Set(pid0))
+        recording <- recordingChessComClient(takenNameResponses(takerClubId), missing)
+        (client, asked) = recording
+        _     <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        ref   <- ClubMatchRef.selectId(clubId0)
+        skip  <- ClubRefSkip.selectId(clubId0)
+        paths <- asked.get
+      } yield assertTrue(
+        ref.isEmpty,
+        skip.exists(_.reason == RefSkipReason.NotFound),
+        paths.count(_ == "/pub/player/alice/clubs") == 1
+      )
+    }
+
+  private def testUnreadableClubProfile =
+    test("a club whose profile can't be read gets no ref, and is retried as an API error") {
+      for {
+        _      <- seedDb
+        client <- fakeChessComClient(takenNameResponses(takerClubId), failures = Set("our-club"))
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        ref    <- ClubMatchRef.selectId(clubId0)
+        skip   <- ClubRefSkip.selectId(clubId0)
+      } yield assertTrue(ref.isEmpty, skip.exists(_.reason == RefSkipReason.ApiError))
+    }
 
   private def testResolvesClubOnTeam1 = test("resolves club on team1") {
     val matchJson = apiDailyMatchJson(
