@@ -4,13 +4,13 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 import com.augustnagro.magnum.DbCodec
-import zio.{Promise, Ref, UIO, ZIO}
+import zio.{Promise, Ref, RIO, UIO, ZIO}
 import zio.http.URL
 
 import ccas.analysis.tables.{MatchKey, RefSkipReason}
 import ccas.api.clubmatch.TeamMatchTeams
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, TournamentSlug, Username}
-import ccas.utils.client.{ChessComClient, ReportedNotFound}
+import ccas.utils.client.{ChessComClient, HttpStatusException, ReportedNotFound}
 import ccas.utils.errors.safeMessage
 
 private[ref] object RefUtils {
@@ -22,12 +22,38 @@ private[ref] object RefUtils {
 
   enum ResolveResult {
     case Resolved
-    case NotFound   // had candidates, tried them, none worked
-    case NoData     // API returned empty candidate list
-    case SkipPlayer // player ID mismatch — don't try more matches/tournaments
+    case NotFound                   // had candidates, read them all, none worked
+    case NoData                     // API returned empty candidate list
+    case SkipPlayer                 // player ID mismatch — don't try more matches/tournaments
+    case Unreadable(detail: String) // something could not be read, so what it holds is unknown
+
+    /** This outcome if it settles the subject, else what it and that of the `next` attempt come to together. Something
+      * unreadable is remembered unless the next attempt settles the subject.
+      */
+    def orTry[R](next: => RIO[R, ResolveResult]): RIO[R, ResolveResult] =
+      if (this == Resolved || this == SkipPlayer) { ZIO.succeed(this) }
+      else { next.map(combinedWith) }
+
+    private def combinedWith(next: ResolveResult): ResolveResult =
+      (this, next) match {
+        case (_, Resolved | SkipPlayer | _: Unreadable) => next
+        case (_: Unreadable, _)                         => this
+        case (NoData, NoData)                           => NoData
+        case _                                          => NotFound
+      }
   }
 
   object ResolveResult {
+
+    /** What the page at `url`, having failed to load, says of the subject it was read for. A reported "not found" is an
+      * answer, as good as a page without them (ADR 0019); any other failure says nothing (#696).
+      */
+    def ofFailure(url: URL, error: Throwable): ResolveResult =
+      error match {
+        case _: ReportedNotFound    => NotFound
+        case e: HttpStatusException => Unreadable(e.safeMessage) // names the URL itself
+        case _                      => Unreadable(s"${url.encode}: ${error.safeMessage}")
+      }
 
     /** What a listing unchanged since an earlier skip yields again, so `NoData` stays `NoData`. One skip covers both of
       * a player's listings, so after a mixed outcome this is a best guess for the one that is unchanged.
@@ -66,8 +92,8 @@ private[ref] object RefUtils {
   class RefContext(
     val client: ChessComClient,
     val forceSkipped: Boolean,
-    val cache: Ref[Map[MatchKey, Promise[Throwable, Either[ReportedNotFound, TeamMatchTeams]]]],
-    val failedUrls: Ref[Set[String]],
+    val cache: Ref[Map[MatchKey, Promise[Throwable, TeamMatchTeams]]],
+    val failedUrls: Ref[Map[String, ResolveResult]],
     val clubsResolvedDb: Ref[Int],
     val clubsResolvedApi: Ref[Int],
     val playersResolvedDb: Ref[Int],
@@ -80,23 +106,28 @@ private[ref] object RefUtils {
     val playerTournamentsUnchanged: Ref[Int],
     val clubMatchesUnchanged: Ref[Int]
   ) {
-    def isFailedUrl(url: URL): UIO[Boolean] = failedUrls.get.map(_.contains(url.encode))
 
-    /** Logs the first failure of `url` only: players who share a match all wait on the one fetch of it. */
-    def recordFailedUrl(url: URL, error: Throwable): UIO[Unit] =
-      ZIO.whenZIODiscard(failedUrls.modify(urls => (!urls.contains(url.encode), urls + url.encode))) {
-        ZIO.logWarning(s"  Could not fetch ${url.encode}: ${error.safeMessage}")
-      }
+    /** What `url` came to when it failed earlier in this run, if it did. */
+    def failureOf(url: URL): UIO[Option[ResolveResult]] = failedUrls.get.map(_.get(url.encode))
+
+    /** What a failed fetch of `url` comes to, remembered for the rest of the run. Logs the first failure of `url` only:
+      * players who share a match all wait on the one fetch of it.
+      */
+    def recordFailedUrl(url: URL, error: Throwable): UIO[ResolveResult] = {
+      val outcome = ResolveResult.ofFailure(url, error)
+      val isFirst = failedUrls.modify(urls => (!urls.contains(url.encode), urls.updated(url.encode, outcome)))
+      ZIO.whenZIODiscard(isFirst)(ZIO.logWarning(s"  Could not fetch ${url.encode}: ${error.safeMessage}")).as(outcome)
+    }
   }
 
   object RefContext {
     def make(client: ChessComClient, forceSkipped: Boolean): UIO[RefContext] =
       for {
-        cache             <- Ref.make(Map.empty[MatchKey, Promise[Throwable, Either[ReportedNotFound, TeamMatchTeams]]])
-        failedUrls        <- Ref.make(Set.empty[String])
-        clubsResolvedDb   <- Ref.make(0)
-        clubsResolvedApi  <- Ref.make(0)
-        playersResolvedDb <- Ref.make(0)
+        cache                      <- Ref.make(Map.empty[MatchKey, Promise[Throwable, TeamMatchTeams]])
+        failedUrls                 <- Ref.make(Map.empty[String, ResolveResult])
+        clubsResolvedDb            <- Ref.make(0)
+        clubsResolvedApi           <- Ref.make(0)
+        playersResolvedDb          <- Ref.make(0)
         playersResolvedApi         <- Ref.make(0)
         playersMismatched          <- Ref.make(0)
         playersSkippedNew          <- Ref.make(Map.empty[RefSkipReason, Int])

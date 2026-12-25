@@ -3,21 +3,21 @@ package ccas.analysis.apps.ref
 import java.time.{Duration, Instant}
 import java.time.temporal.ChronoUnit
 
-import zio.{Clock, Scope, ZLayer}
+import zio.{Clock, LogLevel, Scope, ZIO, ZLayer}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import RefUtils.{RefContext, RetryWindows, UnresolvedClub, UnresolvedPlayer}
 import TestRefAppSupport.*
 
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiDailyMatchJson}
 import ccas.analysis.tables.*
 import ccas.api.club.ApiClubMatches
 import ccas.api.misc.enums.PlayerStatusCategory.Active
-import ccas.api.misc.subtypes.{ClubMatchId, ClubSlug, TournamentSlug, Username}
-import ccas.api.player.ApiPlayerMatches
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, TournamentSlug, Username}
+import ccas.api.player.{ApiPlayerMatches, ApiPlayerTournaments}
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{BodyStore, TestChessComClientSupport}
+import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
@@ -51,11 +51,14 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     testPlayerSkipWindowFromInstantGiven,
     testNotFoundPlayerStaysSkippedUnderTheSameName,
     testRenamedNotFoundPlayerIsRetriedUnderTheNewName,
+    testNoSkipFromBeforeTheNameHoldsAnyoneBack,
     testNotFoundClubStaysSkippedUntilSomethingNew,
     testNotFoundClubIsRetriedOnANewerName,
     testNotFoundClubIsRetriedAfterClubDataRefreshesIt,
     testNotFoundClubReadsAnUnchangedListing,
     testApiErrorPlayerReadsAnUnchangedListing,
+    testSkipUnderAnOldNameDoesNotCoverTheNewOne,
+    testSkipFromTheRunThatFoundTheNewNameDoesNotCoverIt,
     testReadListingSkipStillPassesOverAnUnchangedListing,
     testSkipIsDatedFromThePoolRead,
     testFailedRenameRecoverySkipsAsApiError,
@@ -211,6 +214,30 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
       )
     }
 
+  private def testNoSkipFromBeforeTheNameHoldsAnyoneBack =
+    test("a player or club skipped for any reason is retried as soon as a newer name is recorded for it") {
+      def isRetried(reason: RefSkipReason) =
+        for {
+          _         <- seedDb
+          attempted <- Clock.instant
+          _         <- PlayerRefSkip.upsert(PlayerRefSkip(pid0, reason, None, attempted))
+          _         <- ClubRefSkip.upsert(ClubRefSkip(clubId0, reason, None, attempted))
+          held      <- isInPools(attempted)
+          renamedAt <- Clock.instant
+          _         <- Player.updateCurrentState(Player(pid0, t0, Username("alice-2"), Active, None, renamedAt))
+          _         <- Club.upsert(Club(clubId0, t0, ClubSlug("our-club-2"), "Club 0", None, None, None))
+          renamed   <- isInPools(attempted)
+        } yield (reason, held, renamed)
+      def isInPools(now: Instant) =
+        for {
+          players <- RefApp.selectUnresolvedPlayers(forceSkipped = false, now)
+          clubs   <- RefApp.selectUnresolvedClubs(forceSkipped = false, now)
+        } yield (players.exists(_.playerId == pid0), clubs.exists(_.clubId == clubId0))
+      ZIO.foreach(RefSkipReason.values.toList)(isRetried).map { seen =>
+        assertTrue(seen == RefSkipReason.values.toList.map(reason => (reason, (false, false), (true, true))))
+      }
+    }
+
   private def testNotFoundClubStaysSkippedUntilSomethingNew =
     test(
       "a club skipped as not found stays skipped, however long ago, while it holds the same name and ClubData has not refreshed it since"
@@ -313,6 +340,77 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
       } yield assertTrue(ref.map(_.boardIdx).contains(3), skipAfter.isEmpty)
     }
 
+  // History recorded the new name and read its lists before MatchRef came to it, so MatchRef finds them unchanged.
+  private def testSkipUnderAnOldNameDoesNotCoverTheNewOne =
+    test(
+      "a player or club renamed since its skip has its new name's lists read, though another job cached them first"
+    ) {
+      val responses = Map(
+        matchList("alice-2", matchId1),
+        tournamentList("bob-2", "tourney-1"),
+        "club/our-club-2/matches" -> apiClubMatchesJson(List(matchId2)),
+        "club/our-club-2"         -> apiClubJson(ClubId.unwrap(clubId0), "our-club-2"),
+        matchPage(matchId1, "alice-2"),
+        roundPage("tourney-1", "bob-2"),
+        s"match/$matchId2" -> apiDailyMatchJson(
+          matchId = matchId2,
+          team1Club = "our-club-2",
+          team2Club = "other-club",
+          team1Players = List(("player1", 1)),
+          team2Players = List(("player2", 2))
+        )
+      )
+      for {
+        _   <- seedDb
+        now <- Clock.instant
+        lapsed = now.minus(Duration.ofDays(RetryWindows.NoData + 1))
+        _      <- PlayerRefSkip.upsert(PlayerRefSkip(pid0, RefSkipReason.ResolutionFailed, None, lapsed))
+        _      <- PlayerRefSkip.upsert(PlayerRefSkip(pid1, RefSkipReason.NoData, None, lapsed))
+        _      <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.ResolutionFailed, None, lapsed))
+        _      <- Player.updateCurrentState(Player(pid0, t0, Username("alice-2"), Active, None, now))
+        _      <- Player.updateCurrentState(Player(pid1, t0, Username("bob-2"), Active, None, now))
+        _      <- Club.upsert(Club(clubId0, t0, ClubSlug("our-club-2"), "Club 0", None, None, None))
+        client <- fakeChessComClient(responses)
+        _      <- client.getResult[ApiPlayerMatches](ApiPlayerMatches.getUrl(Username("alice-2")))
+        _      <- client.getResult[ApiPlayerTournaments](ApiPlayerTournaments.getUrl(Username("bob-2")))
+        _      <- client.getResult[ApiClubMatches](ApiClubMatches.getUrl(ClubSlug("our-club-2")))
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        alice  <- PlayerMatchRef.selectId(pid0)
+        bob    <- PlayerTournamentRef.selectId(pid1)
+        club   <- ClubMatchRef.selectId(clubId0)
+      } yield assertTrue(alice.isDefined, bob.isDefined, club.isDefined)
+    }
+
+  // The match page still names alice when the first attempt finds she is alice-2, and has caught up by the second.
+  private def testSkipFromTheRunThatFoundTheNewNameDoesNotCoverIt =
+    test(
+      "a player found under a new name on a page that still has the old one gets their ref once the page catches up"
+    ) {
+      val lists = Map(matchList("alice", matchId1), matchList("alice-2", matchId1))
+      def attempt(client: ChessComClient, username: String, poolReadAt: Instant) =
+        for {
+          ctx <- RefContext.make(client, forceSkipped = false)
+          resolved <- RefResolution
+            .resolvePlayer(ctx, UnresolvedPlayer(pid0, Username(username)), poolReadAt)
+            .provideSomeLayer[PostgresClient](ZLayer.succeed(ProgressDisplay.make(enabled = false)))
+        } yield resolved
+      for {
+        _          <- seedDb
+        poolReadAt <- Clock.instant
+        renamedAt  <- Clock.instant
+        _          <- Player.updateCurrentState(Player(pid0, t0, Username("alice-2"), Active, None, renamedAt))
+        before <- fakeChessComClient(
+          lists + matchPage(matchId1, "alice"),
+          notFound = Map("player/alice" -> reportedNotFoundBody("Player", "alice"))
+        )
+        first  <- attempt(before, "alice", poolReadAt)
+        skip   <- PlayerRefSkip.selectId(pid0)
+        after  <- fakeChessComClient(lists + matchPage(matchId1, "alice-2"))
+        later  <- Clock.instant
+        second <- attempt(after, "alice-2", later)
+      } yield assertTrue(!first, skip.map(_.reason).contains(RefSkipReason.ResolutionFailed), second)
+    }
+
   private def testReadListingSkipStillPassesOverAnUnchangedListing =
     test("a skip from reading a listing still lets MatchRef pass over the same listing unchanged") {
       val matchJson = apiDailyMatchJson(
@@ -325,7 +423,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
       val listings = Map("club/our-club/matches" -> apiClubMatchesJson(List(matchId1)))
       for {
         _       <- seedDb
-        before  <- fakeChessComClient(listings) // the match can't be loaded yet
+        before  <- fakeChessComClient(listings) // the match is reported missing
         _       <- runPopulate(before, forceSkipped = false, upgradeRefs = false)
         skipped <- ClubRefSkip.selectId(clubId0)
         now     <- Clock.instant
@@ -639,8 +737,8 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     testForceSkippedRetriesAPlayerWhoseListingIsUnchanged
   )
 
-  // Run 1 can't load the match, so it skips the subject; run 2 finds the same listing, an unchanged body, and the match
-  // now loads. Only a forced run looks past the unchanged listing to it.
+  // In run 1 the match is reported missing, so the subject is skipped; run 2 finds the same listing, an unchanged body,
+  // and the match is back. Only a forced run looks past the unchanged listing to it.
   private def testForceSkippedRetriesAClubWhoseListingIsUnchanged =
     test("forceSkipped retries a skipped club whose match listing is unchanged since") {
       val matchJson = apiDailyMatchJson(
@@ -809,10 +907,12 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
 
   private def suiteUpgrade = suite("tournament to match upgrade")(
     testUpgradesTournamentRefToMatchRef,
+    testUpgradeLogsAFailureToReadTheProfile,
     testLeavesTournamentRefIntactWhenMatchResolutionFails,
     testUpgradesTournamentRefToSmallerTournament,
     testLeavesTournamentRefUnchangedWhenAlreadySmallest,
     testSkipsFailedSmallerTournamentAndKeepsCurrentRef,
+    testUpgradeGoesPastATournamentItCannotRead,
     testUpgradePhaseDoesNotRunWhenUpgradeRefsIsFalse
   )
 
@@ -849,6 +949,26 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
         tournRef.isEmpty // tournament ref was deleted after upgrade
       )
     }
+
+  private def testUpgradeLogsAFailureToReadTheProfile =
+    test("a player whose profile can't be read keeps their tournament ref in an upgrade, and the log says why") {
+      for {
+        _ <- seedDb
+        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-1"), 1))
+        client <- fakeChessComClient(
+          Map(matchList("alice", matchId1), matchPage(matchId1, "alice")),
+          notFound = Map("player/alice" -> transientInternalErrorBody)
+        )
+        _        <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        matchRef <- PlayerMatchRef.selectId(pid0)
+        tournRef <- PlayerTournamentRef.selectId(pid0)
+        warnings <- ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message().trim))
+      } yield assertTrue(
+        matchRef.isEmpty,
+        tournRef.isDefined,
+        warnings == List("alice: error — HTTP 404 for: https://api.chess.com/pub/player/alice")
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
 
   private def testLeavesTournamentRefIntactWhenMatchResolutionFails =
     test("leaves tournament ref intact when match resolution fails") {
@@ -951,6 +1071,24 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
         tournRef.get.tournamentSlug == TournamentSlug("tourney-medium"),
         tournRef.get.playerIdx == 2 // unchanged
       )
+    }
+
+  private def testUpgradeGoesPastATournamentItCannotRead =
+    test("an upgrade goes past a smaller tournament it can't read to one that lists the player") {
+      val tournaments = List(("tourney-tiny", 2), ("tourney-small", 5), ("tourney-medium", 20))
+      for {
+        _ <- seedDb
+        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-medium"), 2))
+        client <- fakeChessComClient(
+          Map(
+            "player/alice/tournaments" -> apiPlayerTournamentsJson(tournaments),
+            roundPage("tourney-small", "x", "alice")
+          ),
+          notFound = Map("tournament/tourney-tiny/1" -> transientInternalErrorBody)
+        )
+        _   <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        ref <- PlayerTournamentRef.selectId(pid0)
+      } yield assertTrue(ref.contains(PlayerTournamentRef(pid0, TournamentSlug("tourney-small"), 1)))
     }
 
   private def testUpgradePhaseDoesNotRunWhenUpgradeRefsIsFalse =

@@ -52,9 +52,8 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
     }
 
   // The outage reaches a deeper fetch: alice's match listing is served, but the per-match fetch is down. The
-  // outage must stop the run rather than end in the `fetchMatch` foldZIO's NotFound arm, which would eventually skip
-  // alice. Clubs are removed so resolution starts with players and the abort is clearly the
-  // player path.
+  // outage must stop the run rather than be taken for one page that can't be read, which would skip alice. Clubs are
+  // removed so resolution starts with players and the abort is clearly the player path.
   private def testOutageInDeeperFetchAbortsWithoutSkip =
     test("outage in a deeper per-match fetch aborts without skipping the player") {
       val matchJson = apiDailyMatchJson(

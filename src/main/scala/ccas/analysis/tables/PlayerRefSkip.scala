@@ -3,6 +3,8 @@ package ccas.analysis.tables
 import java.sql.SQLException
 import java.time.Instant
 
+import scala.annotation.unused
+
 import com.augustnagro.magnum.*
 import zio.ZIO
 
@@ -31,6 +33,17 @@ object PlayerRefSkip {
             )""".update.run()
     }
 
+  /** Why the player was last skipped, if that was under the name they hold now: a skip from before it says nothing of this
+    * name's listings.
+    */
+  def selectReasonUnderCurrentName(playerId: PlayerId): ZIO[PostgresClient, SQLException, Option[RefSkipReason]] =
+    connectZIO {
+      sql"""SELECT s.reason FROM player_ref_skip s
+            JOIN player_name n ON n.player_id = s.player_id AND n.until IS NULL
+            WHERE s.player_id = $playerId AND s.last_attempted >= n.since""".query[RefSkipReason].run().headOption
+    }
+
+  @unused // tests' read-back: production reads only the reason, and only under the current name
   def selectId(playerId: PlayerId): ZIO[PostgresClient, SQLException, Option[PlayerRefSkip]] =
     connectZIO {
       sql"SELECT player_id, reason, detail, last_attempted FROM player_ref_skip WHERE player_id = $playerId"
