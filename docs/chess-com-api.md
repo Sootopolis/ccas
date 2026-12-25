@@ -156,6 +156,12 @@ The list includes finished matches where the player was on the team but got no b
 
 *In the 30 days to 2026-12-22, 57 match pages failed this way, one of them 7 times between 3 and 21 December. That day all 24 boards of two failing matches, 5008482 and 5003638, answered ([#682](https://github.com/Sootopolis/ccas/issues/682)).*
 
+### A board shows its players' current names
+
+A finished board names its players as they are called now, not as they were when they played, a closed account's `x-` name included. That is what makes it a way to find a renamed player. Our copy can be behind: we cache a finished board for the hour its headers allow, so one that still shows the old name cannot say there is no new one.
+
+*Observed 2026-12-25: 50 of 50 renamed players' boards led to them, and a player closed for fair play showed as `x-` and ten digits. One board still showed the old name 56 minutes after we recorded the rename, and the new one later that day ([#721](https://github.com/Sootopolis/ccas/issues/721)).*
+
 ### A board's score shows a fair-play removal
 
 A board's `board_scores` allow for fair-play removals while its games keep their real results: a removed player scores 0 for every finished game and the opponent 1, or each scores ½ if both were removed. So a score that disagrees with the finished games means a removal. One that agrees doesn't rule a removal out, since the removal of a player who lost every game changes nothing, nor does removing both after a win each. How an [aborted game](#archives-list-aborted-games-which-are-double-forfeits) scores is unknown, so infer nothing from a board that has one.
@@ -169,6 +175,12 @@ A board's `board_scores` allow for fair-play removals while its games keep their
 Do not branch on a tournament's `status`.
 
 *Recorded by 2026-08-12 ([#208](https://github.com/Sootopolis/ccas/pull/208)).*
+
+### A tournament's pages order its players differently
+
+A tournament's own page and its round 1 page both have a `players` list, but in different orders, and the tournament's own can be shorter than its registered count. A position taken from one page means nothing on the other.
+
+*Observed 2026-12-25: for 25 renamed players, the position stored from round 1's page led to them there every time, and once on the tournament's own page; one tournament's own page listed 25 of its 61 registered players ([#721](https://github.com/Sootopolis/ccas/issues/721)).*
 
 ## Field values
 

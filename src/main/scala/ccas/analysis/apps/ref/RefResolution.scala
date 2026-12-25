@@ -222,7 +222,7 @@ private[ref] object RefResolution {
     t: ApiPlayerTournaments.ApiPlayerTournament
   ): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
     val slug     = TournamentSlug.fromUrl(t.`@id`)
-    val roundUrl = ApiTournamentRound.getUrl(slug, 1)
+    val roundUrl = ApiTournamentRound.firstRoundUrl(slug)
     ctx.isFailedUrl(roundUrl).flatMap {
       case true => ZIO.succeed(ResolveResult.NotFound)
       case false =>
@@ -603,7 +603,7 @@ private[ref] object RefResolution {
     val slug = TournamentSlug.fromUrl(t.`@id`)
     if (slug == trp.tournamentSlug) { ZIO.some(false) }
     else {
-      val roundUrl = ApiTournamentRound.getUrl(slug, 1)
+      val roundUrl = ApiTournamentRound.firstRoundUrl(slug)
       ctx.isFailedUrl(roundUrl).flatMap {
         case true => ZIO.none
         case false =>

@@ -14,7 +14,7 @@ import ccas.api.clubmatch.ApiDailyMatch.{ApiDailyMatchCancelled, ApiDailyMatchFi
 import ccas.api.misc.enums.{GameResultDetail, PlayerStatus}
 import ccas.api.misc.subtypes.{ClubSlug, Elo, PlayerId, Username}
 import ccas.api.player.*
-import ccas.api.tournament.{ApiTournament, ApiTournamentRound}
+import ccas.api.tournament.ApiTournamentRound
 
 object TestApiJsonParsing extends ZIOSpecDefault {
   override def spec: Spec[Any, Throwable] = suite("API JSON parsing tests")(
@@ -35,7 +35,6 @@ object TestApiJsonParsing extends ZIOSpecDefault {
     generateTest[ApiMatchBoard]("matchBoardLive"),
     generateTest[ApiLiveMatch]("liveMatchFinished"),
     generateTest[ApiPlayerTournaments]("playerTournaments"),
-    generateTest[ApiTournament]("tournament"),
     generateTest[ApiTournamentRound]("tournamentRound"),
     test("a player archive with an aborted game decodes, and playedGames leaves the game out") {
       readFixture("playerArchiveAborted").map { body =>
@@ -52,6 +51,10 @@ object TestApiJsonParsing extends ZIOSpecDefault {
         val decoded = body.replace("\"staff\"", "\"mythic\"").fromJson[ApiPlayer]
         assertTrue(decoded.swap.exists(_.contains(".status")))
       }
+    },
+    test("a board with no games fails to decode, rather than throwing") {
+      val decoded = """{"board_scores": {}, "games": []}""".fromJson[ApiMatchBoard]
+      assertTrue(decoded.left.exists(_.contains("a board has 1 or 2 games, not 0")))
     },
     suite("a value we do not know, in a field nothing reads, does not fail the response")(
       ignoresValuesOf[ApiPlayer]("player")("league"),

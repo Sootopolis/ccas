@@ -3,15 +3,18 @@ package ccas.analysis.apps
 import java.sql.SQLException
 
 import com.augustnagro.magnum.sql
-import zio.{Exit, RIO, ZEnvironment, ZIO}
+import zio.{Exit, Ref, RIO, ZEnvironment, ZIO}
 import zio.http.*
-import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
+import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
+import ccas.analysis.apps.ref.TestRefAppSupport.apiTournamentRoundJson
 import ccas.analysis.tables.*
-import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
-import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, Username}
+import ccas.api.misc.enums.PlayerStatusCategory
+import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, TournamentSlug, Username}
+import ccas.api.player.ApiPlayer
 import ccas.utils.client.{BodyStore, ChessComClient, ReportedNotFound, TestChessComClientSupport}
+import ccas.utils.errors.safeMessage
 import ccas.utils.sql.{FailOnceDataSource, FreshSchemaLayer, PostgresClient}
 import ccas.utils.sql.PostgresClient.transactZIO
 
@@ -21,9 +24,9 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
   private val pidB = PlayerId(9102)
 
   private val resetTables = transactZIO {
+    sql"DELETE FROM api_response_cache".update.run()
     sql"DELETE FROM player_match_ref".update.run()
-    sql"DELETE FROM club_match_board".update.run()
-    sql"DELETE FROM club_match WHERE match_id = 90001".update.run()
+    sql"DELETE FROM player_tournament_ref".update.run()
     sql"DELETE FROM player_name".update.run()
     sql"DELETE FROM player_snapshot".update.run()
     sql"DELETE FROM player".update.run()
@@ -43,15 +46,29 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
     testFetchOrRecoverMarksTheFormerHolder,
     testVerificationPlayerIdMismatchReturnsNone,
     testVerificationWithoutHintChecksTheFormerHolder,
-    testTierBBoardEndpointResolves,
-    testTierBFallsBackToMatchEndpointWhenOpponentUnlinked,
+    testBoardNamesPlayerThoughOpponentRenamed,
+    testBoardAloneIsEnough,
+    testBoardStillShowingTheOldNameCannotTell,
+    testReasonIsTheFirstFound,
+    testBoardShowingANameNobodyHoldsCannotTell,
+    testBoardRequestFailureCannotTell,
+    testUnreadableProfileOnTheBoardCannotTell,
+    testUnreadableOpponentDoesNotHideThePlayer,
+    testBoardOfOthersCannotTell,
+    testPagesReportedNotFoundGiveNoNewName,
+    testBoardReportedNotFoundFallsBackToTheTournament,
+    testTournamentRoundNamesThePlayerAtThePosition,
+    testTournamentRequestFailureCannotTell,
+    testTournamentWithNobodyAtThePositionCannotTell,
+    testWrongNameOnRecordSendsTheSearchToTheBoard,
+    testSearchThatCannotTellLogsThe404,
     testResolveAndReconcileUpdatesPlayer
   ) @@ TestAspect.before(resetTables)).provideShared(
     FreshSchemaLayer(schema = "test_username_rename_resolver", onInit = Tables.ensureTables)
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
 
   private def verifyHinted(client: ChessComClient, stale: Username, playerId: PlayerId) =
-    UsernameRenameResolver.resolveAndVerify(client, stale, playerId, tournamentFallback = true)
+    UsernameRenameResolver.resolveAndVerify(client, stale, playerId)
 
   /** Whether `exit` failed with the original reported 404, no former holder taken in its place. */
   private def reportedMissing(exit: Exit[Throwable, ProfileRead]): Boolean =
@@ -64,32 +81,47 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
   ) =
     Player.insertIfNew(Player(pid, TestTimes.t0, Username(username), status, None, TestTimes.t0))
 
-  /** Local fake client that adds a `/pub/match/{id}/{board}` route on top of the shared `RecruitmentTestSupport`
-    * routes. Used by Tier B tests since `buildRoutes` doesn't expose the board endpoint.
+  private val boardPath      = "match/90001/1"
+  private val tournamentPath = "tournament/some-open/1"
+
+  /** A client answering `responses` by path under `/pub/`, `broken` paths with a 500, and any other with a reported 404,
+    * with the paths asked for.
     */
-  private def fakeClientWithBoard(responses: Map[String, String]): RIO[PostgresClient & BodyStore, ChessComClient] = {
-    val routes: Routes[Any, Response] = Routes(
-      Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
-        responses.get(s"player/$username") match {
-          case Some(json) => Response.json(json)
-          case None       => notFoundResponse
+  private def pagesClient(
+    responses: Map[String, String],
+    broken: Set[String] = Set.empty
+  ): RIO[PostgresClient & BodyStore, (ChessComClient, Ref[List[String]])] =
+    TestChessComClientSupport.recordingClient(
+      Routes(
+        Method.GET / "pub" / trailing -> handler { (path: Path, _: Request) =>
+          val key = path.segments.mkString("/")
+          if (broken(key)) { Response.status(Status.InternalServerError) }
+          else { responses.get(key).fold(notFoundResponse)(Response.json(_)) }
         }
-      },
-      Method.GET / "pub" / "match" / long("id") / int("board") -> handler { (id: Long, board: Int, _: Request) =>
-        responses.get(s"match/$id/$board") match {
-          case Some(json) => Response.json(json)
-          case None       => notFoundResponse
-        }
-      },
-      Method.GET / "pub" / "match" / long("id") -> handler { (id: Long, _: Request) =>
-        responses.get(s"match/$id") match {
-          case Some(json) => Response.json(json)
-          case None       => notFoundResponse
-        }
-      }
+      )
     )
-    TestChessComClientSupport.fakeClient(routes)
-  }
+
+  private def profile(pid: PlayerId, username: String): (String, String) =
+    s"player/$username" -> apiPlayerJson(PlayerId.unwrap(pid), username)
+
+  private def board(white: String, black: String): (String, String) =
+    boardPath -> apiMatchBoardJson(90001L, 1, white, black)
+
+  private def tournamentRound(usernames: String*): (String, String) =
+    tournamentPath -> apiTournamentRoundJson(usernames.toList)
+
+  /** pidA, whom we know as alpha, on the board at [[boardPath]]. */
+  private def seedAlphaOnBoard =
+    insertPlayer(pidA, "alpha") *>
+      PlayerMatchRef.upsert(PlayerMatchRef(pidA, ClubMatchId(90001L), isLive = false, isTeam1 = true, boardIdx = 1))
+
+  /** pidA's place on the page at [[tournamentPath]]. */
+  private def seedTournament(position: Int) =
+    PlayerTournamentRef.upsert(PlayerTournamentRef(pidA, TournamentSlug("some-open"), position))
+
+  /** What looking for pidA, last known as alpha, comes to. */
+  private def searchForAlpha(client: ChessComClient): RIO[PostgresClient, Either[String, Option[Username]]] =
+    verifyHinted(client, Username("alpha"), pidA).mapBoth(_.safeMessage, _.map(_.username)).either
 
   // Holds `former`, then `current` from a later write: the history Tier A reads, recorded the way production does.
   private def insertRenamed(pid: PlayerId, former: String, current: String) =
@@ -254,92 +286,180 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       } yield assertTrue(reportedMissing(exit))
     }
 
-  private def testTierBBoardEndpointResolves =
-    test("Tier B: board endpoint identifies the renamed player by eliminating opponent") {
-      // pidA renamed alpha → newA, and the database only ever saw it as older-a, so no one held "alpha" → Tier A None.
-      // PlayerMatchRef(pidA, match=90001, board=1, isTeam1=true) exists. Board endpoint returns newA vs opponent.
-      // Opponent (pidB, "opponent") is resolved via ClubMatchBoard.team2PlayerIdOption.
-      val matchId = ClubMatchId(90001L)
-      val responses = Map(
-        s"match/90001/1" -> apiMatchBoardJson(90001L, 1, "newa", "opponent"),
-        s"player/newa"   -> apiPlayerJson(PlayerId.unwrap(pidA), "newa")
-      )
+  private def testBoardNamesPlayerThoughOpponentRenamed =
+    test("Tier B: the board names the player by id, though the opponent has renamed too") {
       for {
-        client <- fakeClientWithBoard(responses)
-        _      <- insertPlayer(pidA, "older-a")
-        _      <- insertPlayer(pidB, "opponent")
-        _ <- ClubMatch.upsert(
-          ClubMatch(
-            matchId = matchId,
-            name = "Test Match",
-            status = ClubMatchStatus.Finished,
-            timeClass = TimeClass.Daily,
-            startTime = Some(TestTimes.t0),
-            endTime = Some(TestTimes.t1),
-            boards = 1,
-            team1ClubIdOption = None,
-            team1ScoreX2 = 20,
-            team2ClubIdOption = None,
-            team2ScoreX2 = 10,
-            fetchedAt = TestTimes.t0,
-            processedBodyHash = None
-          )
-        )
-        _ <- ClubMatchBoard.insertBatch(
-          List(ClubMatchBoard(matchId, 1, Some(pidA), false, Some(pidB), false, 2, 0))
-        )
-        _ <- PlayerMatchRef.upsert(
-          PlayerMatchRef(playerId = pidA, matchId = matchId, isLive = false, isTeam1 = true, boardIdx = 1)
-        )
-        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
-      } yield assertTrue(result.contains(Username("newa")))
+        _           <- seedAlphaOnBoard *> insertPlayer(pidB, "opponent")
+        (client, _) <- pagesClient(Map(board("opponent-2", "newa"), profile(pidA, "newa"), profile(pidB, "opponent-2")))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result == Right(Some(Username("newa"))))
     }
 
-  // Regression for #258: opposingCurrentUsername prefers the DB link (club_match_board.team2PlayerIdOption), so the
-  // above test never actually reaches RefHelpers.fetchTeamMatchTeamsOptional. This forces the opposing side
-  // unlinked so the fallback to the full match endpoint is what resolves the rename.
-  private def testTierBFallsBackToMatchEndpointWhenOpponentUnlinked =
-    test("Tier B: opposing side not linked in club_match_board falls back to the match endpoint") {
-      val matchId = ClubMatchId(90002L)
+  // Match pages can fail for days while their boards answer (docs/chess-com-api.md).
+  private def testBoardAloneIsEnough =
+    test("Tier B: the board alone is enough: no match page is requested, nor the opponent's profile once found") {
+      for {
+        _               <- seedAlphaOnBoard
+        (client, asked) <- pagesClient(Map(board("newa", "opponent"), profile(pidA, "newa"), profile(pidB, "opponent")))
+        result          <- searchForAlpha(client)
+        paths           <- asked.get
+      } yield assertTrue(
+        result == Right(Some(Username("newa"))),
+        paths == List(s"/pub/$boardPath", "/pub/player/newa")
+      )
+    }
+
+  private def testBoardStillShowingTheOldNameCannotTell =
+    test("Tier B: a board that still shows the old name cannot tell") {
+      for {
+        _           <- seedAlphaOnBoard
+        (client, _) <- pagesClient(Map(board("alpha", "opponent"), profile(pidB, "opponent")))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains("still shows the name we hold, alpha")))
+    }
+
+  private def testReasonIsTheFirstFound =
+    test("Tier B: a search that cannot tell gives the first reason found, not the opponent's missing profile") {
+      for {
+        _           <- seedAlphaOnBoard
+        (client, _) <- pagesClient(Map(board("alpha", "opponent")))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains("still shows the name we hold, alpha")))
+    }
+
+  // pidA has renamed again since the board was read.
+  private def testBoardShowingANameNobodyHoldsCannotTell =
+    test("Tier B: a board showing a name nobody holds now cannot tell") {
+      for {
+        _           <- seedAlphaOnBoard
+        (client, _) <- pagesClient(Map(board("newa", "opponent"), profile(pidB, "opponent")))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains("nobody holds the name newa")))
+    }
+
+  private def testBoardRequestFailureCannotTell =
+    test("Tier B: a board request that fails cannot tell") {
+      for {
+        _           <- seedAlphaOnBoard
+        (client, _) <- pagesClient(Map.empty, broken = Set(boardPath))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains(s"HTTP 500 for: https://api.chess.com/pub/$boardPath")))
+    }
+
+  private def testUnreadableProfileOnTheBoardCannotTell =
+    test("Tier B: a name on the board whose profile cannot be read cannot tell") {
+      for {
+        _           <- seedAlphaOnBoard
+        (client, _) <- pagesClient(Map(board("newa", "opponent"), profile(pidB, "opponent")), Set("player/newa"))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains("player/newa")))
+    }
+
+  private def testUnreadableOpponentDoesNotHideThePlayer =
+    test("Tier B: an opponent whose profile cannot be read does not hide the player") {
+      for {
+        _           <- seedAlphaOnBoard
+        (client, _) <- pagesClient(Map(board("opponent", "newa"), profile(pidA, "newa")), Set("player/opponent"))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result == Right(Some(Username("newa"))))
+    }
+
+  private def testBoardOfOthersCannotTell =
+    test("Tier B: a board whose names both answer for others cannot tell") {
+      for {
+        _ <- seedAlphaOnBoard
+        (client, _) <- pagesClient(
+          Map(board("stranger", "opponent"), profile(PlayerId(9103), "stranger"), profile(pidB, "opponent"))
+        )
+        result <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains("shows no name that answers for them")))
+    }
+
+  private def testPagesReportedNotFoundGiveNoNewName =
+    test("Tier B: a board and a tournament both reported not found give no new name") {
+      for {
+        _               <- seedAlphaOnBoard *> seedTournament(0)
+        (client, asked) <- pagesClient(Map.empty)
+        result          <- searchForAlpha(client)
+        paths           <- asked.get
+      } yield assertTrue(result == Right(None), paths == List(s"/pub/$boardPath", s"/pub/$tournamentPath"))
+    }
+
+  private def testBoardReportedNotFoundFallsBackToTheTournament =
+    test("Tier B: a board reported not found falls back to the tournament") {
+      for {
+        _           <- seedAlphaOnBoard *> seedTournament(0)
+        (client, _) <- pagesClient(Map(tournamentRound("newa", "winner"), profile(pidA, "newa")))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result == Right(Some(Username("newa"))))
+    }
+
+  // The tournament's own page lists the same players in another order: reading the position there found a stranger.
+  private def testTournamentRoundNamesThePlayerAtThePosition =
+    test("Tier B: the tournament's round 1 page, not the tournament's own, names the player at the stored position") {
+      val ownPage = "tournament/some-open" -> apiTournamentRoundJson(List("newa", "winner", "third"))
       val responses = Map(
-        s"match/90002" -> apiDailyMatchJson(
-          matchId = 90002L,
-          team1Club = "clubx",
-          team2Club = "cluby",
-          team1Players = List(("newa", 1)),
-          team2Players = List(("opponent", 1))
-        ),
-        s"match/90002/1" -> apiMatchBoardJson(90002L, 1, "newa", "opponent"),
-        s"player/newa"   -> apiPlayerJson(PlayerId.unwrap(pidA), "newa")
+        ownPage,
+        tournamentRound("third", "newa", "winner"),
+        profile(pidA, "newa"),
+        profile(pidB, "winner"),
+        profile(PlayerId(9103), "third")
       )
       for {
-        client <- fakeClientWithBoard(responses)
-        _      <- insertPlayer(pidA, "older-a")
-        _ <- ClubMatch.upsert(
-          ClubMatch(
-            matchId = matchId,
-            name = "Test Match",
-            status = ClubMatchStatus.Finished,
-            timeClass = TimeClass.Daily,
-            startTime = Some(TestTimes.t0),
-            endTime = Some(TestTimes.t1),
-            boards = 1,
-            team1ClubIdOption = None,
-            team1ScoreX2 = 20,
-            team2ClubIdOption = None,
-            team2ScoreX2 = 10,
-            fetchedAt = TestTimes.t0,
-            processedBodyHash = None
-          )
-        )
-        _ <- ClubMatchBoard.insertBatch(
-          List(ClubMatchBoard(matchId, 1, Some(pidA), false, None, false, 2, 0))
-        )
-        _ <- PlayerMatchRef.upsert(
-          PlayerMatchRef(playerId = pidA, matchId = matchId, isLive = false, isTeam1 = true, boardIdx = 1)
-        )
-        result <- verifyHinted(client, Username("alpha"), pidA).map(_.map(_.username))
-      } yield assertTrue(result.contains(Username("newa")))
+        _               <- insertPlayer(pidA, "alpha") *> seedTournament(1)
+        (client, asked) <- pagesClient(responses)
+        result          <- searchForAlpha(client)
+        paths           <- asked.get
+      } yield assertTrue(
+        result == Right(Some(Username("newa"))),
+        paths == List(s"/pub/$tournamentPath", "/pub/player/newa")
+      )
+    }
+
+  private def testTournamentRequestFailureCannotTell =
+    test("Tier B: a tournament request that fails cannot tell") {
+      for {
+        _           <- insertPlayer(pidA, "alpha") *> seedTournament(0)
+        (client, _) <- pagesClient(Map.empty, broken = Set(tournamentPath))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains(tournamentPath)))
+    }
+
+  private def testTournamentWithNobodyAtThePositionCannotTell =
+    test("Tier B: a tournament page with nobody at the stored position cannot tell") {
+      for {
+        _           <- insertPlayer(pidA, "alpha") *> seedTournament(2)
+        (client, _) <- pagesClient(Map(tournamentRound("winner", "third")))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains("shows no name that answers for them")))
+    }
+
+  // pidA went from alpha to beta, which we recorded, then to newa, which we have not.
+  private def testWrongNameOnRecordSendsTheSearchToTheBoard =
+    test("a new name on record that is not theirs sends the search on to the board") {
+      for {
+        _ <- insertRenamed(pidA, "alpha", "beta")
+        _ <- PlayerMatchRef.upsert(PlayerMatchRef(pidA, ClubMatchId(90001L), isLive = false, isTeam1 = true, 1))
+        (client, _) <- pagesClient(Map(board("newa", "opponent"), profile(pidA, "newa"), profile(pidB, "opponent")))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result == Right(Some(Username("newa"))))
+    }
+
+  // The name is theirs still: it is the stats page that is missing.
+  private def testSearchThatCannotTellLogsThe404 =
+    test(
+      "withPlayerRenameRecovery: a search that cannot tell fails with its own error, and the original 404 is logged"
+    ) {
+      for {
+        _           <- seedAlphaOnBoard
+        (client, _) <- pagesClient(Map(board("alpha", "opponent"), profile(pidA, "alpha"), profile(pidB, "opponent")))
+        fetch = (name: Username) => client.getUncached[ApiPlayer](ApiPlayer.getUrl(name).addPath("stats"))
+        result <- fetch(Username("alpha")).withPlayerRenameRecovery(client, Username("alpha"), pidA)(fetch).either
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        result.left.exists(_.safeMessage.contains(boardPath)),
+        logged.exists(line => line.contains("player/alpha/stats") && line.contains("could not tell"))
+      )
     }
 
   private def testResolveAndReconcileUpdatesPlayer =

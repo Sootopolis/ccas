@@ -77,7 +77,8 @@ private[recruitment] object RecruitmentFilterDefs {
       env.run.client.getUncached[ApiPlayer](ApiPlayer.getUrl(env.candidate.username))
 
     /** The profile of the player our rows list, found by their id if the name is reported missing or answers for someone
-      * else. `None` once no name leads to them: our rows would offer the same name on every run (#719).
+      * else. `None` once no name leads to them: our rows would offer the same name on every run (#719). A search that
+      * cannot tell fails, which stores no row, so the log is all that says why they are still held over (#721).
       */
     private def profileById(env: FilterEnv, playerId: PlayerId): RIO[PostgresClient, Option[ApiPlayer]] = {
       val client   = env.run.client
@@ -85,10 +86,14 @@ private[recruitment] object RecruitmentFilterDefs {
       client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(listedAs)).map(_.filter(_.playerId == playerId)).flatMap {
         case Some(apiPlayer) => ZIO.some(apiPlayer)
         case None =>
-          UsernameRenameResolver.resolveAndReconcile(client, listedAs, playerId).tap {
-            case Some(apiPlayer) => ZIO.logInfo(s"  Rename recovered: $listedAs → ${apiPlayer.username}")
-            case None            => ZIO.logInfo(s"  No name found for player $playerId, last known as $listedAs")
-          }
+          UsernameRenameResolver.resolveAndReconcile(client, listedAs, playerId).tapBoth(
+            error =>
+              ZIO.logWarning(s"  Could not check player $playerId, last known as $listedAs: ${error.safeMessage}"),
+            {
+              case Some(apiPlayer) => ZIO.logInfo(s"  Rename recovered: $listedAs → ${apiPlayer.username}")
+              case None            => ZIO.logInfo(s"  No name found for player $playerId, last known as $listedAs")
+            }
+          )
       }
     }
 

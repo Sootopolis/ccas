@@ -2,7 +2,7 @@ package ccas.api.clubmatch
 
 import zio.Chunk
 import zio.http.URL
-import zio.json.{jsonMemberNames, JsonDecoder, SnakeCase}
+import zio.json.{jsonMemberNames, DeriveJsonDecoder, JsonDecoder, SnakeCase}
 
 import ccas.api.clubmatch.ApiMatchBoard.ApiBoardGame
 import ccas.api.misc.Accuracies
@@ -11,8 +11,7 @@ import ccas.api.misc.subtypes.{ClubMatchId, Elo, Username}
 import ccas.utils.json.JsonDecoding.given
 
 @jsonMemberNames(SnakeCase)
-final case class ApiMatchBoard(boardScores: Map[Username, Double], games: Chunk[ApiBoardGame]) derives JsonDecoder {
-  require(games.nonEmpty && games.length <= 2, s"A board can only have 1 or 2 games:\n$this")
+final case class ApiMatchBoard(boardScores: Map[Username, Double], games: Chunk[ApiBoardGame]) {
 
   /** Every player on the board, once each. */
   def usernames: List[Username] = games.toList.flatMap(_.usernames).distinct
@@ -36,6 +35,12 @@ object ApiMatchBoard {
 
   private given JsonDecoder[Either[URL, ApiBoardPlayer]] =
     JsonDecoder[URL].orElseEither(JsonDecoder[ApiBoardPlayer])
+
+  // Not a `require`: what a constructor throws while decoding is a defect, which stops the run (#721).
+  given JsonDecoder[ApiMatchBoard] = DeriveJsonDecoder.gen[ApiMatchBoard].mapOrFail { board =>
+    val count = board.games.length
+    Either.cond(count == 1 || count == 2, board, s"a board has 1 or 2 games, not $count")
+  }
 
   @jsonMemberNames(SnakeCase)
   final case class ApiBoardGame(

@@ -151,8 +151,8 @@ private[history] object HistorySeeding {
       }.map(acc + _)
     }
 
-  /** Delegates to [[UsernameRenameResolver.resolveFromBoard]]. The resolver owns the board-endpoint primitive used
-    * for both this unresolved-player retry path and HistoryApp Phase 2 / other rename-recovery sites.
+  /** Delegates to [[UsernameRenameResolver.resolveFromBoard]], which only this uses: an unresolved board player has no
+    * player id, which every other search that reads a match board goes by.
     */
   private def recoverRenamedUsername(
     client: ChessComClient,

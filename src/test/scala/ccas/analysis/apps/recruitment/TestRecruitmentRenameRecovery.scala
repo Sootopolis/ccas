@@ -60,6 +60,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
     recruitEvaluatesSomeoneNotFoundOnceAClubListsThem,
     recruitEvaluatesWhoeverHoldsTheDeadNameNow,
     recruitKeepsHeldOverWhoseNewNameCannotBeChecked,
+    recruitKeepsHeldOverWhoseBoardIsOutOfDate,
     recruitFindsRenamedFinishedMatchOpponentById
   ).provideShared(
     FreshSchemaLayer(schema = "test_recruitment_rename_recovery", onInit = Tables.ensureTables),
@@ -647,14 +648,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
   private val renamedOnBoard = freshProfile ++ Map(
     s"club/$clubSlug"         -> apiClubJson(clubId.value, clubSlug.value),
     s"club/$clubSlug/members" -> apiClubMembersJson(Nil),
-    "match/8001" -> apiDailyMatchJson(
-      matchId = 8001L,
-      team1Club = "alices-club",
-      team2Club = "other-club",
-      team1Players = List(("alice-new", 1)),
-      team2Players = List(("opponent", 1))
-    ),
-    "match/8001/1" -> apiMatchBoardJson(8001L, 1, "alice-new", "opponent")
+    "match/8001/1"            -> apiMatchBoardJson(8001L, 1, "alice-new", "opponent")
   )
 
   private val oldNameTaken = renamedOnBoard + ("player/alice-old" -> apiPlayerJson(takerId.value, "alice-old"))
@@ -864,6 +858,28 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
         rows <- RecruitmentCandidate.selectByRun(run.runId)
         held <- stillHeld
       } yield assertTrue(rows.isEmpty, held == List(pid))
+    }
+
+  private def recruitKeepsHeldOverWhoseBoardIsOutOfDate =
+    test(
+      "recruit: a held-over candidate whose board still shows the old name stays held over, with no row, and is logged"
+    ) {
+      val responses = renamedOnBoard ++ Map(
+        "match/8001/1"    -> apiMatchBoardJson(8001L, 1, "alice-old", "opponent"),
+        "player/opponent" -> apiPlayerJson(takerId.value, "opponent")
+      )
+      for {
+        _      <- seedHeldOver *> seedBoardOfAlice
+        client <- fakeChessComClient(responses = responses, failures = Set("alice-old"))
+        run    <- runRecruit(client, target = Some(5))
+        rows   <- RecruitmentCandidate.selectByRun(run.runId)
+        held   <- stillHeld
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        rows.isEmpty,
+        held == List(pid),
+        logged.count(_.contains(s"Could not check player $pid, last known as alice-old")) == 1
+      )
     }
 
   private def recruitFindsRenamedFinishedMatchOpponentById =

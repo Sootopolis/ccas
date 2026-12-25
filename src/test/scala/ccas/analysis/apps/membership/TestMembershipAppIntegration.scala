@@ -18,7 +18,6 @@ import ccas.analysis.apps.membership.MembershipReport.InferredMember
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
   apiClubJson,
   apiClubMembersJson,
-  apiDailyMatchJson,
   apiMatchBoardJson,
   apiPlayerJson
 }
@@ -905,6 +904,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     testAnUnreadableProfileLeavesTheMemberUnchecked,
     testAnUnreportedNotFoundLeavesTheMemberUnchecked,
     testARenameThatCannotTellLeavesTheMemberUnchecked,
+    testAnUnreadableBoardLeavesTheMemberUnchecked,
     testAnUncheckedHiddenMemberKeepsItsRow,
     testAMemberUncheckedTwiceKeepsTheFirstDate,
     testAMemberWhoseRenameIsNotFoundStaysWhileANameIsUnread,
@@ -1045,7 +1045,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     storedStatus: PlayerStatusCategory,
     profile: String,
     clubLists: Map[String, String],
-    profileFailures: Map[String, Response]
+    profileFailures: Map[String, Response],
+    board: String
   ) = {
     val player = Player(pid5, Times.t0, Username("ed-old"), storedStatus, None, Times.t0)
     val mem    = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t0)
@@ -1058,12 +1059,9 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
       slugs = Set(club.slug),
       knownPlayersByUsername = Map.empty
     )
-    val responses      = Map("ed-new" -> profile)
-    val matchResponses = Map(matchRefId.value.toString -> matchShowing("ed-new"))
-    // The resolver's Tier B board-endpoint trick fetches /pub/match/{id}/{board} and reads the surviving username
-    // after eliminating the opposing side. Provide a fixture where ed-new (the renamed player) appears as team1's
-    // board-1 occupant alongside `opponent`.
-    val boardResponses = Map((matchRefId.value.toString, "1") -> boardShowing("ed-new"))
+    val responses = Map("ed-new" -> profile)
+    // The rename search reads /pub/match/{id}/{board} and takes the name on it that answers for the player's id.
+    val boardResponses = Map((matchRefId.value.toString, "1") -> board)
 
     for {
       _ <- seedDb(players = List(player), members = List(mem), matchRefs = List(ref))
@@ -1071,7 +1069,6 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         responses = responses,
         failures = Set("ed-old"),
         clubsResponses = clubLists,
-        matchResponses = matchResponses,
         boardResponses = boardResponses,
         profileFailures = profileFailures
       )
@@ -1085,17 +1082,7 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
     } yield result
   }
 
-  /** The match at [[matchRefId]], with `name` on the test club's board 1 against `opponent`. */
-  private def matchShowing(name: String) =
-    apiDailyMatchJson(
-      matchId = matchRefId.value,
-      team1Club = "test-club",
-      team2Club = "other-club",
-      team1Players = List(name -> 1),
-      team2Players = List("opponent" -> 1)
-    )
-
-  /** Board 1 of [[matchShowing]]. */
+  /** Board 1 of the match at [[matchRefId]], with `name` against `opponent`. */
   private def boardShowing(name: String) =
     apiMatchBoardJson(matchId = matchRefId.value, board = 1, team1Username = name, team2Username = "opponent")
 
@@ -1108,7 +1095,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         storedStatus = Active,
         profile = edNewProfile,
         clubLists = Map.empty,
-        profileFailures = Map.empty
+        profileFailures = Map.empty,
+        board = boardShowing("ed-new")
       ).map { result =>
         val changes = result.changes.head.changes
         assertTrue(
@@ -1129,7 +1117,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         storedStatus = Active,
         profile = edNewProfile,
         clubLists = Map.empty,
-        profileFailures = Map.empty
+        profileFailures = Map.empty,
+        board = boardShowing("ed-new")
       ).map { result =>
         val changes = result.changes.head.changes
         assertTrue(
@@ -1158,7 +1147,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         storedStatus = Active,
         profile = closed,
         clubLists = Map("ed-new" -> clubListJson("test-club" -> Times.t0)),
-        profileFailures = Map.empty
+        profileFailures = Map.empty,
+        board = boardShowing("ed-new")
       ).map { result =>
         assertTrue(
           result.changes.flatMap(_.changes).toSet ==
@@ -1176,7 +1166,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         storedStatus = Closed,
         profile = edNewProfile,
         clubLists = Map.empty,
-        profileFailures = Map.empty
+        profileFailures = Map.empty,
+        board = boardShowing("ed-new")
       ).map { result =>
         assertTrue(
           result.changes.flatMap(_.changes).toSet ==
@@ -1334,7 +1325,8 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
         storedStatus = Active,
         profile = edNewProfile,
         clubLists = Map.empty,
-        profileFailures = Map("ed-new" -> serverError)
+        profileFailures = Map("ed-new" -> serverError),
+        board = boardShowing("ed-new")
       ).map { result =>
         val row = ClubMember.joined(clubId = clubId, playerId = pid5, since = Times.t0)
         assertTrue(
@@ -1342,6 +1334,24 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
           result.changes.flatMap(_.changes).size == 1,
           result.uncheckedMemberships == Chunk(row.copy(lastListed = Some(Times.t0))),
           result.updatedPlayers.isEmpty,
+          result.closedMemberships.isEmpty
+        )
+      }
+    }
+
+  // ed-old reports 404, and the board that would name him says so little that it does not decode.
+  private def testAnUnreadableBoardLeavesTheMemberUnchecked =
+    test("a member the roster dropped whose board cannot be read stays a member, unchecked") {
+      runMatchRefFallbackRenamed(
+        apiMap = Map.empty,
+        storedStatus = Active,
+        profile = edNewProfile,
+        clubLists = Map.empty,
+        profileFailures = Map.empty,
+        board = "{}"
+      ).map { result =>
+        assertTrue(
+          uncheckedIn(result).map(_.lastSeen) == Chunk(Times.t0),
           result.closedMemberships.isEmpty
         )
       }
@@ -1834,10 +1844,6 @@ object TestMembershipAppIntegration extends ZIOSpecDefault {
                 else { Response.json(profileOf(pid0, "alice2")._2) }
               }
             } else { ZIO.succeed(notFound) }
-          },
-          Method.GET / "pub" / "match" / string("id") -> handler { (id: String, _: Request) =>
-            if (id == matchId) { Response.json(matchShowing("alice2")) }
-            else { notFound }
           },
           Method.GET / "pub" / "match" / string("id") / string("board") -> handler {
             (id: String, boardIdx: String, _: Request) =>
