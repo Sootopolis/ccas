@@ -673,8 +673,7 @@ private[membership] object MembershipClassify {
       .resolveAndVerify(
         client,
         staleUsername = state.player.username,
-        playerIdHint = playerId,
-        tournamentFallback = true
+        playerIdHint = playerId
       )
       .foldZIO(
         error => ZIO.succeed(uncheckedMember(storedRoster, state, now, error.safeMessage)),

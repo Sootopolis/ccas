@@ -1,6 +1,7 @@
 package ccas.analysis.apps
 
-import zio.{RIO, ZIO}
+import zio.{RIO, Task, ZIO}
+import zio.http.URL
 
 import ccas.analysis.apps.ref.RefHelpers
 import ccas.analysis.tables.*
@@ -8,8 +9,9 @@ import ccas.api.clubmatch.ApiMatchBoard
 import ccas.api.clubmatch.TeamMatchPlayerStarted
 import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, Username}
 import ccas.api.player.ApiPlayer
-import ccas.api.tournament.ApiTournament
-import ccas.utils.client.{swallowRecoveryErrors, ChessComClient, HttpStatusException, ReportedNotFound}
+import ccas.api.tournament.ApiTournamentRound
+import ccas.utils.client.{ChessComClient, HttpStatusException, ReportedNotFound}
+import ccas.utils.errors.safeMessage
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
 
@@ -17,11 +19,11 @@ import ccas.utils.sql.PostgresClient.withTransaction
   *
   *  - **Tier A (DB lookup)** — never fires HTTP: [[PlayerName.selectCurrentHolder]], then
   *    [[PlayerName.selectHolders]] on a miss, for renames our DB already learned by another path.
-  *  - **Tier B (board endpoint)** — only when Tier A returns `None` and a `playerIdHint` is supplied. Fetches a
-  *    `PlayerMatchRef` board and identifies the player by eliminating the opposing side's canonical name, optionally
-  *    falling back to `PlayerTournamentRef`.
+  *  - **Tier B (a page they appear on)** — only with a player id, when Tier A leads nowhere. Reads the match board on
+  *    record for the player, or else round 1 of the tournament on record, and takes the name on it that answers for
+  *    their id.
   *
-  * A verification fetch confirms the `playerId` before the name is returned; [[resolveAndReconcile]] also runs
+  * Either way a profile fetch confirms the player id before the name is returned; [[resolveAndReconcile]] also runs
   * `PlayerUpdater.reconcile` so future lookups skip the resolver. Every candidate is a name some player holds now, so
   * a player holding none yields no candidate from the database.
   *
@@ -35,17 +37,21 @@ object UsernameRenameResolver {
     * `PlayerUpdater.reconcile` themselves so the rename and downstream writes commit atomically. Callers that just
     * want the rename persisted with no other side effects should use [[resolveAndReconcile]].
     *
-    * `None` means no rename was found. A resolution that cannot tell — a database error, or a verification fetch that
-    * fails other than by a reported 404 — fails with its own error instead. The player id is required: with none,
-    * recovery can only guess, which [[fetchOrRecover]] marks (#634).
+    * `None` means our records lead to no rename and no page to look on. A search that cannot tell — a database error, a
+    * page or a profile that cannot be read, or a page that does not lead to the player — fails with its own error
+    * instead. The player id is required: with none, recovery can only guess, which [[fetchOrRecover]] marks (#634).
     */
   def resolveAndVerify(
     client: ChessComClient,
     staleUsername: Username,
-    playerIdHint: PlayerId,
-    tournamentFallback: Boolean
+    playerIdHint: PlayerId
   ): RIO[PostgresClient, Option[ApiPlayer]] =
-    resolveAndVerifyCandidate(client, staleUsername, Some(playerIdHint), tournamentFallback)
+    ZIO.collectFirst(
+      List(
+        resolveFromRecords(client, staleUsername, Some(playerIdHint)),
+        tierBPage(client, playerIdHint, staleUsername)
+      )
+    )(identity)
 
   /** Resolves the current canonical username AND persists the discovery via `PlayerUpdater.reconcile` in a dedicated
     * transaction. Returns the verified `ApiPlayer`. Use this when the caller has no other writes to coordinate;
@@ -56,7 +62,7 @@ object UsernameRenameResolver {
     staleUsername: Username,
     playerIdHint: PlayerId
   ): RIO[PostgresClient, Option[ApiPlayer]] =
-    resolveAndVerify(client, staleUsername, playerIdHint, tournamentFallback = true).tap {
+    resolveAndVerify(client, staleUsername, playerIdHint).tap {
       case Some(apiPlayer) => withTransaction(PlayerUpdater.reconcile(apiPlayer))
       case None            => ZIO.unit
     }
@@ -69,7 +75,7 @@ object UsernameRenameResolver {
   def fetchOrRecover(client: ChessComClient, username: Username): RIO[PostgresClient, ProfileRead] =
     client.getUncached[ApiPlayer](ApiPlayer.getUrl(username)).map(ProfileRead.UnderName(_)).catchSome {
       case e: ReportedNotFound =>
-        resolveAndVerifyCandidate(client, username, None, tournamentFallback = true)
+        resolveFromRecords(client, username, None)
           .someOrFail(e)
           .map(ProfileRead.OfFormerHolder(_))
     }
@@ -88,7 +94,7 @@ object UsernameRenameResolver {
     isLive: Boolean
   ): RIO[PostgresClient, Option[Username]] =
     for {
-      boardData <- fetchBoard(client, matchId, board, isLive)
+      boardData <- client.get[ApiMatchBoard](boardUrl(matchId, board, isLive))
       usernames = boardData.usernames
       result <-
         if (usernames.size != 2) { ZIO.none }
@@ -104,7 +110,15 @@ object UsernameRenameResolver {
 
   // ---- Tier A: DB lookup ----
 
-  /** The player a tier found, with the name to ask Chess.com for them under. */
+  /** Tier A's player, under the name our records give them now, if that name answers for them. */
+  private def resolveFromRecords(
+    client: ChessComClient,
+    staleUsername: Username,
+    playerIdHint: Option[PlayerId]
+  ): RIO[PostgresClient, Option[ApiPlayer]] =
+    tierADb(staleUsername, playerIdHint).flatMap(ZIO.foreach(_)(verify(client, _))).map(_.flatten)
+
+  /** The player our records find, with the name to ask Chess.com for them under. */
   private final case class Candidate(playerId: PlayerId, username: Username)
 
   /** The player the stale name points to, with the name they hold now. */
@@ -136,35 +150,82 @@ object UsernameRenameResolver {
     }
   }
 
-  // ---- Tier B: Board endpoint trick ----
+  // ---- Tier B: a page the player appears on ----
 
-  private def tierBBoard(
+  /** The names on a page the player appears on under their current name: both sides of a board, or their place in a
+    * tournament.
+    */
+  private final case class NamePage(url: URL, names: List[Username])
+
+  /** A page the player should be on that does not say what they are called now. */
+  private final class InconclusivePageException(page: NamePage, detail: String)
+      extends RuntimeException(s"${page.url.encode} cannot tell a new name: $detail")
+
+  /** `None` if no page is on record for the player, or those on record are reported not found. */
+  private def tierBPage(
     client: ChessComClient,
     playerId: PlayerId,
-    staleUsername: Username,
-    tournamentFallback: Boolean
-  ): RIO[PostgresClient, Option[Username]] =
-    PlayerMatchRef.findOrInfer(playerId).flatMap {
-      case Some(ref) => resolveFromBoard(client, staleUsername, ref.matchId, ref.boardIdx, ref.isTeam1, ref.isLive)
-      case None =>
-        if (tournamentFallback) {
-          PlayerTournamentRef.selectId(playerId).flatMap {
-            case None      => ZIO.none
-            case Some(ref) => resolveFromTournament(client, ref, staleUsername)
-          }
-        } else { ZIO.none }
-    }.swallowRecoveryErrors(s"Tier B rename recovery for $staleUsername")
-
-  private def fetchBoard(
-    client: ChessComClient,
-    matchId: ClubMatchId,
-    board: Short,
-    isLive: Boolean
-  ): RIO[Any, ApiMatchBoard] = {
-    val url = if (isLive) { ApiMatchBoard.liveUrl(matchId, board.toInt) }
-    else { ApiMatchBoard.dailyUrl(matchId, board.toInt) }
-    client.get[ApiMatchBoard](url)
+    staleUsername: Username
+  ): RIO[PostgresClient, Option[ApiPlayer]] = {
+    val board = PlayerMatchRef.findOrInfer(playerId).flatMap(ZIO.foreach(_)(readBoard(client, _))).map(_.flatten)
+    val tournament =
+      PlayerTournamentRef.selectId(playerId).flatMap(ZIO.foreach(_)(readTournament(client, _))).map(_.flatten)
+    for {
+      pageOption   <- ZIO.collectFirst(List(board, tournament))(identity)
+      playerOption <- ZIO.foreach(pageOption)(playerOn(client, _, playerId, staleUsername))
+    } yield playerOption
   }
+
+  private def readBoard(client: ChessComClient, ref: PlayerMatchRef): Task[Option[NamePage]] = {
+    val url = boardUrl(ref.matchId, ref.boardIdx, ref.isLive)
+    client.getOptional[ApiMatchBoard](url).map(_.map(board => NamePage(url, board.usernames)))
+  }
+
+  private def readTournament(client: ChessComClient, ref: PlayerTournamentRef): Task[Option[NamePage]] = {
+    val url = ApiTournamentRound.firstRoundUrl(ref.tournamentSlug)
+    client.getOptional[ApiTournamentRound](url).map {
+      _.map(round => NamePage(url, round.players.lift(ref.playerIdx).map(_.username).toList))
+    }
+  }
+
+  /** Whichever of the page's names answers for the player. Our records put them on the page, so if none does, it cannot
+    * tell what they are called now, and the search fails with the first reason found rather than answer "no rename".
+    */
+  private def playerOn(
+    client: ChessComClient,
+    page: NamePage,
+    playerId: PlayerId,
+    staleUsername: Username
+  ): Task[ApiPlayer] = {
+    def inconclusive(detail: String) = new InconclusivePageException(page, detail)
+
+    def search(names: List[Username], reasonOption: Option[Throwable]): Task[ApiPlayer] =
+      names match {
+        case Nil => ZIO.fail(reasonOption.getOrElse(inconclusive("it shows no name that answers for them")))
+        case name :: rest =>
+          client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(name)).foldZIO(
+            error => search(rest, reasonOption.orElse(Some(error))),
+            {
+              case Some(apiPlayer) =>
+                if (apiPlayer.playerId == playerId) { ZIO.succeed(apiPlayer) }
+                else { search(rest, reasonOption) }
+              case None =>
+                val nobody = inconclusive(s"nobody holds the name $name, which it shows")
+                search(rest, reasonOption.orElse(Some(nobody)))
+            }
+          )
+      }
+
+    val nameWeHoldShown =
+      Option.when(page.names.contains(staleUsername))(inconclusive(s"it still shows the name we hold, $staleUsername"))
+    search(page.names.filterNot(_ == staleUsername), nameWeHoldShown)
+  }
+
+  private def boardUrl(matchId: ClubMatchId, board: Short, isLive: Boolean): URL =
+    if (isLive) { ApiMatchBoard.liveUrl(matchId, board.toInt) }
+    else { ApiMatchBoard.dailyUrl(matchId, board.toInt) }
+
+  // ---- The board endpoint without a player id ----
 
   /** Finds the opposing player's current username on this board, preferring the DB-first path. If the opposing side
     * is already linked on `club_match_board`, reads their current username from `player_name`. Otherwise falls back to
@@ -207,47 +268,6 @@ object UsernameRenameResolver {
       }
     }.catchSome { case _: HttpStatusException => ZIO.none }
 
-  private def resolveFromTournament(
-    client: ChessComClient,
-    ref: PlayerTournamentRef,
-    staleUsername: Username
-  ): RIO[Any, Option[Username]] =
-    client.get[ApiTournament](ApiTournament.getUrl(ref.tournamentSlug)).map { tournament =>
-      tournament.players.lift(ref.playerIdx).map(_.username).filter(_ != staleUsername)
-    }.catchSome { case _: HttpStatusException => ZIO.none }
-
-  // ---- Orchestration ----
-
-  private def resolveAndVerifyCandidate(
-    client: ChessComClient,
-    staleUsername: Username,
-    playerIdHint: Option[PlayerId],
-    tournamentFallback: Boolean
-  ): RIO[PostgresClient, Option[ApiPlayer]] =
-    resolveCandidate(staleUsername, playerIdHint, client, tournamentFallback).flatMap {
-      case None            => ZIO.none
-      case Some(candidate) => verify(client, candidate)
-    }
-
-  /** Tier A first; if it returns None and we have a hint, try Tier B. Either names the player it found, with the name
-    * to verify. A tier whose resource cannot answer yields `None`, so the caller's original 404 stands; a database
-    * error fails, since it says nothing about the name ([[swallowRecoveryErrors]]).
-    */
-  private def resolveCandidate(
-    staleUsername: Username,
-    playerIdHint: Option[PlayerId],
-    client: ChessComClient,
-    tournamentFallback: Boolean
-  ): RIO[PostgresClient, Option[Candidate]] =
-    tierADb(staleUsername, playerIdHint).flatMap {
-      case some @ Some(_) => ZIO.succeed(some)
-      case None =>
-        playerIdHint match {
-          case Some(pid) => tierBBoard(client, pid, staleUsername, tournamentFallback).map(_.map(Candidate(pid, _)))
-          case None      => ZIO.none
-        }
-    }.swallowRecoveryErrors(s"resolver for $staleUsername")
-
   /** Verification fetch. Confirms the candidate's name resolves on Chess.com to the candidate's player: with no hint,
     * a name our records gave a stale name's former holder may since have passed to another account (#629).
     * Returns `None` on a reported 404 (resolver guessed wrong) or on playerId mismatch. Any other failure, a 404 with
@@ -276,7 +296,8 @@ enum ProfileRead {
 /** Adds a `withPlayerRenameRecovery` combinator that wraps any 404-prone effect with the resolver and a caller-
   * supplied retry. The caller passes the URL's username and the player's id; on a 404 we attempt the
   * full Tier-A → Tier-B → verification → reconcile flow and re-execute `retryWith(freshUsername)` on success. Any
-  * other failure, or a resolver miss, propagates the original error; a resolution that cannot tell fails with its own.
+  * other failure, or a resolver miss, propagates the original error; a resolution that cannot tell fails with its own,
+  * and the 404 is logged, as the name may be theirs still and the 404 the real trouble.
   */
 extension [R, A](self: ZIO[R, Throwable, A])
   def withPlayerRenameRecovery(
@@ -285,7 +306,9 @@ extension [R, A](self: ZIO[R, Throwable, A])
     playerIdHint: PlayerId
   )(retryWith: Username => ZIO[R, Throwable, A]): ZIO[R & PostgresClient, Throwable, A] =
     self.catchSome { case e: ReportedNotFound =>
-      UsernameRenameResolver.resolveAndReconcile(client, stale, playerIdHint).flatMap {
+      val searched = UsernameRenameResolver.resolveAndReconcile(client, stale, playerIdHint)
+        .tapError(_ => ZIO.logInfo(s"  $stale: ${e.safeMessage}, and the search for a new name could not tell"))
+      searched.flatMap {
         case Some(apiPlayer) =>
           val fresh = apiPlayer.username
           ZIO.logInfo(s"  Rename recovered: $stale → $fresh; retrying") *> retryWith(fresh)

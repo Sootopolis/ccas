@@ -13,8 +13,12 @@ final case class ApiTournamentRound(
 ) derives JsonDecoder
 
 object ApiTournamentRound {
-  def getUrl(slug: TournamentSlug, round: Int): URL =
-    Hosts.api.addPath("tournament").addPath(slug.value).addPath(round.toString)
+
+  /** Round 1's page, the one a `PlayerTournamentRef`'s position counts on. Other pages order the players differently
+    * (`docs/chess-com-api.md`, "A tournament's pages order its players differently").
+    */
+  def firstRoundUrl(slug: TournamentSlug): URL =
+    Hosts.api.addPath("tournament").addPath(slug.value).addPath("1")
 
   @jsonMemberNames(SnakeCase)
   final case class ApiTournamentRoundPlayer(

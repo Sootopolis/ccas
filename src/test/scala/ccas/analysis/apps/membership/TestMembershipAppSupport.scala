@@ -126,7 +126,6 @@ object TestMembershipAppSupport {
     responses: Map[String, String],
     failures: Set[String] = Set.empty,
     clubsResponses: Map[String, String] = Map.empty,
-    matchResponses: Map[String, String] = Map.empty,
     boardResponses: Map[(String, String), String] = Map.empty,
     profileFailures: Map[String, Response] = Map.empty
   ): RIO[PostgresClient & BodyStore, ChessComClient] = {
@@ -143,15 +142,12 @@ object TestMembershipAppSupport {
       Method.GET / "pub" / "player" / string("username") / "clubs" -> handler { (username: String, _: Request) =>
         clubsResponses.get(username).fold(Response.json(notFoundBody).copy(status = Status.NotFound))(Response.json(_))
       },
-      // /pub/match/{id}/{board} — the board endpoint used by `UsernameRenameResolver`'s Tier B fallback.
+      // /pub/match/{id}/{board} — the board `UsernameRenameResolver` reads.
       Method.GET / "pub" / "match" / string("matchId") / string("board") -> handler {
         (matchId: String, board: String, _: Request) =>
           boardResponses.get((matchId, board)).fold(Response.json(notFoundBody).copy(status = Status.NotFound))(
             Response.json(_)
           )
-      },
-      Method.GET / "pub" / "match" / string("matchId") -> handler { (matchId: String, _: Request) =>
-        matchResponses.get(matchId).fold(Response.json(notFoundBody).copy(status = Status.NotFound))(Response.json(_))
       }
     )
     TestChessComClientSupport.fakeClient(routes)
