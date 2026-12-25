@@ -1,6 +1,6 @@
 # Refusals lengthen the time between requests
 
-**Status:** Accepted, 2026-12-21 (#670). Amends [0012](0012-gate-based-adaptive-throttle.md): the minimum delay adapts, and recovery drains to the current limit. Amends [0006](0006-pacing-ema-measures-the-http-exchange-only.md): pacing no longer waits for a sample. Amends [0039](0039-a-body-is-uploaded-once.md): a 429's body is not stored.
+**Status:** Accepted, 2026-12-21 (#670). Amends [0012](0012-gate-based-adaptive-throttle.md): the minimum delay adapts, and recovery drains to the current limit. Amends [0006](0006-pacing-ema-measures-the-http-exchange-only.md): pacing no longer waits for a sample. Amends [0039](0039-a-body-is-uploaded-once.md): a 429's body is not stored. Amended by #673: `min-request-delay-ms` is 120, from 75.
 
 ## Context
 
@@ -20,6 +20,8 @@ On 2026-12-20 a ClubData run took 53 minutes instead of about 31, with 13% of it
 
 **`failure-threshold` is 0.1, from 0.2.** At 0.2, the 13% of the 20th counted as healthy. At 0.05, a single stray 429 in the smallest sample (15) would throttle.
 
+**`min-request-delay-ms` is 120, from 75 (#673, 2026-12-25).** Raising it was turned down below because it would slow every healthy run, but at 75 runs were no longer healthy: Chess.com refused 3,082 of 34,172 requests from 18 to 21 December. At 120 it refused none of 97,331 from 22 to 25 December. Scheduled ClubData runs took 51 to 60 minutes at 120, against 53 with refusals at 75, so this buys no speed: it spares the refusals. The lengthening stays, for a limit that drops again.
+
 **A 429 is recorded without its body.** The row keeps the URL, the time and the status.
 
 ## Evidence
@@ -38,7 +40,7 @@ The constants come from that model, built on one long run, so they are a startin
 ## Alternatives
 
 - **Repair the ladder and lower the threshold, only.** The ladder moves again, but between tiers that are all too fast (second row).
-- **Raise `min-request-delay-ms` for good.** At 125 ms nothing was refused in the model, but every healthy run would take 50 minutes instead of 30.
+- **Raise `min-request-delay-ms` for good.** At 125 ms nothing was refused in the model, but every healthy run would take 50 minutes instead of 30. Done since, at 120 (#673, above).
 - **Scale the minimum delay with the tier.** Few refusals, but the ladder climbs back to full speed every couple of minutes and is thrown to 1 permit again, costing 20–37% of the throughput.
 - **Halve the extra every 15 minutes.** About as many refusals, but a passing block costs more. With a 5-minute one, the 45 minutes averaged 6.5 requests a second, against 8.0 for the 7.5 minutes chosen and 11.2 before this change.
 - **Store one shared page for every 429,** as for challenges. A failure's body is uploaded every time ([0039](0039-a-body-is-uploaded-once.md)), so a storm would exceed R2's one write a second per key.
@@ -49,6 +51,7 @@ The constants come from that model, built on one long run, so they are a startin
 - The spacing is the whole client's, so one job's refusals slow every job. The limit is probably per address, so they share it anyway.
 - Recovery judges a tier on however few requests it saw, and refusals still in flight at a throttle-down count against the next tier. Both can add a step. Correcting them changed almost nothing in the simulation, so they stay. It models a busy client, though: on a quiet one, a single 429 among nine requests or fewer steps the ladder back.
 - The spacing is lost at a restart, which starts at full speed and learns again.
+- The three constants have been tried on only one real run that drew refusals, at 80 ms (1.5% refused). At 120 nothing is refused, so nothing tests them (#673). If Chess.com allows more again, nothing will show that either, and runs stay slower than they need be until someone lowers the setting.
 - A `min-request-delay-ms` of 0 turns the spacing off along with the minimum.
 - `client_stats` does not record the spacing. The rate-limit log lines state it, and `ema_delay_ms` includes its effect.
 - If the page behind a 429 changes, nothing stored will show it.
