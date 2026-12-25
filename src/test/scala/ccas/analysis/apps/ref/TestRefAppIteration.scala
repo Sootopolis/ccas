@@ -1,13 +1,15 @@
 package ccas.analysis.apps.ref
 
-import zio.{Clock, LogLevel, Scope}
+import zio.{Clock, LogLevel, Scope, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
+import RefUtils.{RefContext, UnresolvedPlayer}
 import TestRefAppSupport.*
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiDailyMatchJson
 import ccas.analysis.tables.{ClubMatchRef, PlayerMatchRef, PlayerRefSkip, PlayerTournamentRef, RefSkipReason, Tables}
-import ccas.api.misc.subtypes.{ClubMatchId, TournamentSlug}
+import ccas.api.misc.subtypes.{ClubMatchId, TournamentSlug, Username}
+import ccas.utils.ProgressDisplay
 import ccas.utils.client.BodyStore
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
@@ -122,29 +124,31 @@ object TestRefAppIteration extends ZIOSpecDefault {
 
   private def testFailedTournamentUrlIsNotRetriedForAnotherPlayer =
     test("failed tournament URL is not retried for another player") {
-      // Both alice and bob share bad-tourney (which 404s) and good-tourney
+      // Both alice and bob share bad-tourney (which 404s) and good-tourney. They are resolved one after the other, as
+      // two at once may each ask for a page before either has failed.
+      val responses = Map(
+        tournamentList("alice", "bad-tourney", "good-tourney"),
+        tournamentList("bob", "bad-tourney", "good-tourney"),
+        roundPage("good-tourney", "alice", "bob", "someone")
+      )
       for {
-        _ <- seedDb
-        client <- fakeChessComClient(
-          Map(
-            s"player/alice/matches"       -> emptyPlayerMatchesJson,
-            s"player/bob/matches"         -> emptyPlayerMatchesJson,
-            s"player/charlie/matches"     -> emptyPlayerMatchesJson,
-            s"player/alice/tournaments"   -> apiPlayerTournamentsJson(List(("bad-tourney", 5), ("good-tourney", 5))),
-            s"player/bob/tournaments"     -> apiPlayerTournamentsJson(List(("bad-tourney", 5), ("good-tourney", 5))),
-            s"player/charlie/tournaments" -> emptyPlayerTournamentsJson,
-            // bad-tourney/1 not present -> 404 (should only be tried once across both players)
-            s"tournament/good-tourney/1" -> apiTournamentRoundJson(List("alice", "bob", "someone"))
-          )
-        )
-        _        <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        _          <- seedDb
+        poolReadAt <- Clock.instant
+        recording  <- recordingChessComClient(responses, notFound = Map.empty)
+        (client, asked) = recording
+        ctx <- RefContext.make(client, forceSkipped = false)
+        _ <- ZIO.foreachDiscard(List(pid0 -> "alice", pid1 -> "bob")) { (playerId, username) =>
+          RefResolution
+            .resolvePlayer(ctx, UnresolvedPlayer(playerId, Username(username)), poolReadAt)
+            .provideSomeLayer[PostgresClient](ZLayer.succeed(ProgressDisplay.make(enabled = false)))
+        }
         aliceRef <- PlayerTournamentRef.selectId(pid0)
         bobRef   <- PlayerTournamentRef.selectId(pid1)
+        paths    <- asked.get
       } yield assertTrue(
-        aliceRef.isDefined,
-        aliceRef.get.tournamentSlug == TournamentSlug("good-tourney"),
-        bobRef.isDefined,
-        bobRef.get.tournamentSlug == TournamentSlug("good-tourney")
+        aliceRef.exists(_.tournamentSlug == TournamentSlug("good-tourney")),
+        bobRef.exists(_.tournamentSlug == TournamentSlug("good-tourney")),
+        paths.count(_ == "/pub/tournament/bad-tourney/1") == 1
       )
     }
 

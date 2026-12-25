@@ -6,13 +6,14 @@ import com.augustnagro.magnum.sql
 import zio.{Ref, RIO, Scope, ZIO, ZLayer}
 import zio.http.*
 
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiPlayerClubsJson}
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiDailyMatchJson, apiPlayerClubsJson}
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.PlayerStatusCategory.Active
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
 import ccas.utils.sql.{PostgresClient, TestDbCleanup}
+import ccas.utils.sql.DbCodecs.given
 import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestRefAppSupport {
@@ -102,6 +103,26 @@ object TestRefAppSupport {
   val transientInternalErrorBody: String =
     """{"code": 3024, "message": "An internal error has occurred. Please contact admin."}"""
 
+  // --- The fake's responses, by path ---
+
+  def matchPage(matchId: Long, players: String*): (String, String) =
+    s"match/$matchId" -> apiDailyMatchJson(
+      matchId = matchId,
+      team1Club = "our-club",
+      team2Club = "other-club",
+      team1Players = players.toList.map(_ -> 3),
+      team2Players = List(("opponent1", 1))
+    )
+
+  def roundPage(slug: String, players: String*): (String, String) =
+    s"tournament/$slug/1" -> apiTournamentRoundJson(players.toList)
+
+  def matchList(username: String, matchIds: Long*): (String, String) =
+    s"player/$username/matches" -> apiPlayerMatchesJson(matchIds.toList.map(_ -> Some(3)))
+
+  def tournamentList(username: String, slugs: String*): (String, String) =
+    s"player/$username/tournaments" -> apiPlayerTournamentsJson(slugs.toList.map(_ -> 5))
+
   // --- Fake client ---
 
   def fakeChessComClient(
@@ -136,22 +157,18 @@ object TestRefAppSupport {
   ): Routes[Any, Response] = {
     def maybeNotFound(key: String): Option[Response] =
       notFound.get(key).map(body => Response.json(body).copy(status = Status.NotFound))
+    def answer(key: String)(default: => Response): Response =
+      maybeNotFound(key).orElse(responses.get(key).map(Response.json(_))).getOrElse(default)
+    def missing(kind: String, id: String): Response =
+      Response.json(reportedNotFoundBody(kind, id)).copy(status = Status.NotFound)
     Routes(
       Method.GET / "pub" / "player" / string("username") / "tournaments" -> handler { (username: String, _: Request) =>
         if (failures.contains(username)) Response(status = Status.InternalServerError)
-        else
-          maybeNotFound(s"player/$username/tournaments").getOrElse(
-            responses.get(s"player/$username/tournaments").fold(Response.json(emptyPlayerTournamentsJson))(
-              Response.json(_)
-            )
-          )
+        else answer(s"player/$username/tournaments")(Response.json(emptyPlayerTournamentsJson))
       },
       Method.GET / "pub" / "player" / string("username") / "matches" -> handler { (username: String, _: Request) =>
         if (failures.contains(username)) Response(status = Status.InternalServerError)
-        else
-          maybeNotFound(s"player/$username/matches").getOrElse(
-            responses.get(s"player/$username/matches").fold(Response.json(emptyPlayerMatchesJson))(Response.json(_))
-          )
+        else answer(s"player/$username/matches")(Response.json(emptyPlayerMatchesJson))
       },
       Method.GET / "pub" / "player" / string("username") / "clubs" -> handler { (username: String, _: Request) =>
         responses.get(s"player/$username/clubs").fold(Response.json(apiPlayerClubsJson(Nil)))(Response.json(_))
@@ -165,31 +182,21 @@ object TestRefAppSupport {
           }
       },
       Method.GET / "pub" / "club" / string("club") / "matches" -> handler { (clubName: String, _: Request) =>
-        maybeNotFound(s"club/$clubName/matches").getOrElse(
-          responses.get(s"club/$clubName/matches").fold(Response.json(emptyClubMatchesJson))(Response.json(_))
-        )
+        answer(s"club/$clubName/matches")(Response.json(emptyClubMatchesJson))
       },
       Method.GET / "pub" / "club" / string("club") -> handler { (clubName: String, _: Request) =>
         if (failures.contains(clubName)) { Response(status = Status.InternalServerError) }
         else {
-          maybeNotFound(s"club/$clubName").getOrElse(
-            responses.get(s"club/$clubName").orElse(seededClubProfiles.get(clubName))
-              .fold(Response.json(reportedNotFoundBody("Club", clubName)).copy(status = Status.NotFound))(
-                Response.json(_)
-              )
-          )
+          answer(s"club/$clubName") {
+            seededClubProfiles.get(clubName).fold(missing("Club", clubName))(Response.json(_))
+          }
         }
       },
       Method.GET / "pub" / "match" / long("matchId") -> handler { (matchId: Long, _: Request) =>
-        responses.get(s"match/$matchId").fold(
-          Response.json("""{"code": 0, "message": "Resource \"\" not found."}""").copy(status = Status.NotFound)
-        )(Response.json(_))
+        answer(s"match/$matchId")(missing("Resource", ""))
       },
       Method.GET / "pub" / "tournament" / string("slug") / int("round") -> handler {
-        (slug: String, round: Int, _: Request) =>
-          responses.get(s"tournament/$slug/$round").fold(
-            Response.json("""{"code": 0, "message": "Resource \"\" not found."}""").copy(status = Status.NotFound)
-          )(Response.json(_))
+        (slug: String, round: Int, _: Request) => answer(s"tournament/$slug/$round")(missing("Resource", ""))
       }
     )
   }
@@ -200,6 +207,7 @@ object TestRefAppSupport {
     "alice"   -> PlayerId.unwrap(pid0),
     "alice-2" -> PlayerId.unwrap(pid0), // alice after a rename
     "bob"     -> PlayerId.unwrap(pid1),
+    "bob-2"   -> PlayerId.unwrap(pid1),
     "charlie" -> PlayerId.unwrap(pid2)
   )
 
@@ -238,6 +246,9 @@ object TestRefAppSupport {
       _ <- Player.insertIfNew(Player(pid2, t0, Username("charlie"), Active, None, t0))
       _ <- Club.upsert(Club(clubId0, t0, clubSlug0, "Club 0", None, None, None))
       _ <- Club.upsert(Club(clubId1, t0, clubSlug1, "Club 1", None, None, None))
+      // Names held since long before a test backdates a skip, so that the skip was made under them.
+      _ <- connectZIO(sql"UPDATE player_name SET since = $t0 WHERE player_id = ANY($testPlayerIds)".update.run())
+      _ <- connectZIO(sql"UPDATE club_name SET since = $t0 WHERE club_id = ANY($testClubIds)".update.run())
     } yield ()
 
   def runPopulate(

@@ -20,7 +20,7 @@ object ApiPlayerTournaments {
 
   // Union type: fields vary by category (registered has minimal fields, finished has the most).
   // status is a raw String because values span contexts:
-  //   finished/in-progress: "eliminated", "active", "winner", "withdrew", "removed"
+  //   finished/in-progress: "eliminated", "active", "winner", "withdrew", "removed", "registered"
   //   registration: "invited", "registered"
   @jsonMemberNames(SnakeCase)
   final case class ApiPlayerTournament(

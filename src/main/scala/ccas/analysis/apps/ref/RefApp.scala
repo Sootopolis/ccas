@@ -130,7 +130,8 @@ object RefApp {
   // Both read the name held now, not the display cache: resolution fetches under it and matches the board
   // by it, and a cached name may belong to whoever took it (ADR 0016). Holding none, a subject waits.
 
-  // A name that 404'd is not asked about again until a newer name is recorded, or, for a club, ClubData refreshes it:
+  // A skip from before the current name excludes nobody: it says nothing of what is found under this one (#696). So a
+  // name that 404'd is not asked about again until a newer name is recorded, or, for a club, ClubData refreshes it:
   // re-asking it found nobody (#577), and it may since answer for someone else (docs/chess-com-api.md, "Usernames
   // change, and a freed one can be taken"). ClubData asks about a missing club on every sweep, as it stamps no refresh.
 
@@ -155,11 +156,12 @@ object RefApp {
               LEFT JOIN player_match_ref pmr ON n.player_id = pmr.player_id
               LEFT JOIN player_tournament_ref ptr ON n.player_id = ptr.player_id
               LEFT JOIN player_ref_skip prs ON n.player_id = prs.player_id
+                AND prs.last_attempted >= n.since
                 AND ((prs.reason = 'NoData'           AND prs.last_attempted > ${c.noData})
                   OR (prs.reason = 'IdMismatch'       AND prs.last_attempted > ${c.idMismatch})
                   OR (prs.reason = 'ResolutionFailed' AND prs.last_attempted > ${c.resolutionFailed})
                   OR (prs.reason = 'ApiError'         AND prs.last_attempted > ${c.apiError})
-                  OR (prs.reason = 'NotFound'         AND prs.last_attempted >= n.since))
+                  OR prs.reason = 'NotFound')
               WHERE n.until IS NULL AND pmr.player_id IS NULL AND ptr.player_id IS NULL
                 AND prs.player_id IS NULL""".query[UnresolvedPlayer].run().toList
       }
@@ -184,11 +186,12 @@ object RefApp {
               LEFT JOIN club_match_ref cmr ON n.club_id = cmr.club_id
               JOIN club c ON c.club_id = n.club_id
               LEFT JOIN club_ref_skip crs ON n.club_id = crs.club_id
+                AND crs.last_attempted >= n.since
                 AND ((crs.reason = 'NoData'           AND crs.last_attempted > ${c.noData})
                   OR (crs.reason = 'IdMismatch'       AND crs.last_attempted > ${c.idMismatch})
                   OR (crs.reason = 'ResolutionFailed' AND crs.last_attempted > ${c.resolutionFailed})
                   OR (crs.reason = 'ApiError'         AND crs.last_attempted > ${c.apiError})
-                  OR (crs.reason = 'NotFound'         AND crs.last_attempted >= n.since
+                  OR (crs.reason = 'NotFound'
                       AND (c.fetched_at IS NULL OR crs.last_attempted >= c.fetched_at)))
               WHERE n.until IS NULL AND cmr.club_id IS NULL AND crs.club_id IS NULL""".query[UnresolvedClub].run()
           .toList

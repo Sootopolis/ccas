@@ -2,7 +2,7 @@ package ccas.analysis.apps.ref
 
 import java.time.Instant
 
-import zio.{RIO, Task, ZIO}
+import zio.{Chunk, RIO, Task, UIO, ZIO}
 import zio.http.URL
 
 import RefUtils.*
@@ -46,22 +46,11 @@ private[ref] object RefResolution {
             _ <- ZIO.logDebug(s"  ${player.username}: resolved via DB")
           } yield true
         case None =>
-          resolvePlayerViaMatch(ctx, player, countResolved = true).flatMap {
-            case ResolveResult.Resolved   => ZIO.succeed(true)
-            case ResolveResult.SkipPlayer => skipPlayer(ctx, player, RefSkipReason.IdMismatch, poolReadAt).as(false)
-            case matchOutcome => // NotFound or NoData
-              resolvePlayerViaTournament(ctx, player).flatMap {
-                case ResolveResult.Resolved => ZIO.succeed(true)
-                case ResolveResult.SkipPlayer =>
-                  skipPlayer(ctx, player, RefSkipReason.IdMismatch, poolReadAt).as(false)
-                case tournamentOutcome =>
-                  val reason = (matchOutcome, tournamentOutcome) match {
-                    case (ResolveResult.NoData, ResolveResult.NoData) => RefSkipReason.NoData
-                    case _                                            => RefSkipReason.ResolutionFailed
-                  }
-                  skipPlayer(ctx, player, reason, poolReadAt).as(false)
-              }
-          }
+          for {
+            viaMatch <- resolvePlayerViaMatch(ctx, player, countResolved = true)
+            outcome  <- viaMatch.orTry(resolvePlayerViaTournament(ctx, player))
+            hasRef   <- playerOutcome(ctx, player, poolReadAt, outcome)
+          } yield hasRef
       }
     } yield resolved).catchAll {
       case e: ReportedNotFound =>
@@ -72,6 +61,22 @@ private[ref] object RefResolution {
           recovered => afterRecovery(ctx, player, poolReadAt, e, recovered.map(_.username))
         )
       case error => skipOnError(ctx, player, poolReadAt, error)
+    }
+
+  /** Records the skip an outcome other than a ref calls for, and answers whether the player has a ref. */
+  private def playerOutcome(
+    ctx: RefContext,
+    player: UnresolvedPlayer,
+    poolReadAt: Instant,
+    outcome: ResolveResult
+  ): RIO[PostgresClient, Boolean] =
+    outcome match {
+      case ResolveResult.Resolved   => ZIO.succeed(true)
+      case ResolveResult.SkipPlayer => skipPlayer(ctx, player, RefSkipReason.IdMismatch, poolReadAt).as(false)
+      case ResolveResult.NoData     => skipPlayer(ctx, player, RefSkipReason.NoData, poolReadAt).as(false)
+      case ResolveResult.NotFound   => skipPlayer(ctx, player, RefSkipReason.ResolutionFailed, poolReadAt).as(false)
+      case ResolveResult.Unreadable(detail) =>
+        skipPlayer(ctx, player, RefSkipReason.ApiError, poolReadAt, Some(detail)).as(false)
     }
 
   /** A rename found, reconciled into the player table, retries under the new name; recursion ends because a second 404
@@ -105,44 +110,53 @@ private[ref] object RefResolution {
     error: Throwable
   ): RIO[PostgresClient, Boolean] =
     for {
-      _ <- ZIO.logWarning(s"  ${player.username}: error — ${error.safeMessage}")
+      _ <- logFailure(player.username, error)
       _ <- skipPlayer(ctx, player, RefSkipReason.ApiError, poolReadAt, Some(error.safeMessage))
     } yield false
 
+  private def logFailure(username: Username, error: Throwable): UIO[Unit] =
+    ZIO.logWarning(s"  $username: error — ${error.safeMessage}")
+
+  /** A match list that can't be read is an outcome, not a failure, so the player's tournaments are tried after it: a
+    * tournament ref serves too. One reported missing does fail, for [[resolvePlayer]] to look for a new name.
+    */
   private def resolvePlayerViaMatch(
     ctx: RefContext,
     player: UnresolvedPlayer,
     countResolved: Boolean
-  ): RIO[ProgressDisplay & PostgresClient, ResolveResult] =
-    ctx.client.getResult[ApiPlayerMatches](ApiPlayerMatches.getUrl(player.username)).flatMap { result =>
-      def iterate(playerMatches: ApiPlayerMatches): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
-        val candidates = (playerMatches.finished ++ playerMatches.inProgress).filter(_.board.isDefined)
-        if (candidates.isEmpty) {
-          ZIO.logDebug(s"  ${player.username}: no match with board").as(ResolveResult.NoData)
-        } else {
-          tryMatches(ctx, player, candidates.toList, countResolved)
-        }
+  ): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
+    val listUrl = ApiPlayerMatches.getUrl(player.username)
+    def ifUnreadable(error: Throwable): Task[ResolveResult] =
+      error match {
+        case e: ReportedNotFound => ZIO.fail(e)
+        case _                   => logFailure(player.username, error).as(ResolveResult.ofFailure(listUrl, error))
       }
-      unchangedGate(ctx, result, PlayerRefSkip.selectId(player.playerId).map(_.map(_.reason))) { earlier =>
-        for {
-          _ <- ctx.playerMatchesUnchanged.update(_ + 1)
-          _ <- ZIO.logDebug(s"  ${player.username}: player-matches unchanged, skipping candidate iteration")
-        } yield ResolveResult.ofEarlierSkip(earlier)
-      }(iterate)
-    }
+    ctx.client.getResult[ApiPlayerMatches](listUrl)
+      .foldZIO(ifUnreadable, tryMatchList(ctx, player, _, countResolved, ifUnreadable))
+  }
 
-  private def tryMatches(
+  private def tryMatchList(
     ctx: RefContext,
     player: UnresolvedPlayer,
-    candidates: List[ApiPlayerMatch],
-    countResolved: Boolean
-  ): RIO[ProgressDisplay & PostgresClient, ResolveResult] =
-    ZIO.foldLeft(candidates)(ResolveResult.NotFound: ResolveResult) { (status, m) =>
-      status match {
-        case ResolveResult.NotFound => tryOneMatch(ctx, player, m, countResolved)
-        case other                  => ZIO.succeed(other)
+    result: FetchResult[ApiPlayerMatches],
+    countResolved: Boolean,
+    ifUnreadable: Throwable => Task[ResolveResult]
+  ): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
+    def iterate(playerMatches: ApiPlayerMatches): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
+      val candidates = (playerMatches.finished ++ playerMatches.inProgress).filter(_.board.isDefined)
+      if (candidates.isEmpty) {
+        ZIO.logDebug(s"  ${player.username}: no match with board").as(ResolveResult.NoData)
+      } else {
+        tryInTurn(candidates)(tryOneMatch(ctx, player, _, countResolved))
       }
     }
+    unchangedGate(ctx, result, PlayerRefSkip.selectReasonUnderCurrentName(player.playerId), ifUnreadable) { earlier =>
+      for {
+        _ <- ctx.playerMatchesUnchanged.update(_ + 1)
+        _ <- ZIO.logDebug(s"  ${player.username}: player-matches unchanged, skipping candidate iteration")
+      } yield ResolveResult.ofEarlierSkip(earlier)
+    }(iterate)
+  }
 
   private def tryOneMatch(
     ctx: RefContext,
@@ -156,28 +170,20 @@ private[ref] object RefResolution {
       case None =>
         ZIO.logDebug(s"  ${player.username}: malformed board URL ${m.board.get}").as(ResolveResult.NotFound)
       case Some(boardIdx) =>
-        ctx.isFailedUrl(parsed.matchUrl).flatMap {
-          case true => ZIO.succeed(ResolveResult.NotFound)
-          case false =>
-            fetchMatch(ctx, parsed.matchId, parsed.isLive).foldZIO(
-              error => ctx.recordFailedUrl(parsed.matchUrl, error).as(ResolveResult.NotFound),
-              result =>
-                onTeamMatchTeams(ctx, parsed.matchUrl, result, ResolveResult.NotFound) { teams =>
-                  teams.findPlayerIsTeam1(player.username) match {
-                    case None => ZIO.succeed(ResolveResult.NotFound)
-                    case Some(isTeam1) =>
-                      handleVerification(ctx, player) {
-                        val ref = PlayerMatchRef(player.playerId, parsed.matchId, parsed.isLive, isTeam1, boardIdx)
-                        for {
-                          _ <- withTransaction {
-                            PlayerMatchRef.upsert(ref) *> PlayerRefSkip.deleteId(player.playerId)
-                          }
-                          _ <- ZIO.whenDiscard(countResolved)(ctx.playersResolvedApi.update(_ + 1))
-                        } yield ResolveResult.Resolved
-                      }
+        onPage(ctx, parsed.matchUrl, fetchMatch(ctx, parsed.matchId, parsed.isLive)) { teams =>
+          teams.findPlayerIsTeam1(player.username) match {
+            case None => ZIO.succeed(ResolveResult.NotFound)
+            case Some(isTeam1) =>
+              handleVerification(ctx, player) {
+                val ref = PlayerMatchRef(player.playerId, parsed.matchId, parsed.isLive, isTeam1, boardIdx)
+                for {
+                  _ <- withTransaction {
+                    PlayerMatchRef.upsert(ref) *> PlayerRefSkip.deleteId(player.playerId)
                   }
-                }
-            )
+                  _ <- ZIO.whenDiscard(countResolved)(ctx.playersResolvedApi.update(_ + 1))
+                } yield ResolveResult.Resolved
+              }
+          }
         }
     }
   }
@@ -193,27 +199,15 @@ private[ref] object RefResolution {
         if (eligible.isEmpty) {
           ZIO.logDebug(s"  ${player.username}: no eligible tournaments").as(ResolveResult.NoData)
         } else {
-          tryTournaments(ctx, player, eligible.toList)
+          tryInTurn(eligible)(tryOneTournament(ctx, player, _))
         }
       }
-      unchangedGate(ctx, result, PlayerRefSkip.selectId(player.playerId).map(_.map(_.reason))) { earlier =>
+      unchangedGate(ctx, result, PlayerRefSkip.selectReasonUnderCurrentName(player.playerId), ZIO.fail(_)) { earlier =>
         for {
           _ <- ctx.playerTournamentsUnchanged.update(_ + 1)
           _ <- ZIO.logDebug(s"  ${player.username}: player-tournaments unchanged, skipping candidate iteration")
         } yield ResolveResult.ofEarlierSkip(earlier)
       }(iterate)
-    }
-
-  private def tryTournaments(
-    ctx: RefContext,
-    player: UnresolvedPlayer,
-    candidates: List[ApiPlayerTournaments.ApiPlayerTournament]
-  ): RIO[ProgressDisplay & PostgresClient, ResolveResult] =
-    ZIO.foldLeft(candidates)(ResolveResult.NotFound: ResolveResult) { (status, t) =>
-      status match {
-        case ResolveResult.NotFound => tryOneTournament(ctx, player, t)
-        case other                  => ZIO.succeed(other)
-      }
     }
 
   private def tryOneTournament(
@@ -223,29 +217,22 @@ private[ref] object RefResolution {
   ): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
     val slug     = TournamentSlug.fromUrl(t.`@id`)
     val roundUrl = ApiTournamentRound.firstRoundUrl(slug)
-    ctx.isFailedUrl(roundUrl).flatMap {
-      case true => ZIO.succeed(ResolveResult.NotFound)
-      case false =>
-        ctx.client.get[ApiTournamentRound](roundUrl).foldZIO(
-          error => ctx.recordFailedUrl(roundUrl, error).as(ResolveResult.NotFound),
-          round => {
-            val playerIdx = round.players.indexWhere(rp => rp.username == player.username)
-            if (playerIdx < 0) {
-              ZIO.succeed(ResolveResult.NotFound)
-            } else {
-              handleVerification(ctx, player) {
-                val ref = PlayerTournamentRef(player.playerId, slug, playerIdx)
-                for {
-                  _ <- withTransaction {
-                    PlayerTournamentRef.upsert(ref) *> PlayerRefSkip.deleteId(player.playerId)
-                  }
-                  _ <- ctx.newTournamentRefPlayerIds.update(_ + player.playerId)
-                  _ <- ctx.playersResolvedApi.update(_ + 1)
-                } yield ResolveResult.Resolved
-              }
+    onPage(ctx, roundUrl, ctx.client.get[ApiTournamentRound](roundUrl)) { round =>
+      val playerIdx = round.players.indexWhere(rp => rp.username == player.username)
+      if (playerIdx < 0) {
+        ZIO.succeed(ResolveResult.NotFound)
+      } else {
+        handleVerification(ctx, player) {
+          val ref = PlayerTournamentRef(player.playerId, slug, playerIdx)
+          for {
+            _ <- withTransaction {
+              PlayerTournamentRef.upsert(ref) *> PlayerRefSkip.deleteId(player.playerId)
             }
-          }
-        )
+            _ <- ctx.newTournamentRefPlayerIds.update(_ + player.playerId)
+            _ <- ctx.playersResolvedApi.update(_ + 1)
+          } yield ResolveResult.Resolved
+        }
+      }
     }
   }
 
@@ -283,22 +270,19 @@ private[ref] object RefResolution {
     club: UnresolvedClub,
     confirmedOption: Option[ApiClub],
     poolReadAt: Instant
-  ): RIO[ProgressDisplay & PostgresClient, Boolean] = {
-    // A skip made under the old name says nothing of the new one's list.
-    val priorSkip =
-      if (confirmedOption.isDefined) { ZIO.none }
-      else { ClubRefSkip.selectId(club.clubId).map(_.map(_.reason)) }
+  ): RIO[ProgressDisplay & PostgresClient, Boolean] =
     (for {
       result <- ctx.client.getResult[ApiClubMatches](ApiClubMatches.getUrl(club.slug))
-      resolved <- unchangedGate(ctx, result, priorSkip) { earlier =>
-        for {
-          _ <- ctx.clubMatchesUnchanged.update(_ + 1)
-          _ <- ZIO.logDebug(s"  ${club.slug}: club-matches unchanged, skipping candidate iteration")
-          _ <- skipClub(ctx, club, earlier, poolReadAt)
-        } yield false
+      resolved <- unchangedGate(ctx, result, ClubRefSkip.selectReasonUnderCurrentName(club.clubId), ZIO.fail(_)) {
+        earlier =>
+          for {
+            _ <- ctx.clubMatchesUnchanged.update(_ + 1)
+            _ <- ZIO.logDebug(s"  ${club.slug}: club-matches unchanged, skipping candidate iteration")
+            _ <- skipClub(ctx, club, earlier, poolReadAt)
+          } yield false
       } { clubMatches =>
         if (clubMatches.finished.isEmpty) { skipClub(ctx, club, RefSkipReason.NoData, poolReadAt).as(false) }
-        else { resolveFromMatches(ctx, club, confirmedOption, clubMatches.finished.toList, poolReadAt) }
+        else { resolveFromMatches(ctx, club, confirmedOption, clubMatches.finished, poolReadAt) }
       }
     } yield resolved).catchSome { case e: ReportedNotFound =>
       // Only the list raises this: a profile reported missing is a `None` in `resolveFromMatches`.
@@ -307,19 +291,22 @@ private[ref] object RefResolution {
         else { ClubSlugRenameResolver.resolveAndPersist(ctx.client, club.slug, Some(club.clubId)) }
       lookUp.flatMap(retryRenamed(ctx, club, _, s"404 — ${e.safeMessage}", poolReadAt))
     }
-  }
 
   private def resolveFromMatches(
     ctx: RefContext,
     club: UnresolvedClub,
     confirmedOption: Option[ApiClub],
-    candidates: List[ApiClubMatches.ApiClubMatchFinished],
+    candidates: Chunk[ApiClubMatches.ApiClubMatchFinished],
     poolReadAt: Instant
   ): RIO[ProgressDisplay & PostgresClient, Boolean] =
     confirmedOption match {
       case Some(apiClub) =>
-        tryClubMatches(ctx, apiClub, candidates).tap { found =>
-          ZIO.whenDiscard(!found)(skipClub(ctx, club, RefSkipReason.ResolutionFailed, poolReadAt))
+        tryInTurn(candidates)(tryOneClubMatch(ctx, apiClub, _)).flatMap {
+          case ResolveResult.Resolved => ZIO.succeed(true)
+          case ResolveResult.Unreadable(detail) =>
+            skipClub(ctx, club, RefSkipReason.ApiError, poolReadAt, Some(detail)).as(false)
+          case ResolveResult.NotFound | ResolveResult.NoData | ResolveResult.SkipPlayer =>
+            skipClub(ctx, club, RefSkipReason.ResolutionFailed, poolReadAt).as(false)
         }
       case None =>
         ClubSlugRenameResolver.followClub(ctx.client, club.clubId, club.slug).flatMap {
@@ -369,120 +356,90 @@ private[ref] object RefResolution {
       _ <- skipClub(ctx, club, RefSkipReason.ApiError, poolReadAt, Some(error.safeMessage))
     } yield false
 
-  private def tryClubMatches(
-    ctx: RefContext,
-    club: ApiClub,
-    candidates: List[ApiClubMatches.ApiClubMatchFinished]
-  ): RIO[ProgressDisplay & PostgresClient, Boolean] =
-    ZIO.foldLeft(candidates)(false) { (resolved, m) =>
-      if (resolved) { ZIO.succeed(true) }
-      else { tryOneClubMatch(ctx, club, m) }
-    }
-
   private def tryOneClubMatch(
     ctx: RefContext,
     club: ApiClub,
     m: ApiClubMatches.ApiClubMatchFinished
-  ): RIO[PostgresClient, Boolean] = {
+  ): RIO[PostgresClient, ResolveResult] = {
     val parsed = parseMatchUrl(m.`@id`)
-    ctx.isFailedUrl(parsed.matchUrl).flatMap {
-      case true => ZIO.succeed(false)
-      case false =>
-        fetchMatch(ctx, parsed.matchId, parsed.isLive).foldZIO(
-          error => ctx.recordFailedUrl(parsed.matchUrl, error).as(false),
-          result =>
-            onTeamMatchTeams(ctx, parsed.matchUrl, result, false) { teams =>
-              RefHelpers.clubRef(club, parsed, teams) match {
-                case None => ZIO.succeed(false)
-                case Some(ref) =>
-                  for {
-                    _ <- withTransaction {
-                      ClubMatchRef.upsert(ref) *> ClubRefSkip.deleteId(club.clubId)
-                    }
-                    _ <- ctx.clubsResolvedApi.update(_ + 1)
-                  } yield true
-              }
+    onPage(ctx, parsed.matchUrl, fetchMatch(ctx, parsed.matchId, parsed.isLive)) { teams =>
+      RefHelpers.clubRef(club, parsed, teams) match {
+        case None => ZIO.succeed(ResolveResult.NotFound)
+        case Some(ref) =>
+          for {
+            _ <- withTransaction {
+              ClubMatchRef.upsert(ref) *> ClubRefSkip.deleteId(club.clubId)
             }
-        )
+            _ <- ctx.clubsResolvedApi.update(_ + 1)
+          } yield ResolveResult.Resolved
+      }
     }
   }
 
+  // --- Candidate pages ---
+
+  /** Tries `candidates` in turn until one settles the subject. A page that can't be read doesn't stop the rest being
+    * tried, but if none of them settles it, that page is the outcome.
+    */
+  private def tryInTurn[R, C](candidates: Chunk[C])(tryOne: C => RIO[R, ResolveResult]): RIO[R, ResolveResult] =
+    ZIO.foldLeft(candidates)(ResolveResult.NotFound: ResolveResult) { (soFar, candidate) =>
+      soFar.orTry(tryOne(candidate))
+    }
+
+  /** Runs `onRead` on a candidate's page. One that failed earlier in the run is not fetched again: what it came to then
+    * is the outcome for every subject that lists it.
+    */
+  private def onPage[R, T](ctx: RefContext, url: URL, fetch: Task[T])(
+    onRead: T => RIO[R, ResolveResult]
+  ): RIO[R, ResolveResult] =
+    ctx.failureOf(url).someOrElseZIO(fetch.foldZIO(error => ctx.recordFailedUrl(url, error), onRead))
+
   // --- Unchanged-listing short-circuit helper ---
 
-  /** Branch on [[FetchResult]]: when the listing body is unchanged *and* this subject's last skip came from reading its
-    * listings and finding nothing ([[RefSkipReason.readListings]]), run `ifSkipped` with its reason without decoding
-    * the body. Otherwise decode and run the full `onBody` pipeline.
+  /** Branch on [[FetchResult]]: when the listing body is unchanged *and* this subject's last skip under their present
+    * name (`priorSkip`) came from reading its listings and finding nothing ([[RefSkipReason.readListings]]), run
+    * `ifSkipped` with its reason without decoding the body. Otherwise decode and run the full `onBody` pipeline.
     *
     * A cache entry may have been warmed by an unrelated app (HistoryApp seeding player matches, ClubData a stale
     * club's), so an unchanged body alone is no evidence that *we* have tried and failed before; the skip is. It is not
     * proof that we read the body the cache holds now, which another app may have stored since. A skip for a 404, an
     * error or another account's id says nothing about the listing, so it earns no short-circuit (#577).
     *
-    * A forced run (`forceSkipped`) skips the check: a candidate that failed before, such as a match Chess.com could
-    * not serve then, may load now. A missing subject is raised as the reported 404 the callers' rename recovery keys on.
+    * A forced run (`forceSkipped`) skips the check: a page reported missing before may be back. A missing subject is
+    * raised as the reported 404 the callers' rename recovery keys on. An unchanged body is loaded and decoded only here,
+    * and `ifUnreadable` answers for one that can't be.
     */
   private def unchangedGate[T, A](
     ctx: RefContext,
     result: FetchResult[T],
-    priorSkip: RIO[PostgresClient, Option[RefSkipReason]]
+    priorSkip: RIO[PostgresClient, Option[RefSkipReason]],
+    ifUnreadable: Throwable => Task[A]
   )(ifSkipped: RefSkipReason => RIO[ProgressDisplay & PostgresClient, A])(
     onBody: T => RIO[ProgressDisplay & PostgresClient, A]
   ): RIO[ProgressDisplay & PostgresClient, A] =
     result.foldZIO(
       ifMissing = missing => ZIO.fail(missing.cause),
-      ifUnchanged = unchanged =>
-        if (ctx.forceSkipped) { unchanged.getValue.flatMap(onBody) }
+      ifUnchanged = unchanged => {
+        val readBody = unchanged.getValue.foldZIO(ifUnreadable, onBody)
+        if (ctx.forceSkipped) { readBody }
         else {
           priorSkip.flatMap {
             case Some(reason) if reason.readListings => ifSkipped(reason)
-            case _                                   => unchanged.getValue.flatMap(onBody)
+            case _                                   => readBody
           }
-        },
+        }
+      },
       ifChanged = changed => onBody(changed.value)
     )
 
   // --- Match fetching ---
 
-  /** Caches the decoded outcome, not `FetchResult[TeamMatchTeams]`: `Unchanged`'s `getValue` is an unmemoised
-    * `Task`, so caching it directly would make every waiter on a shared match re-run the DB-read-and-decode
-    * instead of once. `Either` still keeps absence out of the error channel (a `Left` completes the `Promise`
-    * successfully, same as every other outcome) — it just holds the already-resolved value instead of a
-    * re-runnable descriptor of how to get it.
+  /** Caches the decoded teams, not the [[FetchResult]]: `Unchanged`'s `getValue` is an unmemoised `Task`, so every
+    * waiter on a shared match would load and decode the body again.
     */
-  private def fetchMatch(
-    ctx: RefContext,
-    matchId: ClubMatchId,
-    isLive: Boolean
-  ): Task[Either[ReportedNotFound, TeamMatchTeams]] =
-    OncePerKey(ctx.cache, MatchKey(matchId, isLive))(fetchOutcome(ctx.client, matchId, isLive))
-
-  private def fetchOutcome(
-    client: ChessComClient,
-    matchId: ClubMatchId,
-    isLive: Boolean
-  ): Task[Either[ReportedNotFound, TeamMatchTeams]] =
-    RefHelpers.fetchTeamMatchTeamsResult(client, matchId, isLive).flatMap {
-      _.foldZIO(
-        ifMissing = missing => ZIO.left(missing.cause),
-        ifUnchanged = _.getValue.map(Right(_)),
-        ifChanged = changed => ZIO.right(changed.value)
-      )
-    }
-
-  /** Branches on a match fetch's outcome: absence records the URL as failed (the same diagnostic `tryOneMatch`/
-    * `tryOneClubMatch` always recorded, now reached via the value channel instead of a caught exception) and
-    * answers `ifMissing`; presence runs `onTeams`. Genuine fetch failures (network, decode) stay in `fetchMatch`'s
-    * own `Task` error channel, handled by the caller's outer `foldZIO`.
-    */
-  private def onTeamMatchTeams[R, A](
-    ctx: RefContext,
-    matchUrl: URL,
-    result: Either[ReportedNotFound, TeamMatchTeams],
-    ifMissing: A
-  )(onTeams: TeamMatchTeams => RIO[R, A]): RIO[R, A] =
-    result match {
-      case Left(cause)  => ctx.recordFailedUrl(matchUrl, cause).as(ifMissing)
-      case Right(teams) => onTeams(teams)
+  private def fetchMatch(ctx: RefContext, matchId: ClubMatchId, isLive: Boolean): Task[TeamMatchTeams] =
+    OncePerKey(ctx.cache, MatchKey(matchId, isLive)) {
+      RefHelpers.fetchTeamMatchTeamsResult(ctx.client, matchId, isLive).flatMap(_.getValue)
     }
 
   // --- Shared helpers ---
@@ -497,24 +454,21 @@ private[ref] object RefResolution {
       else { Left(apiPlayer.playerId) }
     }
 
+  /** Fails if the profile can't be read, which ends the attempt: any other match or tournament needs the same profile. */
   private def handleVerification(
     ctx: RefContext,
     player: UnresolvedPlayer
   )(onVerified: => RIO[PostgresClient, ResolveResult]): RIO[ProgressDisplay & PostgresClient, ResolveResult] =
-    verifyPlayerId(ctx.client, player.username, player.playerId).foldZIO(
-      error =>
-        ZIO.logWarning(s"  ${player.username}: verification error — ${error.safeMessage}").as(ResolveResult.NotFound),
-      success = {
-        case Left(actualId) =>
-          for {
-            _ <- ZIO.logWarning(
-              s"  ${player.username}: player_id mismatch (expected ${player.playerId}, actual $actualId), skipping"
-            )
-            _ <- ctx.playersMismatched.update(_ + 1)
-          } yield ResolveResult.SkipPlayer
-        case Right(()) => onVerified
-      }
-    )
+    verifyPlayerId(ctx.client, player.username, player.playerId).flatMap {
+      case Left(actualId) =>
+        for {
+          _ <- ZIO.logWarning(
+            s"  ${player.username}: player_id mismatch (expected ${player.playerId}, actual $actualId), skipping"
+          )
+          _ <- ctx.playersMismatched.update(_ + 1)
+        } yield ResolveResult.SkipPlayer
+      case Right(()) => onVerified
+    }
 
   private def skipPlayer(
     ctx: RefContext,
@@ -563,7 +517,10 @@ private[ref] object RefResolution {
             case _                      => false
           }
       }
-    } yield resolved).orElseSucceed(false)
+    } yield resolved).catchAll {
+      case e: ReportedNotFound => ZIO.logInfo(s"  ${player.username}: 404 — ${e.safeMessage}").as(false)
+      case error               => logFailure(player.username, error).as(false)
+    }
 
   // --- Upgrade: tournament ref → smaller tournament ref ---
 
@@ -581,7 +538,10 @@ private[ref] object RefResolution {
       result <-
         if (eligible.isEmpty) ZIO.succeed(false)
         else tryBetterTournaments(ctx, trp, eligible.toList)
-    } yield result).orElseSucceed(false)
+    } yield result).catchAll {
+      case _: ReportedNotFound => ZIO.succeed(false) // `tryUpgradeToMatchRef`, tried first, logs a missing player
+      case error               => logFailure(trp.username, error).as(false)
+    }
 
   private def tryBetterTournaments(
     ctx: RefContext,
@@ -604,23 +564,16 @@ private[ref] object RefResolution {
     if (slug == trp.tournamentSlug) { ZIO.some(false) }
     else {
       val roundUrl = ApiTournamentRound.firstRoundUrl(slug)
-      ctx.isFailedUrl(roundUrl).flatMap {
-        case true => ZIO.none
-        case false =>
-          ctx.client.get[ApiTournamentRound](roundUrl).foldZIO(
-            error => ctx.recordFailedUrl(roundUrl, error).as(None),
-            round => {
-              val playerIdx = round.players.indexWhere(rp => rp.username == trp.username)
-              ZIO.when(playerIdx >= 0) {
-                val ref = PlayerTournamentRef(trp.playerId, slug, playerIdx)
-                for {
-                  _ <- PlayerTournamentRef.upsert(ref)
-                  _ <- ZIO.logDebug(s"  ${trp.username}: tournament ref upgraded to $slug")
-                } yield true
-              }
-            }
-          )
-      }
+      onPage(ctx, roundUrl, ctx.client.get[ApiTournamentRound](roundUrl)) { round =>
+        val playerIdx = round.players.indexWhere(rp => rp.username == trp.username)
+        if (playerIdx < 0) { ZIO.succeed(ResolveResult.NotFound) }
+        else {
+          for {
+            _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(trp.playerId, slug, playerIdx))
+            _ <- ZIO.logDebug(s"  ${trp.username}: tournament ref upgraded to $slug")
+          } yield ResolveResult.Resolved
+        }
+      }.map(outcome => Option.when(outcome == ResolveResult.Resolved)(true))
     }
   }
 }

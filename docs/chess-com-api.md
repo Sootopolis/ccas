@@ -182,6 +182,18 @@ A tournament's own page and its round 1 page both have a `players` list, but in 
 
 *Observed 2026-12-25: for 25 renamed players, the position stored from round 1's page led to them there every time, and once on the tournament's own page; one tournament's own page listed 25 of its 61 registered players ([#721](https://github.com/Sootopolis/ccas/issues/721)).*
 
+### A tournament's round 1 page can fail for weeks
+
+`/pub/tournament/{slug}/1` can answer with an [internal-error 404](#a-404-can-mean-absent-or-broken) for weeks. That says nothing of who played, so never record a player as absent from a tournament on a failed page.
+
+*In the 30 days to 2026-12-25, 9 round 1 pages failed this way, five of them Daily Chess Championships. Those of 2022, 2023, 2024 and 2026 failed in each of the four big MatchRef runs between 2 and 18 December ([#696](https://github.com/Sootopolis/ccas/issues/696)).*
+
+### A player's tournament list names tournaments they never played in
+
+`/pub/player/{username}/tournaments` lists under `finished` or `in_progress` tournaments the player withdrew from or only registered for, and round 1's `players` leaves them out. So being on the list does not mean being on the page.
+
+*Observed 2026-12-25, for 40 players MatchRef could not resolve: none was on round 1's page of the smallest tournament on their list, and 39 of the 40 entries had the status `withdrew` or `registered` ([#696](https://github.com/Sootopolis/ccas/issues/696)).*
+
 ## Field values
 
 ### Enum fields are not spelt alike
