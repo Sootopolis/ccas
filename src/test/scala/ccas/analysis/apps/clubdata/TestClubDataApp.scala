@@ -7,14 +7,16 @@ import zio.http.*
 import zio.json.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
-import ccas.analysis.apps.ClubQuery
+import ccas.analysis.apps.{ClubQuery, TestTimes}
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
   apiClubJson,
   apiClubMatchesJson,
   apiDailyMatchJson,
-  apiPlayerJson
+  apiPlayerJson,
+  emptyClubMatchesJson
 }
 import ccas.analysis.tables.*
+import ccas.api.club.ApiClubMatches
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.api.player.ApiPlayer
@@ -28,6 +30,7 @@ object TestClubDataApp extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("TestClubDataApp")(
     suiteRefreshClub,
+    suiteLatestMatchDate,
     suiteNetworkOutage,
     suiteRefreshNamed,
     suiteResolveAndPersistAdmins
@@ -100,15 +103,15 @@ object TestClubDataApp extends ZIOSpecDefault {
     responses: Map[String, String],
     profileFailureStatus: Status = Status.NotFound,
     profileFailureBody: String = reportedNotFoundBody,
+    clubMatches: String = emptyClubMatchesJson,
     matchesFailure: Option[(Status, String)] = None,
     playerFailures: Map[String, (Status, String)] = Map.empty
   ): RIO[PostgresClient & BodyStore, ChessComClient] = {
-    val emptyClubMatches = """{"finished": [], "in_progress": [], "registered": []}"""
     val routes: Routes[Any, Response] = Routes(
       Method.GET / "pub" / "club" / string("slug") / "matches" -> handler { (_: String, _: Request) =>
         matchesFailure match {
           case Some((status, body)) => Response.json(body).copy(status = status)
-          case None                 => Response.json(emptyClubMatches)
+          case None                 => Response.json(clubMatches)
         }
       },
       Method.GET / "pub" / "club" / string("slug") -> handler { (slug: String, _: Request) =>
@@ -422,6 +425,7 @@ object TestClubDataApp extends ZIOSpecDefault {
       for {
         _ <- clearTables
         _ <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = false, withExplicitRef = false)
+        _ <- Club.updateLatestMatchAt(stuckClubId, Some(seedMatchStart))
         client <- fakeClient(
           responses = responses,
           matchesFailure = Some((Status.InternalServerError, "<html>421</html>"))
@@ -433,6 +437,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result.clubsFailed == 0,
         result.clubsNotFound == 0,
         updated.exists(_.fetchedAt.isDefined),
+        updated.exists(_.latestMatchAt.contains(seedMatchStart)),
         logged.exists(_.startsWith(s"Match fetch failed for ${oldSlug.value}"))
       )
     },
@@ -484,6 +489,64 @@ object TestClubDataApp extends ZIOSpecDefault {
     }
     // Built afresh for each test, so a test reading the log sees only its own lines.
   ).provideSomeLayer[PostgresClient & BodyStore & ProgressDisplay](ZTestLogger.default)
+
+  // ==========================================================================
+  // Suite: the date of a club's latest match (#691)
+  // ==========================================================================
+
+  private val registeredUrl = "https://api.chess.com/pub/match/7268"
+
+  /** The club after a sweep in which its match list is `clubMatches`; `before` runs first, on the same client. */
+  private def sweptWith(clubMatches: String, responses: Map[String, String] = Map.empty)(
+    before: ChessComClient => RIO[PostgresClient, Any]
+  ): RIO[ProgressDisplay & PostgresClient & BodyStore, Option[Club]] =
+    for {
+      _       <- clearTables
+      _       <- seedClub(stuckClubId, oldSlug)
+      client  <- fakeClient(responses = responses + profileOf(stuckClubId, oldSlug), clubMatches = clubMatches)
+      _       <- before(client)
+      _       <- runRefresh(client)
+      updated <- Club.selectId(stuckClubId)
+    } yield updated
+
+  private def suiteLatestMatchDate = suite("the date of a club's latest match")(
+    test("a match list another job cached first still dates the club, and gives it a match ref") {
+      val matchId = ClubMatchId.unwrap(refMatchId)
+      val matchJson = apiDailyMatchJson(
+        matchId = matchId,
+        team1Club = oldSlug.value,
+        team2Club = "opponent-club",
+        team1Players = List(("alice", 1)),
+        team2Players = List(("bob", 1))
+      )
+      for {
+        updated <- sweptWith(apiClubMatchesJson(finishedIds = List(matchId)), Map(s"match/$matchId" -> matchJson)) {
+          _.get[ApiClubMatches](ApiClubMatches.getUrl(oldSlug)) // MatchRef, say
+        }
+        ref <- ClubMatchRef.selectId(stuckClubId)
+      } yield assertTrue(
+        updated.exists(_.latestMatchAt.contains(TestTimes.t0)),
+        ref.exists(_.matchId == refMatchId)
+      )
+    },
+    test("a match in registration does not count: the club is dated by its last start") {
+      val list = apiClubMatchesJson(
+        registeredIds = List(registeredUrl),
+        finishedIds = List(ClubMatchId.unwrap(refMatchId))
+      )
+      sweptWith(list)(_ => ZIO.unit)
+        .map(updated => assertTrue(updated.exists(_.latestMatchAt.contains(TestTimes.t0))))
+    },
+    test("a match in progress dates the club when it started after the last finished one") {
+      val list = apiClubMatchesJson(finishedIds = List(ClubMatchId.unwrap(refMatchId)), inProgressIds = List(7269L))
+      sweptWith(list)(_ => ZIO.unit)
+        .map(updated => assertTrue(updated.exists(_.latestMatchAt.contains(TestTimes.t1))))
+    },
+    test("a club whose only match is in registration has no date") {
+      sweptWith(apiClubMatchesJson(registeredIds = List(registeredUrl)))(_ => ZIO.unit)
+        .map(updated => assertTrue(updated.exists(club => club.fetchedAt.isDefined && club.latestMatchAt.isEmpty)))
+    }
+  )
 
   // ==========================================================================
   // Suite: network outage

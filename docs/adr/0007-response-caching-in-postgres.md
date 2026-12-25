@@ -1,6 +1,6 @@
 # Cache API responses in Postgres, keyed by URL
 
-**Status:** Accepted, 2026-04-16. Body storage split out in [0008](0008-body-store-outside-postgres.md). Extended by [0019](0019-a-reported-404-is-an-answer.md), which renames `CacheableResult` to `FetchResult`, renames `getCacheable` to `getResult`, and adds a fifth variant for an absent resource. Amended by #601 (the sweep's orphan pass), #616 (how the window is set), #664 (objects are left to the object sweep, [0039](0039-a-body-is-uploaded-once.md)) and #684 (what "unchanged" does not say; History reads every match list).
+**Status:** Accepted, 2026-04-16. Body storage split out in [0008](0008-body-store-outside-postgres.md). Extended by [0019](0019-a-reported-404-is-an-answer.md), which renames `CacheableResult` to `FetchResult`, renames `getCacheable` to `getResult`, and adds a fifth variant for an absent resource. Amended by #601 (the sweep's orphan pass), #616 (how the window is set), #664 (objects are left to the object sweep, [0039](0039-a-body-is-uploaded-once.md)), #684 (what "unchanged" does not say; History reads every match list) and #691 (so does ClubData).
 
 ## Context
 
@@ -23,7 +23,9 @@ Each variant carries a lazy `getValue: Task[T]`, so a caller that only branches 
 
 **"Unchanged" describes the cache, not the caller.** It says the shared cache already held this body, whichever job put it there, so on its own it is no reason to skip work. A caller that wants to skip compares the body's hash with one it stored in the same transaction as the work: `HistoryProcessing.refreshSingleMatch` does, against `club_match.processed_body_hash` (#257).
 
-`HistorySeeding` once skipped an unchanged match list without that check, and recorded a member's list as read when another job, or a run for another club, had cached it. It now reads every list it asks for (#684). Recording a version for each list was considered and rejected, for how little it would save: from 2026-04-17 to 2026-12-23, over 621 runs, the skip had spared 808 reads of a member's list and 333 of a club's. `ClubDataApp.fetchClubMatches` (#691) and `RefResolution.unchangedGate` (#589) still skip without the check.
+`HistorySeeding` once skipped an unchanged match list without that check, and recorded a member's list as read when another job, or a run for another club, had cached it. It now reads every list it asks for (#684). Recording a version for each list was considered and rejected, for how little it would save: from 2026-04-17 to 2026-12-23, over 621 runs, the skip had spared 808 reads of a member's list and 333 of a club's.
+
+`ClubDataApp` skipped an unchanged club list the same way, and left a club without a match date when another job had cached its list first. It now reads every list it asks for too (#691), at an estimated 10,200 object-store reads a sweep, from the lists cached on 2026-12-24. `RefResolution.unchangedGate` (#589) still skips without the check.
 
 ### Wire-format details that are not optional
 

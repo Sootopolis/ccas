@@ -18,7 +18,7 @@ Forcing a relationship into an attribute column is what created the `_stale_<id>
 
 Three other kinds need no history at all:
 
-- **Derived aggregates** — `club.members_count` (the real history is `club_member`), `club.latest_match_at` (computed by `ClubDataApp` from our own match rows). Recompute; a second copy is a worse one.
+- **Derived aggregates** — `club.members_count` (the real history is `club_member`), `club.latest_match_at` (computed by `ClubDataApp` from our own match rows and the club's match list). Recompute; a second copy is a worse one.
 - **Our own bookkeeping** — `club.fetched_at` records what *we* did, not what the club did.
 - **Immutable upstream facts** — `club.created`, `player.joined`.
 

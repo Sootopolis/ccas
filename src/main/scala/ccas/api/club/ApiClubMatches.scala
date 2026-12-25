@@ -1,5 +1,7 @@
 package ccas.api.club
 
+import java.time.Instant
+
 import zio.Chunk
 import zio.http.URL
 import zio.json.{jsonMemberNames, JsonDecoder, SnakeCase}
@@ -20,6 +22,13 @@ final case class ApiClubMatches(
   def dailyInProgress: Chunk[ApiClubMatchInProgress] = inProgress.filter(_.timeClass == TimeClass.Daily)
 
   def dailyRegistered: Chunk[ApiClubMatchRegistered] = registered.filter(_.timeClass == TimeClass.Daily)
+
+  /** When the club's latest match started. A match in registration doesn't count: it can stay open for years
+    * (docs/chess-com-api.md, "A match can stay in registration for years"). A cancelled match does count, by its planned
+    * start, as the list doesn't mark it.
+    */
+  def latestStart: Option[Instant] =
+    (inProgress.map(_.startTime) ++ finished.map(_.startTime)).maxOption.map(Instant.ofEpochSecond)
 }
 
 object ApiClubMatches {

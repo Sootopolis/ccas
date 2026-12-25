@@ -17,7 +17,7 @@ object ClubAdmin {
 
   /** A club is considered inactive if its `latest_match_at` is older than this. Admins of inactive clubs are not
     * excluded from recruitment because they don't reflect meaningful ownership. NULL `latest_match_at` is treated as
-    * active (we have no signal yet).
+    * active: the club's match list is unread, or holds no match that has started.
     */
   val MaxInactivity: Duration = Duration.ofDays(365)
 

@@ -345,8 +345,7 @@ private[recruitment] object RecruitmentFilterDefs {
         heldAdmins <-
           if (heldAsFetched) { ZIO.succeed(Set.empty[PlayerId]) }
           else { ClubAdmin.selectPlayerIdsByClub(apiClub.clubId) }
-        // Activity goes by our latest_match_at, not apiClub.lastActivity, which active clubs can report years old. A
-        // club ClubData has not refreshed has none, which passesGate counts as active, as the SQL early prune does.
+        // Activity goes by our latest_match_at, not apiClub.lastActivity, which active clubs can report years old.
         qualifies = passesGate(
           apiClub.membersCount,
           apiClub.admin.size,
@@ -462,7 +461,7 @@ private[recruitment] object RecruitmentFilterDefs {
 
     /** Mirrors the SQL gate from `ClubAdmin.selectPlayerIdsForSizableClubs` so the in-filter check stays consistent
       * with the run-start early prune: a club qualifies when it has at least `min` members, was active within
-      * `MaxInactivity` (NULL `latestMatchAt` is treated as active — benefit of the doubt for unrefreshed clubs), and
+      * `MaxInactivity` (NULL `latestMatchAt` is treated as active, as there), and
       * isn't over-administered.
       */
     private def passesGate(
