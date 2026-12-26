@@ -1301,10 +1301,12 @@ object TestRoutes extends ZIOSpecDefault {
     testScheduleWritesAskForRecheck,
     testPostSchedulesStoresDecodableParams,
     testPostSchedulesUndecodableParamsReturns400,
+    testPostSchedulesUnknownKeyReturns400,
     testPostSchedulesUnrunnableParamsReturns400,
     testPostSchedulesStatsReturns400,
     testPostSchedulesChecksParamsBeforeResolving,
     testPutScheduleUndecodableParamsReturns400,
+    testPutScheduleUnknownKeyReturns400,
     testPutScheduleRefusesToLeaveUnrunnableEnabled,
     testPutScheduleRefusesToEnableUnrunnable,
     testPutScheduleDisablesUnrunnable,
@@ -1349,17 +1351,17 @@ object TestRoutes extends ZIOSpecDefault {
       all      <- JobSchedule.selectAll
     } yield assertTrue(response.status == Status.BadRequest, all.isEmpty)
 
-  // Resolving a former name asks Chess.com who holds it now; the dummy client fails, which the resolver logs. A request
-  // that will be refused must not get that far.
-  private def postRefusedBeforeResolving(body: String) = {
-    val upstreamAsks = ZTestLogger.logOutput.map(_.count(_.message().contains("Upstream check")))
+  // Resolving a former name asks Chess.com who holds it now; the dummy client fails, which the resolver logs.
+  private val upstreamAsks = ZTestLogger.logOutput.map(_.count(_.message().contains("Upstream check")))
+
+  // A request that will be refused must not get that far.
+  private def postRefusedBeforeResolving(body: String) =
     for {
       _       <- ensureRenamedClub
       before  <- upstreamAsks
       refused <- postRefused(body)
       after   <- upstreamAsks
     } yield refused && assertTrue(after == before)
-  }
 
   // A request body pasted whole into params is the likely mistake; stored, it would never fire (#547).
   private def testPostSchedulesUndecodableParamsReturns400 =
@@ -1370,6 +1372,20 @@ object TestRoutes extends ZIOSpecDefault {
   private def testPostSchedulesUnrunnableParamsReturns400 =
     test("POST /api/schedules refuses params that decode but the scheduler couldn't run: a target of 0") {
       postRefused(intervalWithParams("Recruitment", testClub, """{"target":0}"""))
+    }
+
+  // Dropped, the misspelt key would leave the schedule on its default, unsaid.
+  private def testPostSchedulesUnknownKeyReturns400 =
+    test("POST /api/schedules refuses a misspelt key, and stores nothing") {
+      postRefused(s"""{"kind":"Membership","club":$testClub,"intervalHours":24,"misfires":"skip"}""")
+    }
+
+  private def testPutScheduleUnknownKeyReturns400 =
+    test("PUT /api/schedules/:id refuses a misspelt key, and changes nothing") {
+      val existing = every24h(JobKind.ClubData, None, enabled = true)
+      putOn(existing, """{"intervalHours":48,"enable":false}""").map { outcome =>
+        assertTrue(outcome.status == Status.BadRequest, outcome.row == existing.copy(id = outcome.row.id))
+      }
     }
 
   // A job kind until #506, when `GET /api/stats` replaced it.
@@ -1895,7 +1911,9 @@ object TestRoutes extends ZIOSpecDefault {
     testCriteriaRecap,
     testCriteriaUnknownName,
     testCriteriaUnknownClub,
-    testCriteriaValidatesBeforeResolving
+    testCriteriaValidatesBeforeResolving,
+    testCriteriaUnknownSetting,
+    testCriteriaSettingOutsideCriteria
   )
 
   private def testCriteriaValidatesBeforeResolving =
@@ -1905,6 +1923,38 @@ object TestRoutes extends ZIOSpecDefault {
       for {
         resp <- RecruitmentCriteriaRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/recruitment-criteria", body))
       } yield assertTrue(resp.status == Status.BadRequest)
+    }
+
+  private def testCriteriaUnknownSetting =
+    test("criteria with a misspelt setting are refused before the club resolves, and nothing is stored") {
+      val criteria = CriteriaSpec.fromCriteria(RecruitmentCriteria.defaultDaily).toJson
+        .replace("daysSinceLastInvited", "daysSinceLastInvite")
+      val body = s"""{"club":$formerName,"alias":"misspelt","criteria":$criteria}"""
+      for {
+        _      <- ensureRenamedClub
+        before <- upstreamAsks
+        resp   <- RecruitmentCriteriaRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/recruitment-criteria", body))
+        answer <- resp.body.asString
+        after  <- upstreamAsks
+        stored <- RecruitmentAlias.selectLatest(renamedClubId, "misspelt")
+      } yield assertTrue(
+        resp.status == Status.BadRequest,
+        answer.contains(".criteria(unknown setting: daysSinceLastInvite)"),
+        after == before,
+        stored.isEmpty
+      )
+    }
+
+  private def testCriteriaSettingOutsideCriteria =
+    test("a criteria setting put beside the criteria, not in them, is refused, and nothing is stored") {
+      val criteria = CriteriaSpec.fromCriteria(RecruitmentCriteria.defaultDaily).toJson
+      val club     = s"""{"kind":"by_id","clubId":$renamedClubId}"""
+      val body     = s"""{"club":$club,"alias":"beside","maxClubs":20,"criteria":$criteria}"""
+      for {
+        _      <- ensureRenamedClub
+        resp   <- RecruitmentCriteriaRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/recruitment-criteria", body))
+        stored <- RecruitmentAlias.selectLatest(renamedClubId, "beside")
+      } yield assertTrue(resp.status == Status.BadRequest, stored.isEmpty)
     }
 
   private def testCriteriaAcrossNames =

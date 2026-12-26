@@ -114,7 +114,7 @@ object CriteriaRecap {
         criteria.daysSinceRejected,
         "not rejected by these criteria, or an earlier version of them, within this many days"
       ),
-      list("nationalityCountries", criteria.nationalityCountries, nationalitySense),
+      list("nationalityCountries", criteria.nationalityCountries.map(_.value), nationalitySense),
       whole("maxClubs", criteria.maxClubs, "in at most this many clubs"),
       list("excludeClubs", excludedClubs, "in none of these clubs"),
       flag("excludeSourceAdmins", criteria.excludeSourceAdmins, "not an admin of a club being scouted"),

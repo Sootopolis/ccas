@@ -119,8 +119,9 @@ private[recruitment] object RecruitmentFilterDefs {
         }
         // A `def`: reading the country can fail, so only a player the checks before it passed reaches it.
         def wrongNationality = criteria.nationalityCountries.nonEmpty && {
+          // Compared as text: a code Chess.com has added since `CountryCode` was written is not listed, and no failure.
           val countryCode = apiPlayer.country.path.segments.last
-          val listed      = criteria.nationalityCountries.contains(countryCode)
+          val listed      = criteria.nationalityCountries.exists(_.value == countryCode)
           criteria.nationalityExclude == listed
         }
         val rejectionOption =

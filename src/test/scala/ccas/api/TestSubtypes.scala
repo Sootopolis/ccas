@@ -16,7 +16,29 @@ object TestSubtypes extends ZIOSpecDefault {
     suiteClubId,
     suiteClubSlug,
     suiteClubMatchId,
-    suiteTournamentSlug
+    suiteTournamentSlug,
+    suiteCountryCode
+  )
+
+  // --- CountryCode (StringCompanion, normalises to capitals, known codes only) ---
+
+  private def suiteCountryCode = suite("CountryCode")(
+    test("a country code is read in either case and held in capitals") {
+      assertTrue(
+        CountryCode.parse("gb").map(_.value) == Right("GB"),
+        "\"gb\"".fromJson[CountryCode].map(_.toJson) == Right("\"GB\"")
+      )
+    },
+    test("a code Chess.com doesn't use is refused, however well formed") {
+      assertTrue(
+        CountryCode.parse("uk") == Left("'UK' is not a country code Chess.com uses"),
+        List("EN", "GBR", "G", "", "G B").forall(CountryCode.parse(_).isLeft),
+        "\"UK\"".fromJson[CountryCode].isLeft
+      )
+    },
+    test("Chess.com's own codes, which ISO 3166 lacks, are accepted") {
+      assertTrue(List("XE", "XS", "XW", "EU", "XO", "XT", "XX").forall(CountryCode.parse(_).isRight))
+    }
   )
 
   // --- Elo (ShortCompanion) ---

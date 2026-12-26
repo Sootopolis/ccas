@@ -200,10 +200,23 @@ object TestBlacklistRoutes extends ZIOSpecDefault {
     testPostAddPersistsEntry,
     testPostAddMultipleUsernames,
     testPostAddWithMonthsSetsExpiresAt,
-    testPostMonthsBelowOneRefused
+    testPostMonthsBelowOneRefused,
+    testPostUnknownKeyRefused
   )
 
   private def bySlug(slug: ClubSlug): String = s"""{"kind":"by_slug","slug":"$slug"}"""
+
+  // Dropped, a misspelt `months` would make the entry permanent.
+  private def testPostUnknownKeyRefused = test("POST with a misspelt key returns 400 and blacklists nobody") {
+    val body = s"""{"club":${bySlug(testClubSlug)},"usernames":["alice"],"month":3}"""
+    for {
+      _       <- ensureClub
+      _       <- ensurePlayer(pidA, "alice")
+      resp    <- runReq(Method.POST, "/api/blacklist", body, Map.empty)
+      now     <- Clock.instant
+      entries <- RecruitmentBlacklist.selectActiveByClub(testClubId, now)
+    } yield assertTrue(resp.status == Status.BadRequest, entries.isEmpty)
+  }
 
   private def testPostBadJson = test("POST with malformed JSON returns 400") {
     for {

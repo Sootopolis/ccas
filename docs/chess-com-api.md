@@ -202,6 +202,17 @@ A tournament's own page and its round 1 page both have a `players` list, but in 
 
 *Observed 2026-11-02 in 389 live responses, in `data/test/api/`, and in other projects' captured profiles up to June 2026 ([#264](https://github.com/Sootopolis/ccas/issues/264)); `50move` and the variant results carry over from the decoders before that. Not in those samples, and assumed to match their siblings: the titles `WIM`, `WCM`, `WNM` and `M`, a match's `aborted` status, `bullet` and `mod`.*
 
+### Country codes are Chess.com's own
+
+A profile's `country` is a URL ending in a two-letter code in capitals, and `/pub/country/{code}` 404s for any other, the same code in lower case included. The set is close to ISO 3166 but not the same, and the published list of extra codes is out of date, so check a code against `CountryCode` rather than for its form: `UK` and `EN` look right and are not codes.
+
+- England (`XE`), Scotland (`XS`) and Wales (`XW`) are separate from the United Kingdom (`GB`), so a list meant to cover Britain needs all four.
+- `EU`, `XO` (Olympic) and `XT` (Chinese Taipei, beside `TW`, Taiwan) are accepted but not documented.
+- `XP` is Paralympic, where the documentation says Palestine, which is `PS`.
+- Some ISO codes are refused, `AQ` and `BQ` among them.
+
+*Observed 2026-12-26, asking `/pub/country/{code}` for all 676 pairs of letters: 244 answered and 432 were reported not valid ([#724](https://github.com/Sootopolis/ccas/issues/724)). Which of them players use was not looked at.*
+
 ### Archives list aborted games, which are double forfeits
 
 A player's monthly archive can hold a game whose two sides both read `"result": "aborted"`. These are not games nobody started: those checked have moves, and their PGN reads `[Result "1/2-1/2"]` and `[Termination "Double forfeit"]`, so do not take the PGN's result for a draw. Neither side scored, so we count them as neither played nor finished (`ApiPlayerArchive.playedGames`), and History scores one in a club match 0–0 and warns, keeping `aborted` as the game's detail when both sides report a result and it rebuilds the board, since none has been seen there; whether Chess.com's match score counts it 0–0 too is unknown. They look like live games cut off from outside: a tournament's end, mostly. Whether `timeout_percent` or the stats `record` counts them is untested; the 2026-11-13 note on `timeout_percent` guessed at an aborted daily game absent from the archive, which these live ones leave untouched.
