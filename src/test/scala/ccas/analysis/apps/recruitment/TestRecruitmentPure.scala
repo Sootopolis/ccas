@@ -22,7 +22,7 @@ import ccas.analysis.tables.{
   RejectionCount,
   RejectionReason
 }
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo, PlayerId, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, CountryCode, Elo, PlayerId, Username}
 import ccas.api.player.ApiPlayerArchive
 
 object TestRecruitmentPure extends ZIOSpecDefault {
@@ -91,7 +91,7 @@ object TestRecruitmentPure extends ZIOSpecDefault {
     },
     test("every setting the operator can set appears in the recap once set") {
       val everySet = RecruitmentCriteria.defaultDaily.copy(
-        nationalityCountries = List("GB"),
+        nationalityCountries = List(CountryCode("GB")),
         excludeClubs = List(ClubId(7)),
         avoidAdminMinClubSize = Some(100),
         dailyMaxElo = Some(Elo(2000)),
@@ -104,7 +104,7 @@ object TestRecruitmentPure extends ZIOSpecDefault {
       assertTrue(settable.diff(shown.toSet).isEmpty, shown.size == shown.distinct.size)
     },
     test("a nationality list says whether it excludes or requires its countries") {
-      val listed = nothingSet.copy(nationalityCountries = List("GB", "FR"))
+      val listed = nothingSet.copy(nationalityCountries = List("GB", "FR").map(CountryCode(_)))
       assertTrue(
         CriteriaRecap.settingLines(listed.copy(nationalityExclude = true), Map.empty) ==
           List("nationalityCountries  from none of these countries: GB, FR"),

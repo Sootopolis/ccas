@@ -1,7 +1,7 @@
 package ccas.server.routes
 
 import zio.http.*
-import zio.json.{jsonField, DeriveJsonCodec, JsonCodec}
+import zio.json.{jsonField, jsonNoExtraFields, DeriveJsonCodec, JsonCodec}
 
 import ccas.analysis.apps.ClubQuery
 import ccas.analysis.apps.recruitment.{CriteriaRecap, CriteriaSpec, RecruitmentCriteriaApp}
@@ -13,6 +13,8 @@ object RecruitmentCriteriaRoutes {
 
   // --- Request/response types ---
 
+  // A setting put beside `criteria` instead of in it would be dropped, and read as unset.
+  @jsonNoExtraFields
   private[ccas] case class SetCriteriaRequest(club: ClubQuery, alias: String, criteria: CriteriaSpec)
   object SetCriteriaRequest {
     given JsonCodec[SetCriteriaRequest] = DeriveJsonCodec.gen

@@ -3,7 +3,7 @@ package ccas.cli
 import zio.{Console, Task, UIO, ZIO}
 
 import ccas.analysis.tables.RecruitmentCriteria
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, CountryCode, Elo}
 import ccas.utils.YesNo
 
 /** Asks for each recruitment criteria setting in turn, offering the current value, for
@@ -42,7 +42,7 @@ private[cli] object CriteriaPrompts {
     c => promptCount("daysSinceLastInvited", c.daysSinceLastInvited)(v => c.copy(daysSinceLastInvited = v)),
     c => promptCount("daysSinceRejected", c.daysSinceRejected)(v => c.copy(daysSinceRejected = v)),
     c => promptBool("nationalityExclude", c.nationalityExclude).map(v => c.copy(nationalityExclude = v)),
-    c => promptStrList("nationalityCountries", c.nationalityCountries).map(v => c.copy(nationalityCountries = v)),
+    c => promptCountries("nationalityCountries", c.nationalityCountries).map(v => c.copy(nationalityCountries = v)),
     c => promptClubs("excludeClubs", c.excludeClubs, clubs).map(v => c.copy(excludeClubs = v)),
     c => promptCount("maxClubs", c.maxClubs)(v => c.copy(maxClubs = v)),
     c => promptBool("excludeSourceAdmins", c.excludeSourceAdmins).map(v => c.copy(excludeSourceAdmins = v)),
@@ -66,9 +66,6 @@ private[cli] object CriteriaPrompts {
   )
 
   private val Ended = "input ended before every setting was answered"
-
-  private def prompt(label: String): Task[String] =
-    CliPrompt.line(label, Ended)
 
   private def ask[A](label: String)(answer: String => Task[Either[String, A]]): Task[A] =
     CliPrompt.ask(label, Ended)(answer)
@@ -131,11 +128,22 @@ private[cli] object CriteriaPrompts {
     YesNo.askWith(question, current, CliPrompt.readLine, Console.print(_), ZIO.fail(CliError(Ended, 1)))
   }
 
-  private def promptStrList(label: String, current: List[String]): Task[List[String]] =
-    prompt(s"$label [${current.mkString(",")}] (comma-separated, Enter=keep, - =empty): ").map {
-      case ""  => current
-      case "-" => Nil
-      case s   => s.split(',').map(_.trim).filter(_.nonEmpty).toList
+  private def promptCountries(label: String, current: List[CountryCode]): Task[List[CountryCode]] =
+    ask(s"$label [${current.map(_.value).mkString(",")}] (comma-separated codes, Enter=keep, - =empty): ") {
+      case ""  => ZIO.right(current)
+      case "-" => ZIO.right(Nil)
+      case typed =>
+        ZIO.succeed(commaSeparated(typed).flatMap(_.partitionMap(CountryCode.parse) match {
+          case (Nil, codes)  => Right(codes.distinct)
+          case (problems, _) => Left(problems.mkString("; "))
+        }))
+    }
+
+  // A stray comma names nothing, and is no more a wish to empty the list than Enter is.
+  private def commaSeparated(typed: String): Either[String, List[String]] =
+    typed.split(',').map(_.trim).filter(_.nonEmpty).toList match {
+      case Nil   => Left("enter at least one, or - for an empty list")
+      case items => Right(items)
     }
 
   /** Clubs shown and taken by slug, or as `#<id>`, the form a club the server can't name is shown in. */
@@ -144,20 +152,18 @@ private[cli] object CriteriaPrompts {
       ask(s"$label [${shown.mkString(",")}] (comma-separated slugs or #ids, Enter=keep, - =empty): ") {
         case ""    => ZIO.right(current)
         case "-"   => ZIO.right(Nil)
-        case typed => clubsTyped(typed, clubs)
+        case typed => commaSeparated(typed).fold(ZIO.left(_), clubsNamed(_, clubs))
       }
     }
 
   // A line is taken whole or asked again whole, so a name's note is shown only once every name on it is found.
-  private def clubsTyped(typed: String, clubs: ClubNames): Task[Either[String, List[ClubId]]] = {
-    val names = typed.split(',').map(_.trim).filter(_.nonEmpty).toList
+  private def clubsNamed(names: List[String], clubs: ClubNames): Task[Either[String, List[ClubId]]] =
     ZIO.foreachPar(names)(club(_, clubs)).withParallelism(LookupParallelism).flatMap { found =>
       found.partitionMap(identity) match {
         case (Nil, reached) => clubs.note(reached.flatMap(_.noteOption)).as(Right(reached.map(_.clubId).distinct))
         case (problems, _)  => ZIO.left(problems.mkString("; "))
       }
     }
-  }
 
   // `#<id>` is the club's identity and needs no server. Anything else is a slug, found through it, digits included,
   // since a slug can be all digits.

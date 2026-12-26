@@ -1,5 +1,7 @@
 package ccas.api.misc.subtypes
 
+import java.util.Locale
+
 import zio.http.URL
 
 import ccas.utils.opaque.{LongCompanion, ShortCompanion, StringCompanion, StringKeyCompanion}
@@ -77,4 +79,30 @@ object TournamentSlug extends StringCompanion {
     msg => throw new IllegalArgumentException(s"$name.fromUrl($url): $msg"),
     identity
   )
+}
+
+type CountryCode = CountryCode.Type
+
+/** A country as Chess.com codes it, which is not quite ISO 3166: see docs/chess-com-api.md, "Country codes are
+  * Chess.com's own". Before removing a code, check that no stored criteria hold it, since reading them would fail.
+  */
+object CountryCode extends StringCompanion {
+  private val Known: Set[String] =
+    """AD AE AF AG AI AL AM AO AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BM BN
+      |BO BR BS BT BW BY BZ CA CD CF CG CH CI CL CM CN CO CR CU CV CW CY CZ DE DJ DK
+      |DM DO DZ EC EE EG EH ER ES ET EU FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL
+      |GM GN GP GQ GR GS GT GU GW GY HK HN HR HT HU ID IE IL IM IN IQ IR IS IT JE JM
+      |JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC
+      |MD ME MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NG NI NL
+      |NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PR PS PT PW PY QA RE RO RS RU RW SA
+      |SB SC SD SE SG SI SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TG TH TJ TL TM TN
+      |TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VG VI VN VU WS XA XB XC XE XG XK XO
+      |XP XS XT XW XX YE YT ZA ZM ZW""".stripMargin.split("\\s+").toSet
+
+  override protected def normalise(raw: String): String = raw.toUpperCase(Locale.ROOT)
+  override protected def validateRaw(raw: String): Either[String, String] =
+    Either.cond(Known.contains(raw), raw, s"'$raw' is not a country code Chess.com uses")
+
+  /** The code an operator typed, in either case, or why it is none. */
+  def parse(typed: String): Either[String, CountryCode] = validated(typed)
 }

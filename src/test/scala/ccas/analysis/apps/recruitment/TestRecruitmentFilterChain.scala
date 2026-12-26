@@ -17,7 +17,7 @@ import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.RecruitmentRunId
 import ccas.api.club.ApiClub
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
-import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, CountryCode, Elo, PlayerId, Username}
 import ccas.api.player.ApiPlayer
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, BodyStore}
@@ -63,6 +63,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testAcceptsPlayerNotInNationalityExcludeList,
     testRejectsByNationalityIncludeModeWhenNotInList,
     testAcceptsPlayerInNationalityIncludeList,
+    testUnknownCountryIsNotListed,
     testAcceptsPlayerWithinEloRange,
     testFirstFailingCriterionIsRecorded,
     testDailyMinGamesFinishedCountsTeamMatchGames,
@@ -132,7 +133,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       // A country URL with no path, which the nationality check cannot read.
       val player = apiPlayerJson(playerId = 200, username = "alice", status = "closed")
         .replace("https://api.chess.com/pub/country/US", "https://api.chess.com")
-      val criteria = makeCriteria().copy(nationalityCountries = List("XX"))
+      val criteria = makeCriteria().copy(nationalityCountries = countries("GB"))
       for {
         recorded <- evalSingle(Map("player/alice" -> player), criteria)
       } yield assertTrue(recorded.contains(rejectedFor(RejectionReason.AccountNotActive)))
@@ -157,33 +158,48 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       for { recorded <- evalSingle(responses, criteria) } yield assertTrue(recorded.contains(passed))
     }
 
+  private def countries(codes: String*): List[CountryCode] = codes.map(CountryCode(_)).toList
+
   private def testRejectsByNationalityExcludeMode = test("rejects by nationality exclude mode") {
-    val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "XX"))
-    val criteria  = makeCriteria().copy(nationalityExclude = true, nationalityCountries = List("XX", "YY"))
+    val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "GB"))
+    val criteria  = makeCriteria().copy(nationalityExclude = true, nationalityCountries = countries("GB", "FR"))
     for { recorded <- evalSingle(responses, criteria) } yield assertTrue(
       recorded.contains(rejectedFor(RejectionReason.Nationality))
     )
   }
 
   private def testAcceptsPlayerNotInNationalityExcludeList = test("accepts player not in nationality exclude list") {
-    val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "ZZ"))
-    val criteria  = makeCriteria().copy(nationalityExclude = true, nationalityCountries = List("XX", "YY"))
+    val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "DE"))
+    val criteria  = makeCriteria().copy(nationalityExclude = true, nationalityCountries = countries("GB", "FR"))
     for { recorded <- evalSingle(responses, criteria) } yield assertTrue(recorded.contains(passed))
   }
 
   private def testRejectsByNationalityIncludeModeWhenNotInList =
     test("rejects by nationality include mode when not in list") {
-      val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "ZZ"))
-      val criteria  = makeCriteria().copy(nationalityExclude = false, nationalityCountries = List("XX", "YY"))
+      val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "DE"))
+      val criteria  = makeCriteria().copy(nationalityExclude = false, nationalityCountries = countries("GB", "FR"))
       for { recorded <- evalSingle(responses, criteria) } yield assertTrue(
         recorded.contains(rejectedFor(RejectionReason.Nationality))
       )
     }
 
   private def testAcceptsPlayerInNationalityIncludeList = test("accepts player in nationality include list") {
-    val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "YY"))
-    val criteria  = makeCriteria().copy(nationalityExclude = false, nationalityCountries = List("XX", "YY"))
+    val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "FR"))
+    val criteria  = makeCriteria().copy(nationalityExclude = false, nationalityCountries = countries("GB", "FR"))
     for { recorded <- evalSingle(responses, criteria) } yield assertTrue(recorded.contains(passed))
+  }
+
+  // `ZZ` stands for a code Chess.com adds after `CountryCode` was written.
+  private def testUnknownCountryIsNotListed = test("a player from a country we don't know is not listed") {
+    val responses = Map("player/alice" -> apiPlayerJson(playerId = 200, username = "alice", country = "ZZ"))
+    val criteria  = makeCriteria().copy(nationalityCountries = countries("GB"))
+    for {
+      excluding <- evalSingle(responses, criteria.copy(nationalityExclude = true))
+      requiring <- evalSingle(responses, criteria.copy(nationalityExclude = false))
+    } yield assertTrue(
+      excluding.contains(passed),
+      requiring.contains(rejectedFor(RejectionReason.Nationality))
+    )
   }
 
   private def testAcceptsPlayerWithinEloRange = test("accepts player within Elo range") {

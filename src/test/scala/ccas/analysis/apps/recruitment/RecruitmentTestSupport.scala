@@ -1,9 +1,10 @@
 package ccas.analysis.apps.recruitment
 
+import java.nio.file.Files
 import java.time.{Duration, Instant, LocalDate, YearMonth, ZoneOffset}
 
 import com.augustnagro.magnum.sql
-import zio.{durationInt, Clock, Fiber, Promise, Ref, RIO, Scope, Semaphore, Trace, UIO, ZEnvironment, ZIO}
+import zio.{durationInt, Clock, Fiber, Promise, Ref, RIO, Scope, Semaphore, Task, Trace, UIO, ZEnvironment, ZIO}
 import zio.http.*
 
 import ccas.analysis.apps.TestTimes
@@ -45,6 +46,14 @@ object RecruitmentTestSupport {
   val pid1 = PlayerId(201)
   val pid2 = PlayerId(202)
   val pid3 = PlayerId(203)
+
+  // --- Criteria files ---
+
+  /** `json` as a criteria file for `use`, deleted afterwards. */
+  def withCriteriaFile[A](json: String)(use: String => Task[A]): Task[A] =
+    ZIO.acquireReleaseWith(ZIO.attemptBlocking(Files.writeString(Files.createTempFile("criteria", ".json"), json)))(
+      file => ZIO.attemptBlocking(Files.deleteIfExists(file)).ignore
+    )(file => use(file.toString))
 
   // --- JSON builders ---
 

@@ -7,7 +7,7 @@ import scala.util.Try
 
 import zio.{Clock, IO, RIO, ZIO}
 import zio.http.*
-import zio.json.{jsonField, DeriveJsonCodec, JsonCodec, SnakeCase}
+import zio.json.{jsonField, jsonNoExtraFields, DeriveJsonCodec, JsonCodec, SnakeCase}
 
 import ccas.analysis.apps.{ClubQuery, ClubResolution, NamedClub}
 import ccas.api.misc.subtypes.ClubId
@@ -28,6 +28,7 @@ object ScheduleRoutes {
   // `triggerType`/`misfire` are typed enums decoded snake_case (`interval`/`cron`, `skip`/`catch_up`); `cron` is the
   // 5-field unix expression users type.
 
+  @jsonNoExtraFields
   private[ccas] case class CreateScheduleRequest(
     kind: String,
     @jsonField("club") clubOption: Option[ClubQuery],
@@ -42,6 +43,7 @@ object ScheduleRoutes {
     given JsonCodec[CreateScheduleRequest] = DeriveJsonCodec.gen
   }
 
+  @jsonNoExtraFields
   private[ccas] case class UpdateScheduleRequest(
     intervalHours: Option[Int],
     cron: Option[String],

@@ -2,14 +2,14 @@ package ccas.analysis.apps.recruitment
 
 import java.nio.file.Files
 
-import zio.{durationInt, ZIO}
+import zio.{durationInt, Task, ZIO}
 import zio.json.{EncoderOps, JsonDecoder}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.apps.NamedClub
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
-import ccas.api.misc.subtypes.Elo
+import ccas.api.misc.subtypes.{ClubId, CountryCode, Elo}
 import ccas.utils.errors.BadRequestException
 import ccas.utils.sql.FreshSchemaLayer
 
@@ -28,6 +28,9 @@ object TestRecruitmentCriteriaApp extends ZIOSpecDefault {
     testRulesNameSettings,
     testDiffLinesNewAndChanges,
     testCriteriaSpecRoundTrip,
+    testLoadFromJsonUnknownSetting,
+    testLoadFromJsonBadCountry,
+    testLoadFromJsonRepeats,
     testLoadFromJsonMissingFile,
     testLoadFromJsonInvalidPath
   ).provideShared(
@@ -168,13 +171,59 @@ object TestRecruitmentCriteriaApp extends ZIOSpecDefault {
 
   private def testCriteriaSpecRoundTrip =
     test("CriteriaSpec round-trips JSON and is identity over RecruitmentCriteria") {
-      val criteria = RecruitmentCriteria.defaultDaily
-      val spec     = CriteriaSpec.fromCriteria(criteria)
-      val decoded  = JsonDecoder[CriteriaSpec].decodeJson(spec.toJson)
+      // Every setting set: a `None` is left out of the JSON, so it would show nothing.
+      val criteria = RecruitmentCriteria.defaultDaily.copy(
+        nationalityExclude = true,
+        nationalityCountries = List(CountryCode("GB"), CountryCode("XE")),
+        excludeClubs = List(ClubId(7)),
+        avoidAdminMinClubSize = Some(100),
+        dailyMaxElo = Some(Elo(2000)),
+        dailyMinOngoingGames = Some(1),
+        dailyMinOngoingTeamMatches = Some(1)
+      )
+      val spec    = CriteriaSpec.fromCriteria(criteria)
+      val decoded = JsonDecoder[CriteriaSpec].decodeJson(spec.toJson)
       assertTrue(
+        criteria.productIterator.forall(_ != None),
         decoded == Right(spec),
         spec.toCriteria == criteria
       )
+    }
+
+  // The defaults as a criteria file, with `from` replaced by `to`, and what loading it says is wrong.
+  private def loadEdited(from: String, to: String): Task[Option[String]] = {
+    val json = CriteriaSpec.fromCriteria(RecruitmentCriteria.defaultDaily).toJson.replace(from, to)
+    withCriteriaFile(json)(RecruitmentCriteriaApp.loadFromJson(_).either.map(_.left.toOption.map(_.getMessage)))
+  }
+
+  private def testLoadFromJsonUnknownSetting =
+    test("a criteria file with a misspelt setting is refused, naming it") {
+      for {
+        asWritten <- loadEdited("", "")
+        one       <- loadEdited("\"daysSinceLastInvited\"", "\"daysSinceLastInvite\"")
+        two       <- loadEdited("\"daysSinceLastInvited\"", "\"daysSinceLastInvite\":1,\"maxClub\"")
+      } yield assertTrue(
+        asWritten.isEmpty,
+        one.contains("(unknown setting: daysSinceLastInvite)"),
+        two.contains("(unknown setting: daysSinceLastInvite, maxClub)")
+      )
+    }
+
+  private def testLoadFromJsonBadCountry =
+    test("a criteria file with a country code Chess.com doesn't use is refused, saying where") {
+      loadEdited("\"nationalityCountries\":[]", "\"nationalityCountries\":[\"gb\",\"uk\"]").map { problem =>
+        assertTrue(problem.contains(".nationalityCountries[1]('UK' is not a country code Chess.com uses)"))
+      }
+    }
+
+  private def testLoadFromJsonRepeats =
+    test("a country or club repeated in a criteria file counts once") {
+      val json = CriteriaSpec.fromCriteria(RecruitmentCriteria.defaultDaily).toJson
+        .replace("\"nationalityCountries\":[]", "\"nationalityCountries\":[\"gb\",\"GB\"]")
+        .replace("\"excludeClubs\":[]", "\"excludeClubs\":[7,7]")
+      withCriteriaFile(json)(RecruitmentCriteriaApp.loadFromJson).map { criteria =>
+        assertTrue(criteria.nationalityCountries == List(CountryCode("GB")), criteria.excludeClubs == List(ClubId(7)))
+      }
     }
 
   // A real NoSuchFileException, whose message is only the path, whoever runs the tests.

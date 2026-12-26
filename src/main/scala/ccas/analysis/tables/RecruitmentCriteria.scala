@@ -5,7 +5,7 @@ import java.sql.SQLException
 import com.augustnagro.magnum.*
 import zio.ZIO
 
-import ccas.api.misc.subtypes.{ClubId, Elo}
+import ccas.api.misc.subtypes.{ClubId, CountryCode, Elo}
 import ccas.utils.sql.DbCodecs.given
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.connectZIO
@@ -16,7 +16,7 @@ final case class RecruitmentCriteria(
   daysSinceLastInvited: Option[Int],
   daysSinceRejected: Option[Int],
   nationalityExclude: Boolean,
-  nationalityCountries: List[String],
+  nationalityCountries: List[CountryCode],
   excludeClubs: List[ClubId],
   maxClubs: Option[Int],
   excludeSourceAdmins: Boolean,

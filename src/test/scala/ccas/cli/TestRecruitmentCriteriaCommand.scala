@@ -10,8 +10,9 @@ import zio.test.{assertTrue, Spec, TestConsole, ZIOSpecDefault}
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.apps.recruitment.CriteriaSpec
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.withCriteriaFile
 import ccas.analysis.tables.RecruitmentCriteria
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, CountryCode, Elo}
 import ccas.server.routes.{ClubRequest, ClubResult}
 import ccas.server.routes.ClubRoutes.ClubInfo
 import ccas.server.routes.RecruitmentCriteriaRoutes.{
@@ -177,6 +178,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
   private val MaxClubs             = 6
   private val DaysSinceLastInvited = 1
   private val NationalityExclude   = 3
+  private val NationalityCountries = 4
   private val DailyMinElo          = 10
   private val DailyMaxElo          = 11
   private val ExcludeClubs         = 5
@@ -195,12 +197,6 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
     val lines = answers(changed*)
     lines.take(index) ++ List(refused, accepted) ++ lines.drop(index + 1)
   }
-
-  // `json` as a criteria file for `use`, deleted afterwards.
-  private def withCriteriaFile[A](json: String)(use: String => Task[A]): Task[A] =
-    ZIO.acquireReleaseWith(ZIO.attemptBlocking(Files.writeString(Files.createTempFile("criteria", ".json"), json)))(
-      file => ZIO.attemptBlocking(Files.deleteIfExists(file)).ignore
-    )(file => use(file.toString))
 
   private def failure(exit: zio.Exit[Throwable, Int]): Option[CliError] =
     exit.causeOption.flatMap(_.failureOption).collect { case e: CliError => e }
@@ -463,7 +459,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         daysSinceLastInvited = Some(101),
         daysSinceRejected = Some(102),
         nationalityExclude = true,
-        nationalityCountries = List("GB", "FR"),
+        nationalityCountries = List("GB", "FR").map(CountryCode(_)),
         excludeClubs = List(beta.clubId),
         maxClubs = Some(106),
         excludeSourceAdmins = false,
@@ -488,6 +484,39 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         _     <- set(f, None, None, interactive = true)
         posts <- f.posts.get
       } yield assertTrue(typed.size == SettingCount, posts.map(_.criteria) == List(CriteriaSpec.fromCriteria(expected)))
+    },
+    test("a country code the server would refuse is asked for again") {
+      for {
+        _     <- TestConsole.feedLines((answersAskedAgain(NationalityCountries, "FR,uk,EN", "FR,GB") :+ "y")*)
+        f     <- fake(withDefault)
+        _     <- set(f, None, None, interactive = true)
+        posts <- f.posts.get
+        out   <- output
+      } yield assertTrue(
+        out.contains("'UK' is not a country code Chess.com uses; 'EN' is not a country code Chess.com uses"),
+        posts.map(_.criteria.nationalityCountries.map(_.value)) == List(List("FR", "GB"))
+      )
+    },
+    test("a list answered with only a comma is asked for again, not emptied") {
+      val filled = stored.copy(nationalityCountries = List(CountryCode("GB")), excludeClubs = List(beta.clubId))
+      ZIO.foreach(List(NationalityCountries, ExcludeClubs)) { list =>
+        for {
+          _     <- TestConsole.feedLines(answersAskedAgain(list, " , ", "")*)
+          f     <- fake(Map("default" -> Version(1, filled, since)))
+          _     <- set(f, None, None, interactive = true)
+          posts <- f.posts.get
+          out   <- output
+          _     <- TestConsole.clearOutput
+        } yield assertTrue(out.contains("enter at least one, or - for an empty list"), posts.isEmpty)
+      }.map(_.reduce(_ && _))
+    },
+    test("country codes typed in lower case are saved in capitals, once each") {
+      for {
+        _     <- TestConsole.feedLines((answers(NationalityCountries -> "gb, xe,GB,") :+ "y")*)
+        f     <- fake(withDefault)
+        _     <- set(f, None, None, interactive = true)
+        posts <- f.posts.get
+      } yield assertTrue(posts.map(_.criteria.nationalityCountries.map(_.value)) == List(List("GB", "XE")))
     },
     // A rule is checked at the prompt whose name is its setting, so this is what puts every rule before the operator.
     test("each setting is asked under its own name, in the order the criteria hold them") {

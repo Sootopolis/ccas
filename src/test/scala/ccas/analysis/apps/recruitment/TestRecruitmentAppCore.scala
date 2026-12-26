@@ -13,7 +13,7 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.RecruitmentRunId
-import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, CountryCode, Elo, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ApiFetchFailure, BodyStore, ChessComClient}
 import ccas.utils.sql.{FailStatementDataSource, FreshSchemaLayer, PostgresClient}
@@ -77,14 +77,14 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
     test("RecruitmentCriteria array round-trip") {
       val criteria = makeCriteria(
         excludeClubs = List(ClubId(800))
-      ).copy(nationalityCountries = List("US", "GB", "DE"))
+      ).copy(nationalityCountries = List("US", "GB", "DE").map(CountryCode(_)))
       for {
         _          <- seedDb
         criteriaId <- seedCriteria(criteria)
         loaded     <- RecruitmentCriteria.selectId(criteriaId)
       } yield assertTrue(
         loaded.get.excludeClubs == List(ClubId(800)),
-        loaded.get.nationalityCountries == List("US", "GB", "DE")
+        loaded.get.nationalityCountries.map(_.value) == List("US", "GB", "DE")
       )
     },
     test("RecruitmentRun insert returns generated runId and selectId retrieves") {

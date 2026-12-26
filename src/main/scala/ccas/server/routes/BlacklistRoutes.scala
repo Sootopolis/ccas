@@ -2,7 +2,7 @@ package ccas.server.routes
 
 import zio.Clock
 import zio.http.*
-import zio.json.{jsonField, DeriveJsonCodec, JsonCodec}
+import zio.json.{jsonField, jsonNoExtraFields, DeriveJsonCodec, JsonCodec}
 
 import ccas.analysis.apps.ClubQuery
 import ccas.analysis.apps.recruitment.BlacklistApp
@@ -16,6 +16,8 @@ object BlacklistRoutes {
 
   // --- Request/response types ---
 
+  // A misspelt `months`, dropped, would make the entry permanent.
+  @jsonNoExtraFields
   private[ccas] case class CreateBlacklistRequest(
     club: ClubQuery,
     usernames: List[Username],

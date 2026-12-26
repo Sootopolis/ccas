@@ -7,11 +7,13 @@ import java.time.Instant
 import scala.annotation.tailrec
 
 import zio.{Clock, IO, RIO, ZIO}
-import zio.json.{DeriveJsonCodec, JsonCodec, JsonDecoder}
+import zio.json.{DeriveJsonCodec, JsonCodec, JsonDecoder, JsonError}
+import zio.json.ast.Json
+import zio.json.internal.RetractReader
 
 import ccas.analysis.apps.NamedClub
 import ccas.analysis.tables.*
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, Elo}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, CountryCode, Elo}
 import ccas.utils.errors.{safeMessage, safeMessageNaming, BadRequestException, NotFoundException}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.withTransaction
@@ -181,14 +183,15 @@ object RecruitmentCriteriaApp {
 }
 
 /** Wire shape for `RecruitmentCriteria` minus the server-assigned `criteria_id` surrogate: the HTTP route body, and
-  * the file `ccas recruitment-criteria show --json` prints and `set --file` reads.
+  * the file `ccas recruitment-criteria show --json` prints and `set --file` reads. A setting it doesn't know is
+  * refused by name: dropped, a misspelt one would read as unset.
   */
 final case class CriteriaSpec(
   minDaysSinceRegistration: Option[Int],
   daysSinceLastInvited: Option[Int],
   daysSinceRejected: Option[Int],
   nationalityExclude: Boolean,
-  nationalityCountries: List[String],
+  nationalityCountries: List[CountryCode],
   excludeClubs: List[ClubId],
   maxClubs: Option[Int],
   excludeSourceAdmins: Boolean,
@@ -213,8 +216,8 @@ final case class CriteriaSpec(
     daysSinceLastInvited = daysSinceLastInvited,
     daysSinceRejected = daysSinceRejected,
     nationalityExclude = nationalityExclude,
-    nationalityCountries = nationalityCountries,
-    excludeClubs = excludeClubs,
+    nationalityCountries = nationalityCountries.distinct,
+    excludeClubs = excludeClubs.distinct,
     maxClubs = maxClubs,
     excludeSourceAdmins = excludeSourceAdmins,
     avoidAdminMinClubSize = avoidAdminMinClubSize,
@@ -235,7 +238,24 @@ final case class CriteriaSpec(
 }
 
 object CriteriaSpec {
-  given JsonCodec[CriteriaSpec] = DeriveJsonCodec.gen
+  private val derived: JsonCodec[CriteriaSpec] = DeriveJsonCodec.gen
+
+  private val settings: Set[String] =
+    fromCriteria(RecruitmentCriteria.defaultDaily).productElementNames.toSet
+
+  // Not `@jsonNoExtraFields`, whose "invalid extra field" doesn't say which.
+  private val naming: JsonDecoder[CriteriaSpec] = new JsonDecoder[CriteriaSpec] {
+    override def unsafeDecode(trace: List[JsonError], in: RetractReader): CriteriaSpec = {
+      val json    = JsonDecoder[Json].unsafeDecode(trace, in)
+      val unknown = json.asObject.toList.flatMap(_.keys).filterNot(settings.contains).distinct
+      if (unknown.nonEmpty) {
+        throw JsonDecoder.UnsafeJson(JsonError.Message(s"unknown setting: ${unknown.mkString(", ")}") :: trace)
+      }
+      derived.decoder.unsafeFromJsonAST(trace, json)
+    }
+  }
+
+  given JsonCodec[CriteriaSpec] = JsonCodec(derived.encoder, naming)
 
   def fromCriteria(c: RecruitmentCriteria): CriteriaSpec = CriteriaSpec(
     minDaysSinceRegistration = c.minDaysSinceRegistration,
