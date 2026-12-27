@@ -1,6 +1,6 @@
 # A job records its outcome until it lands; a cancel stops only the work
 
-**Status:** Accepted, 2026-12-08 (#580).
+**Status:** Accepted, 2026-12-08 (#580). Amended by #745 (accepts the risk in #596).
 
 ## Context
 
@@ -30,5 +30,6 @@ It has not been seen. The write already outlasts a short outage: `PostgresClient
 
 - **Saved outcomes are per machine**, like the logs beside them ([0024](0024-one-directory-per-machine.md)). A boot elsewhere, or on a host whose disk does not last, finds none, and the row falls to "Service restarted" as before.
 - **A saved outcome the boot cannot read or record is left in place** and named in a warning; its row falls to "Service restarted". One whose job the boot's database lacks is left too, without a warning, since servers on one machine share the log directory by default and it may be another's, whose boot will record it. The log sweep matches only `*.log`, so it never removes one: a file whose row was deleted stays until removed by hand.
+- **A boot on a copy of another server's database can take that server's saved outcome.** On a restored dump or a Neon branch, the job is found in the copy, so the outcome is recorded there and the file removed. If the other server then stops before its own write lands, its row falls to "Service restarted". Accepted (#596): it takes a shared log directory, a copy of the database and an outage at once, and a `JOB_LOGS_DIR` of its own avoids it.
 - **A follower stays attached while the outcome is retried**, and sees the retry warnings in the log. A log now ends with the job still `Running` only on a shutdown.
 - **Every job writes and removes a small file** in the log directory. If it cannot, the job logs a warning and records its outcome without one.
