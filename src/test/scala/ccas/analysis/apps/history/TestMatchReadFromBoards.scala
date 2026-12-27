@@ -112,7 +112,7 @@ object TestMatchReadFromBoards extends ZIOSpecDefault {
         _ <- ClubMatch.upsert(row)
         _ <- ClubMatchBoard.insertBatch(numbers.map(board))
         _ <- ClubMatchGame.insertBatch(games ++ running)
-        _ <- HistoryPendingMatch.insertBatch(List(HistoryPendingMatch(clubId, matchId, isLive = false)))
+        _ <- HistoryPendingMatch.insertBatch(List(HistoryPendingMatch(clubId, matchId)))
       } yield ()
     }
 

@@ -39,7 +39,7 @@ object TestHistoryProcessingCache extends ZIOSpecDefault {
       for {
         _ <- Club.upsert(club)
         _ <- HistoryPendingMatch.insertBatch(
-          List(HistoryPendingMatch(clubId = clubId, matchId = matchId, isLive = false))
+          List(HistoryPendingMatch(clubId = clubId, matchId = matchId))
         )
         netCalls <- Ref.make(0)
         routes = Routes(
@@ -58,7 +58,7 @@ object TestHistoryProcessingCache extends ZIOSpecDefault {
         // Simulate the match resurfacing as pending later in the same club run (e.g. re-discovered via another
         // club's match list) — same clubId, same matchId, fresh row since the first wave deleted it on abort.
         _ <- HistoryPendingMatch.insertBatch(
-          List(HistoryPendingMatch(clubId = clubId, matchId = matchId, isLive = false))
+          List(HistoryPendingMatch(clubId = clubId, matchId = matchId))
         )
         _                  <- runWave(ctx)
         callsAfterSecond   <- netCalls.get

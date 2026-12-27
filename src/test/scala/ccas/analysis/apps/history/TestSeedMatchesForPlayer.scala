@@ -35,13 +35,14 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
 
   /** A match list with each club's finished matches. */
   private def playerMatchesJson(matchIdsByClub: (ClubSlug, List[Long])*): String = {
-    val entries = matchIdsByClub.flatMap { case (slug, matchIds) =>
-      matchIds.map { id =>
-        s"""{"name":"M","url":"https://www.chess.com/club/matches/$id","@id":"https://api.chess.com/pub/match/$id","club":"https://api.chess.com/pub/club/${slug.value}","results":null,"board":null}"""
-      }
-    }
-    s"""{"finished":[${entries.mkString(",")}],"in_progress":[],"registered":[]}"""
+    finishedJson(matchIdsByClub.flatMap((slug, matchIds) => matchIds.map(id => entryJson(slug, id.toString))))
   }
+
+  private def entryJson(slug: ClubSlug, matchPath: String): String =
+    s"""{"name":"M","url":"https://www.chess.com/club/matches/$matchPath","@id":"https://api.chess.com/pub/match/$matchPath","club":"https://api.chess.com/pub/club/${slug.value}","results":null,"board":null}"""
+
+  private def finishedJson(entries: Seq[String]): String =
+    s"""{"finished":[${entries.mkString(",")}],"in_progress":[],"registered":[]}"""
 
   /** Adds `Cache-Control: max-age=3600` + ETag and increments `counter` on every route hit. Lets the test prove
     * the cache layer served a second call from cache without touching the fake.
@@ -65,6 +66,7 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
   override def spec: Spec[Any, Throwable] = suite("seedMatchesForPlayer")(
     testReadsAListAnotherJobCached,
     testEachClubQueuesItsOwnMatches,
+    testSkipsLiveMatches,
     testUnreadableListIsNotMarkedRead,
     testActiveOnlyExcludesKnownSeedsNew
   ).provideShared(
@@ -94,7 +96,7 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
           excludeMatchIds = Set(knownId)
         )
         pending <- HistoryPendingMatch.selectClub(clubId)
-        _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
+        _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId))
         _       <- HistoryMemberQuery.deleteClub(clubId)
       } yield assertTrue(
         seeded == 1,                                      // only the new finished match seeded
@@ -117,7 +119,7 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
     for {
       pending <- HistoryPendingMatch.selectClub(forClub.clubId)
       queried <- HistoryMemberQuery.selectClubPlayerIds(forClub.clubId)
-      _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(forClub.clubId, p.matchId, p.isLive))
+      _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(forClub.clubId, p.matchId))
       _       <- HistoryMemberQuery.deleteClub(forClub.clubId)
     } yield (pending.map(_.matchId).toSet, queried)
 
@@ -163,6 +165,20 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
         queried == Set(playerId),
         otherQueried == Set(playerId)
       )
+    }
+
+  private def testSkipsLiveMatches =
+    test("a live match on a member's list is neither queued nor counted as new") {
+      for {
+        _       <- clearCache
+        _       <- Club.upsert(club)
+        _       <- Player.insertIfNew(player)
+        counter <- Ref.make(0)
+        json = finishedJson(List(entryJson(clubSlug, "6501"), entryJson(clubSlug, "live/6502")))
+        client             <- fakeChessComClientCounting(json, counter)
+        seeded             <- seed(client, club)
+        (pending, queried) <- takeResults(club)
+      } yield assertTrue(seeded == 1, pending == Set(ClubMatchId(6501)), queried == Set(playerId))
     }
 
   private def testUnreadableListIsNotMarkedRead =

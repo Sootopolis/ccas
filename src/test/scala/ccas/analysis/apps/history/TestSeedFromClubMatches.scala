@@ -45,12 +45,19 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
       processedBodyHash = None
     )
 
-  private def apiClubMatchesJson(finishedIds: List[Long], inProgressIds: List[Long] = Nil): String = {
+  private def apiClubMatchesJson(
+    finishedIds: List[Long],
+    inProgressIds: List[Long] = Nil,
+    finishedLiveIds: List[Long] = Nil
+  ): String = {
     def finishedEntry(id: Long): String =
       s"""{"name":"Match $id","@id":"https://api.chess.com/pub/match/$id","opponent":"https://api.chess.com/pub/club/other","time_class":"daily","start_time":${Times.t0.getEpochSecond},"result":"win"}"""
+    def finishedLiveEntry(id: Long): String =
+      s"""{"name":"Match $id","@id":"https://api.chess.com/pub/match/live/$id","opponent":"https://api.chess.com/pub/club/other","time_class":"blitz","start_time":${Times.t0.getEpochSecond},"result":"win"}"""
     def inProgressEntry(id: Long): String =
       s"""{"name":"Match $id","@id":"https://api.chess.com/pub/match/$id","opponent":"https://api.chess.com/pub/club/other","time_class":"daily","start_time":${Times.t0.getEpochSecond}}"""
-    s"""{"finished":[${finishedIds.map(finishedEntry).mkString(",")}],"in_progress":[${inProgressIds.map(
+    val finished = finishedIds.map(finishedEntry) ++ finishedLiveIds.map(finishedLiveEntry)
+    s"""{"finished":[${finished.mkString(",")}],"in_progress":[${inProgressIds.map(
         inProgressEntry
       ).mkString(",")}],"registered":[]}"""
   }
@@ -89,6 +96,7 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
     testSkipsKnownMatches,
     testSeedsAllWhenNoneKnown,
     testSeedsNewAlongsideKnown,
+    testSkipsLiveMatches,
     testEmptyMatchesListSeedsNothing,
     testFailsWhenListUnread,
     testReadsAListAnotherJobCached
@@ -119,7 +127,7 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
       count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
         .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
       pending <- HistoryPendingMatch.selectClub(clubId)
-      _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
+      _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId))
     } yield assertTrue(
       count == 3,
       pending.map(_.matchId).toSet == Set(ClubMatchId(2001), ClubMatchId(2002), ClubMatchId(2003))
@@ -136,12 +144,25 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
       count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
         .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
       pending <- HistoryPendingMatch.selectClub(clubId)
-      _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
+      _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId))
     } yield assertTrue(
       count == 2,
       pending.map(_.matchId).toSet == Set(ClubMatchId(3002), ClubMatchId(3003))
     )
   }
+
+  private def testSkipsLiveMatches =
+    test("a live match on the club's list is neither queued nor counted as new") {
+      val json = apiClubMatchesJson(List(3501), finishedLiveIds = List(3502))
+      for {
+        _      <- Club.upsert(club)
+        client <- fakeChessComClient(json)
+        count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
+          .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
+        pending <- HistoryPendingMatch.selectClub(clubId)
+        _       <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId))
+      } yield assertTrue(count == 1, pending.map(_.matchId) == List(ClubMatchId(3501)))
+    }
 
   private def testEmptyMatchesListSeedsNothing = test("returns 0 when API returns empty match lists") {
     val json = apiClubMatchesJson(Nil)
@@ -187,7 +208,7 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
         count <- HistorySeeding.seedFromClubMatches(client, clubId, clubSlug)
           .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
         pending  <- HistoryPendingMatch.selectClub(clubId)
-        _        <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId, p.isLive))
+        _        <- ZIO.foreachDiscard(pending)(p => HistoryPendingMatch.delete(clubId, p.matchId))
         netCalls <- counter.get
       } yield assertTrue(
         count == 1,

@@ -2,7 +2,7 @@ package ccas.analysis.apps.history
 
 import zio.{Promise, Ref, ZIO}
 
-import ccas.api.clubmatch.{ApiDailyMatch, ApiLiveMatch}
+import ccas.api.clubmatch.ApiDailyMatch
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.client.ChessComClient
 
@@ -56,7 +56,6 @@ private[history] object HistoryUtils {
     val clubId: ClubId,
     val clubSlug: ClubSlug,
     val matchCache: Ref[Map[ClubMatchId, Promise[Throwable, ApiDailyMatch]]],
-    val liveMatchCache: Ref[Map[ClubMatchId, Promise[Throwable, ApiLiveMatch]]],
     val discoveryCache: Ref[Map[String, Promise[Throwable, Option[DiscoveredPlayer]]]],
     val clubCache: Ref[Map[String, Promise[Throwable, Option[ClubId]]]],
     val knownPlayers: Ref[Map[String, PlayerId]],
@@ -85,7 +84,6 @@ private[history] object HistoryUtils {
     ): ZIO[Any, Nothing, ProcessingContext] =
       for {
         matchCache            <- Ref.make(Map.empty[ClubMatchId, Promise[Throwable, ApiDailyMatch]])
-        liveMatchCache        <- Ref.make(Map.empty[ClubMatchId, Promise[Throwable, ApiLiveMatch]])
         discoveryCache        <- Ref.make(Map.empty[String, Promise[Throwable, Option[DiscoveredPlayer]]])
         clubCache             <- Ref.make(Map.empty[String, Promise[Throwable, Option[ClubId]]])
         knownPlayers          <- Ref.make(initialKnownPlayers)
@@ -107,7 +105,6 @@ private[history] object HistoryUtils {
         clubId,
         clubSlug,
         matchCache,
-        liveMatchCache,
         discoveryCache,
         clubCache,
         knownPlayers,

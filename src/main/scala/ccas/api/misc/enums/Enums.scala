@@ -77,13 +77,8 @@ enum PlayerStatus(val category: PlayerStatusCategory) derives JsonDecoder {
 }
 
 @jsonHintNames(SnakeCase)
-enum TimeClass(val isDaily: Boolean) derives JsonDecoder {
-  case Daily     extends TimeClass(true)
-  case Rapid     extends TimeClass(false)
-  case Standard  extends TimeClass(false)
-  case Blitz     extends TimeClass(false)
-  case Lightning extends TimeClass(false)
-  case Bullet    extends TimeClass(false)
+enum TimeClass derives JsonDecoder {
+  case Daily, Rapid, Standard, Blitz, Lightning, Bullet
 }
 
 object TimeClass extends EnumSql[TimeClass]
