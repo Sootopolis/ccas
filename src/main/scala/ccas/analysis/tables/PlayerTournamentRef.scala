@@ -9,6 +9,9 @@ import ccas.api.misc.subtypes.{PlayerId, TournamentSlug}
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.connectZIO
 
+/** `playerIdx` is the player's place on round 1's page when it was stored. Results may have moved them since, so look for
+  * them with `ApiTournamentRound.usernamesNear`.
+  */
 @Table(PostgresDbType, SqlNameMapper.CamelToSnakeCase)
 final case class PlayerTournamentRef(
   @Id playerId: PlayerId,
