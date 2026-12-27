@@ -3,7 +3,7 @@ package ccas.analysis.apps.ref
 import java.time.{Duration, Instant}
 import java.time.temporal.ChronoUnit
 
-import zio.{Clock, LogLevel, Scope, ZIO, ZLayer}
+import zio.{Clock, Scope, ZIO, ZLayer}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
@@ -913,6 +913,13 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     testLeavesTournamentRefUnchangedWhenAlreadySmallest,
     testSkipsFailedSmallerTournamentAndKeepsCurrentRef,
     testUpgradeGoesPastATournamentItCannotRead,
+    testUpgradeReplacesATournamentNotOnThePlayersList,
+    testUpgradeKeepsTheTournamentUnderATakenName,
+    testUpgradeStopsOnceTheNameIsTaken,
+    testUpgradeStopsOnceTheNameIsMissing,
+    testUpgradeKeepsTheTournamentWhenTheProfileCannotBeRead,
+    testNewRefsAreCountedAndNotUpgraded,
+    testUpgradesAreCountedByKind,
     testUpgradePhaseDoesNotRunWhenUpgradeRefsIsFalse
   )
 
@@ -962,7 +969,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
         _        <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
         matchRef <- PlayerMatchRef.selectId(pid0)
         tournRef <- PlayerTournamentRef.selectId(pid0)
-        warnings <- ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message().trim))
+        warnings <- loggedWarnings
       } yield assertTrue(
         matchRef.isEmpty,
         tournRef.isDefined,
@@ -1023,27 +1030,27 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
     }
 
   private def testLeavesTournamentRefUnchangedWhenAlreadySmallest =
-    test("leaves tournament ref unchanged when already the smallest") {
+    test("leaves tournament ref unchanged, and reads no tournament, when already the smallest") {
+      val current = PlayerTournamentRef(pid0, TournamentSlug("tourney-small"), 1)
       for {
         _ <- seedDb
-        _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-small"), 1))
-        client <- fakeChessComClient(
+        _ <- PlayerTournamentRef.upsert(current)
+        recording <- recordingChessComClient(
           Map(
-            s"player/alice/matches"       -> emptyPlayerMatchesJson,
-            s"player/alice/tournaments"   -> apiPlayerTournamentsJson(List(("tourney-small", 4), ("tourney-big", 50))),
-            s"player/bob/matches"         -> emptyPlayerMatchesJson,
-            s"player/charlie/matches"     -> emptyPlayerMatchesJson,
-            s"club/our-club/matches"      -> emptyClubMatchesJson,
-            s"club/other-club/matches"    -> emptyClubMatchesJson,
-            s"tournament/tourney-small/1" -> apiTournamentRoundJson(List("someone", "alice"))
-          )
+            "player/alice/tournaments" -> apiPlayerTournamentsJson(List(("tourney-small", 4), ("tourney-big", 50))),
+            roundPage("tourney-small", "someone", "alice"),
+            roundPage("tourney-big", "alice")
+          ),
+          notFound = Map.empty
         )
-        _        <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
-        tournRef <- PlayerTournamentRef.selectId(pid0)
+        (client, asked) = recording
+        _     <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        ref   <- PlayerTournamentRef.selectId(pid0)
+        paths <- asked.get
       } yield assertTrue(
-        tournRef.isDefined,
-        tournRef.get.tournamentSlug == TournamentSlug("tourney-small"),
-        tournRef.get.playerIdx == 1 // unchanged
+        ref.contains(current),
+        paths.contains("/pub/player/alice/tournaments"),
+        !paths.exists(_.startsWith("/pub/tournament/"))
       )
     }
 
@@ -1090,6 +1097,160 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
         ref <- PlayerTournamentRef.selectId(pid0)
       } yield assertTrue(ref.contains(PlayerTournamentRef(pid0, TournamentSlug("tourney-small"), 1)))
     }
+
+  private val aliceTournament = PlayerTournamentRef(pid0, TournamentSlug("tourney-big"), 2)
+
+  private def testUpgradeReplacesATournamentNotOnThePlayersList =
+    test("an upgrade replaces a tournament that isn't on the player's own list, even with a larger one") {
+      for {
+        _ <- seedDb
+        _ <- PlayerTournamentRef.upsert(aliceTournament)
+        client <- fakeChessComClient(
+          Map(
+            "player/alice/tournaments" -> apiPlayerTournamentsJson(List(("tourney-huge", 5000))),
+            roundPage("tourney-huge", "alice")
+          )
+        )
+        _   <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        ref <- PlayerTournamentRef.selectId(pid0)
+      } yield assertTrue(ref.contains(PlayerTournamentRef(pid0, TournamentSlug("tourney-huge"), 0)))
+    }
+
+  // The list under a taken name is the new holder's, so it doesn't hold alice's tournament.
+  private def testUpgradeKeepsTheTournamentUnderATakenName =
+    test("an upgrade keeps a player's tournament when their name now answers for someone else") {
+      val responses = Map(
+        profile("alice", strangerId),
+        tournamentList("alice", "tourney-1", "tourney-2"),
+        roundPage("tourney-1", "x", "alice"),
+        roundPage("tourney-2", "alice")
+      )
+      for {
+        _         <- seedDb
+        _         <- PlayerTournamentRef.upsert(aliceTournament)
+        recording <- recordingChessComClient(responses, notFound = Map.empty)
+        (client, asked) = recording
+        _     <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        ref   <- PlayerTournamentRef.selectId(pid0)
+        paths <- asked.get
+      } yield assertTrue(
+        ref.contains(aliceTournament),
+        paths.count(_ == "/pub/player/alice") == 1,
+        !paths.contains("/pub/tournament/tourney-2/1")
+      )
+    }
+
+  private def testUpgradeStopsOnceTheNameIsTaken =
+    test("a name the match step finds is someone else's is not tried for tournaments, and is warned of once") {
+      val responses = Map(
+        profile("alice", strangerId),
+        matchList("alice", matchId1),
+        matchPage(matchId1, "alice"),
+        tournamentList("alice", "tourney-1"),
+        roundPage("tourney-1", "alice")
+      )
+      for {
+        _         <- seedDb
+        _         <- PlayerTournamentRef.upsert(aliceTournament)
+        recording <- recordingChessComClient(responses, notFound = Map.empty)
+        (client, asked) = recording
+        _        <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        matchRef <- PlayerMatchRef.selectId(pid0)
+        ref      <- PlayerTournamentRef.selectId(pid0)
+        paths    <- asked.get
+        warnings <- loggedWarnings
+      } yield assertTrue(
+        matchRef.isEmpty,
+        ref.contains(aliceTournament),
+        !paths.contains("/pub/player/alice/tournaments"),
+        warnings == List(
+          s"alice: player_id mismatch (expected $pid0, actual $strangerId), skipping",
+          "Players skipped (ID mismatch): 1"
+        )
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
+
+  private def testUpgradeStopsOnceTheNameIsMissing =
+    test("an upgrade that finds a player's name missing asks nothing more, and logs it once") {
+      for {
+        _ <- seedDb
+        _ <- PlayerTournamentRef.upsert(aliceTournament)
+        recording <- recordingChessComClient(
+          Map(tournamentList("alice", "tourney-1"), roundPage("tourney-1", "alice")),
+          notFound = Map("player/alice/matches" -> reportedNotFoundBody("Player", "alice"))
+        )
+        (client, asked) = recording
+        _        <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        ref      <- PlayerTournamentRef.selectId(pid0)
+        paths    <- asked.get
+        messages <- ZTestLogger.logOutput.map(_.map(_.message().trim))
+      } yield assertTrue(
+        ref.contains(aliceTournament),
+        paths.filter(_.startsWith("/pub/player/alice")) == List("/pub/player/alice/matches"),
+        messages.count(_.startsWith("alice: 404")) == 1
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
+
+  private def testUpgradeKeepsTheTournamentWhenTheProfileCannotBeRead =
+    test("a smaller tournament whose player's profile can't be read leaves the ref as it was, and the log says why") {
+      for {
+        _ <- seedDb
+        _ <- PlayerTournamentRef.upsert(aliceTournament)
+        client <- fakeChessComClient(
+          Map(tournamentList("alice", "tourney-1"), roundPage("tourney-1", "alice")),
+          notFound = Map("player/alice" -> transientInternalErrorBody)
+        )
+        _        <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        ref      <- PlayerTournamentRef.selectId(pid0)
+        warnings <- loggedWarnings
+      } yield assertTrue(
+        ref.contains(aliceTournament),
+        warnings == List("alice: error — HTTP 404 for: https://api.chess.com/pub/player/alice")
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
+
+  private def testNewRefsAreCountedAndNotUpgraded =
+    test("the log counts players given a match or a tournament, and the same run doesn't upgrade the tournament") {
+      for {
+        _ <- seedDb
+        client <- fakeChessComClient(
+          Map(
+            matchList("alice", matchId1),
+            matchPage(matchId1, "alice"),
+            tournamentList("bob", "tourney-1"),
+            roundPage("tourney-1", "bob")
+          )
+        )
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        logged.contains("Players resolved: 0 (DB) + 2 (API) = 2 / 3, skipped: 1 new (NoData 1)"),
+        logged.contains("Tournament-only players eligible for upgrade: 0 (1 skipped, created this run)")
+      )
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
+
+  private def testUpgradesAreCountedByKind =
+    test(
+      "the log counts upgrades to a match and to a smaller tournament apart, and leaves out a player who kept theirs"
+    ) {
+      for {
+        _ <- seedDb
+        _ <- ZIO.foreachDiscard(List(pid0, pid1, pid2)) { playerId =>
+          PlayerTournamentRef.upsert(aliceTournament.copy(playerId = playerId))
+        }
+        client <- fakeChessComClient(
+          Map(
+            matchList("alice", matchId1),
+            matchPage(matchId1, "alice"),
+            tournamentList("bob", "tourney-1", "tourney-big"),
+            roundPage("tourney-1", "bob"),
+            tournamentList("charlie", "tourney-big")
+          )
+        )
+        _      <- runPopulate(client, forceSkipped = false, upgradeRefs = true)
+        logged <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(logged.contains("Upgraded: 1 to match refs, 1 to smaller tournaments / 3"))
+    }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
 
   private def testUpgradePhaseDoesNotRunWhenUpgradeRefsIsFalse =
     test("upgrade phase does not run when upgradeRefs is false") {

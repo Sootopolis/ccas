@@ -198,7 +198,7 @@ object RefApp {
       }
     }
 
-  // --- Upgrade: tournament ref → match ref ---
+  // --- Upgrade: tournament ref → match ref, or a smaller tournament's ---
 
   private def upgradeTournamentPlayers(ctx: RefContext): RIO[ProgressDisplay & PostgresClient, Unit] = {
     val parallelism = ApiConcurrency.fiberCap(ctx.client)
@@ -215,12 +215,10 @@ object RefApp {
       tournUpgraded <- Ref.make(0)
       _ <- ZIO.scoped {
         ProgressDisplay.foreachParProgress(players, parallelism)((n, total) => s"  Upgrading refs: $n/$total") { trp =>
-          val player = UnresolvedPlayer(trp.playerId, trp.username)
-          RefResolution.tryUpgradeToMatchRef(ctx, player).flatMap {
-            case true =>
-              PlayerTournamentRef.deleteId(trp.playerId) *> matchUpgraded.update(_ + 1)
-            case false =>
-              ZIO.whenZIODiscard(RefResolution.tryUpgradeTournamentRef(ctx, trp))(tournUpgraded.update(_ + 1))
+          RefResolution.tryUpgrade(ctx, trp).flatMap {
+            case UpgradeResult.ToMatch => PlayerTournamentRef.deleteId(trp.playerId) *> matchUpgraded.update(_ + 1)
+            case UpgradeResult.ToSmallerTournament => tournUpgraded.update(_ + 1)
+            case UpgradeResult.Kept                => ZIO.unit
           }
         }
       }.onInterrupt {

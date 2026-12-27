@@ -3,8 +3,9 @@ package ccas.analysis.apps.ref
 import java.time.{Instant, LocalDateTime, ZoneOffset}
 
 import com.augustnagro.magnum.sql
-import zio.{Ref, RIO, Scope, ZIO, ZLayer}
+import zio.{LogLevel, Ref, RIO, Scope, UIO, ZIO, ZLayer}
 import zio.http.*
+import zio.test.ZTestLogger
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiDailyMatchJson, apiPlayerClubsJson}
 import ccas.analysis.tables.*
@@ -27,6 +28,9 @@ object TestRefAppSupport {
   val pid0: PlayerId = PlayerId(300)
   val pid1: PlayerId = PlayerId(301)
   val pid2: PlayerId = PlayerId(302)
+
+  /** An account no test has on record, for a name that has passed to someone else. */
+  val strangerId: PlayerId = PlayerId(303)
 
   val clubId0: ClubId     = ClubId(700)
   val clubId1: ClubId     = ClubId(701)
@@ -123,6 +127,10 @@ object TestRefAppSupport {
   def tournamentList(username: String, slugs: String*): (String, String) =
     s"player/$username/tournaments" -> apiPlayerTournamentsJson(slugs.toList.map(_ -> 5))
 
+  /** The profile `username` answers with, when it isn't that of the seeded player of that name. */
+  def profile(username: String, playerId: PlayerId): (String, String) =
+    s"player/$username" -> apiPlayerJson(username, PlayerId.unwrap(playerId))
+
   // --- Fake client ---
 
   def fakeChessComClient(
@@ -176,7 +184,7 @@ object TestRefAppSupport {
       Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
         if (failures.contains(username)) Response(status = Status.InternalServerError)
         else
-          maybeNotFound(s"player/$username").getOrElse {
+          answer(s"player/$username") {
             val pid = playerIdByUsername.getOrElse(username.toLowerCase, 0L)
             Response.json(apiPlayerJson(username, pid))
           }
@@ -250,6 +258,10 @@ object TestRefAppSupport {
       _ <- connectZIO(sql"UPDATE player_name SET since = $t0 WHERE player_id = ANY($testPlayerIds)".update.run())
       _ <- connectZIO(sql"UPDATE club_name SET since = $t0 WHERE club_id = ANY($testClubIds)".update.run())
     } yield ()
+
+  /** The warnings logged so far, under a test's own `ZTestLogger.default`. */
+  val loggedWarnings: UIO[List[String]] =
+    ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message().trim).toList)
 
   def runPopulate(
     client: ChessComClient,

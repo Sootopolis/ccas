@@ -63,6 +63,11 @@ private[ref] object RefUtils {
       else { NotFound }
   }
 
+  /** What an upgrade did for a player who had only a tournament ref. */
+  enum UpgradeResult {
+    case ToMatch, ToSmallerTournament, Kept
+  }
+
   /** No window for `NotFound`: a name that 404'd is asked about again only once something new is known (#577). */
   object RetryWindows {
     val NoData: Long           = 14 // days

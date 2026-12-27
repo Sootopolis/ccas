@@ -4,7 +4,7 @@ import zio.Chunk
 import zio.http.URL
 import zio.json.{jsonMemberNames, JsonDecoder, SnakeCase}
 
-import ccas.api.misc.subtypes.Username
+import ccas.api.misc.subtypes.{TournamentSlug, Username}
 import ccas.api.player.ApiPlayerTournaments.ApiPlayerTournament
 import ccas.utils.json.JsonDecoding.given
 
@@ -33,5 +33,7 @@ object ApiPlayerTournaments {
     placement: Option[Int],
     status: String,
     totalPlayers: Option[Int]
-  ) derives JsonDecoder
+  ) derives JsonDecoder {
+    def slug: TournamentSlug = TournamentSlug.fromUrl(`@id`)
+  }
 }
