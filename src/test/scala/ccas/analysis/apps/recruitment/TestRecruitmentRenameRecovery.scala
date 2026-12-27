@@ -16,7 +16,7 @@ import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatus, PlayerStatusCategory,
 import ccas.api.misc.subtypes.{ClubMatchId, ClubSlug, Elo, PlayerId, Username}
 import ccas.api.player.ApiPlayer
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{BodyStore, ChessComClient}
+import ccas.utils.client.{BodyStore, ChessComClient, ReportedNotFound}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 /** Exercises rename recovery on the recruitment-side player fetches wired in PR for issue #22, and what an evaluation
@@ -30,6 +30,10 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
   override def spec: Spec[Any, Throwable] = suite("TestRecruitmentRenameRecovery")(
     fetchTmStatsRecoversFromArchive404,
     checkTmStatsReadsCachedArchivesUnderRecoveredHandle,
+    recentArchivesSearchesOncePerRename,
+    recentArchivesFailedSearchRunsOnce,
+    recentArchivesKeepsThe404WithNoNewName,
+    recentArchivesDoesNotSearchForWhoeverAnswers,
     checkOpponentMatchWrapRecoversFromMatches404,
     checkClubsWrapRecoversFromClubs404,
     checkOngoingGamesWrapRecoversFromGames404,
@@ -229,6 +233,84 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
       } yield assertTrue(
         daily.candidate.recentArchivesOption.isDefined,
         tm.candidate.cacheOption.flatMap(_.tmTimeoutPct90d).contains(100.0)
+      )
+    }
+
+  // --- recentArchives ---
+
+  // A window of four months, September to December.
+  private val decemberNow = Instant.parse("2026-12-22T00:00:00Z")
+
+  private def profilesAsked(paths: List[String]): List[String] =
+    paths.filter(_.matches("/pub/player/[^/]+")).map(_.stripPrefix("/pub/player/"))
+
+  private def archivesAsked(paths: List[String], username: String): List[String] =
+    paths.map(_.stripPrefix("/pub/")).filter(_.startsWith(s"player/$username/games/"))
+
+  private def recentArchivesSearchesOncePerRename =
+    test("recentArchives: a renamed player's months lead to one search, and every month is read under the new name") {
+      val archives = freshArchives(decemberNow, archiveJson(List(timeoutGame(decemberNow, someMatch))))
+      for {
+        _               <- seedRenameHistory
+        (client, asked) <- pathRecordingClient(freshProfile ++ archives, failures = Set("alice-old"))
+        (name, read)    <- RecruitmentStatsHelpers.recentArchives(client, staleU, pid, decemberNow)
+        paths           <- asked.get
+      } yield assertTrue(
+        name == freshU,
+        read.size == 4,
+        read.forall(_.games.size == 1),
+        profilesAsked(paths) == List("alice-new"),
+        archivesAsked(paths, "alice-new").sorted == archives.keys.toList.sorted
+      )
+    }
+
+  private def recentArchivesFailedSearchRunsOnce =
+    test("recentArchives: a search that cannot find the player's new name runs once") {
+      val board = Map(
+        "match/8001/1"      -> apiMatchBoardJson(8001L, 1, "stranger-a", "stranger-b"),
+        "player/stranger-a" -> apiPlayerJson(251, "stranger-a"),
+        "player/stranger-b" -> apiPlayerJson(252, "stranger-b")
+      )
+      for {
+        _               <- seedDb *> seedNamed(pid, staleU.value) *> seedBoardOfAlice
+        (client, asked) <- pathRecordingClient(board, failures = Set("alice-old"))
+        result          <- RecruitmentStatsHelpers.recentArchives(client, staleU, pid, decemberNow).either
+        paths           <- asked.get
+      } yield assertTrue(
+        result.left.exists(_.getMessage.contains("none of the names checked answers for them")),
+        profilesAsked(paths).sorted == List("stranger-a", "stranger-b")
+      )
+    }
+
+  private def recentArchivesKeepsThe404WithNoNewName =
+    test("recentArchives: with no new name to find, the original 404 stands") {
+      for {
+        _               <- seedDb *> seedNamed(pid, staleU.value)
+        (client, asked) <- pathRecordingClient(Map.empty, failures = Set("alice-old"))
+        result          <- RecruitmentStatsHelpers.recentArchives(client, staleU, pid, decemberNow).either
+        paths           <- asked.get
+      } yield assertTrue(
+        result.left.exists {
+          case e: ReportedNotFound => e.url.encode.contains("/player/alice-old/games/2026/")
+          case _                   => false
+        },
+        archivesAsked(paths, "alice-old").size == paths.size
+      )
+    }
+
+  private def recentArchivesDoesNotSearchForWhoeverAnswers =
+    test("recentArchives: a player whose months all answer is not searched for") {
+      val archives = archivesInWindow("alice-old", decemberNow, archiveJson(Nil))
+      for {
+        _               <- seedRenameHistory
+        (client, asked) <- pathRecordingClient(freshProfile ++ archives, failures = Set.empty)
+        (name, read)    <- RecruitmentStatsHelpers.recentArchives(client, staleU, pid, decemberNow)
+        paths           <- asked.get
+      } yield assertTrue(
+        name == staleU,
+        read.size == 4,
+        archivesAsked(paths, "alice-old").sorted == archives.keys.toList.sorted,
+        paths.size == 4
       )
     }
 
