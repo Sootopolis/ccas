@@ -152,8 +152,8 @@ object UsernameRenameResolver {
 
   // ---- Tier B: a page the player appears on ----
 
-  /** The names on a page the player appears on under their current name: both sides of a board, or their place in a
-    * tournament.
+  /** The names on a page the player appears on under their current name: both sides of a board, or those near their
+    * place in a tournament.
     */
   private final case class NamePage(url: URL, names: List[Username])
 
@@ -184,12 +184,13 @@ object UsernameRenameResolver {
   private def readTournament(client: ChessComClient, ref: PlayerTournamentRef): Task[Option[NamePage]] = {
     val url = ApiTournamentRound.firstRoundUrl(ref.tournamentSlug)
     client.getOptional[ApiTournamentRound](url).map {
-      _.map(round => NamePage(url, round.players.lift(ref.playerIdx).map(_.username).toList))
+      _.map(round => NamePage(url, round.usernamesNear(ref.playerIdx)))
     }
   }
 
   /** Whichever of the page's names answers for the player. Our records put them on the page, so if none does, it cannot
-    * tell what they are called now, and the search fails with the first reason found rather than answer "no rename".
+    * tell what they are called now, and the search fails rather than answer "no rename". The reason it gives is a request
+    * that failed, if any did, before a name nobody holds.
     */
   private def playerOn(
     client: ChessComClient,
@@ -199,26 +200,37 @@ object UsernameRenameResolver {
   ): Task[ApiPlayer] = {
     def inconclusive(detail: String) = new InconclusivePageException(page, detail)
 
-    def search(names: List[Username], reasonOption: Option[Throwable]): Task[ApiPlayer] =
+    def profileOf(name: Username): Task[Option[ApiPlayer]] =
+      client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(name))
+
+    def search(names: List[Username], reasonOption: Option[String]): Task[ApiPlayer] =
       names match {
-        case Nil => ZIO.fail(reasonOption.getOrElse(inconclusive("it shows no name that answers for them")))
+        case Nil =>
+          val reason = reasonOption.fold("")(text => s" ($text)")
+          ZIO.fail(inconclusive(s"none of the names checked answers for them$reason"))
         case name :: rest =>
-          client.getUncachedOptional[ApiPlayer](ApiPlayer.getUrl(name)).foldZIO(
-            error => search(rest, reasonOption.orElse(Some(error))),
+          profileOf(name).foldZIO(
+            error => search(rest, Some(error.safeMessage)),
             {
               case Some(apiPlayer) =>
                 if (apiPlayer.playerId == playerId) { ZIO.succeed(apiPlayer) }
                 else { search(rest, reasonOption) }
-              case None =>
-                val nobody = inconclusive(s"nobody holds the name $name, which it shows")
-                search(rest, reasonOption.orElse(Some(nobody)))
+              case None => search(rest, reasonOption.orElse(Some(s"nobody holds the name $name, which it shows")))
             }
           )
       }
 
-    val nameWeHoldShown =
-      Option.when(page.names.contains(staleUsername))(inconclusive(s"it still shows the name we hold, $staleUsername"))
-    search(page.names.filterNot(_ == staleUsername), nameWeHoldShown)
+    def searchOthers(reasonOption: Option[String]) = search(page.names.filterNot(_ == staleUsername), reasonOption)
+
+    if (page.names.contains(staleUsername)) {
+      // That entry is theirs, so none of the others is, unless someone else holds the name now.
+      profileOf(staleUsername).foldZIO(
+        error => searchOthers(Some(error.safeMessage)),
+        holderOption =>
+          if (holderOption.exists(_.playerId != playerId)) { searchOthers(None) }
+          else { ZIO.fail(inconclusive(s"it still shows the name we hold, $staleUsername")) }
+      )
+    } else { searchOthers(None) }
   }
 
   private def boardUrl(matchId: ClubMatchId, board: Short, isLive: Boolean): URL =

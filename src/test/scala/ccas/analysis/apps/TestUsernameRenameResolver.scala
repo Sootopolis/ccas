@@ -49,7 +49,8 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
     testBoardNamesPlayerThoughOpponentRenamed,
     testBoardAloneIsEnough,
     testBoardStillShowingTheOldNameCannotTell,
-    testReasonIsTheFirstFound,
+    testReasonIsTheFailedRequest,
+    testFailedRequestIsTheReasonAfterAMissingProfile,
     testBoardShowingANameNobodyHoldsCannotTell,
     testBoardRequestFailureCannotTell,
     testUnreadableProfileOnTheBoardCannotTell,
@@ -58,8 +59,13 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
     testPagesReportedNotFoundGiveNoNewName,
     testBoardReportedNotFoundFallsBackToTheTournament,
     testTournamentRoundNamesThePlayerAtThePosition,
+    testTournamentFindsAPlayerWhoHasMoved,
+    testTournamentLooksNoFurtherThanAGroup,
+    testTournamentStillShowingTheOldNameCannotTell,
+    testPlayerFoundBesideWhoeverTookTheirName,
+    testPlayerFoundThoughTheOldNameCannotBeRead,
     testTournamentRequestFailureCannotTell,
-    testTournamentWithNobodyAtThePositionCannotTell,
+    testTournamentWithNobodyNearThePositionCannotTell,
     testWrongNameOnRecordSendsTheSearchToTheBoard,
     testSearchThatCannotTellLogsThe404,
     testResolveAndReconcileUpdatesPlayer
@@ -318,13 +324,27 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       } yield assertTrue(result.left.exists(_.contains("still shows the name we hold, alpha")))
     }
 
-  private def testReasonIsTheFirstFound =
-    test("Tier B: a search that cannot tell gives the first reason found, not the opponent's missing profile") {
+  private def testReasonIsTheFailedRequest =
+    test(
+      "Tier B: a search that finds nobody says so, with the request that failed, not the opponent's missing profile"
+    ) {
       for {
         _           <- seedAlphaOnBoard
-        (client, _) <- pagesClient(Map(board("alpha", "opponent")))
+        (client, _) <- pagesClient(Map(board("newa", "opponent")), broken = Set("player/newa"))
         result      <- searchForAlpha(client)
-      } yield assertTrue(result.left.exists(_.contains("still shows the name we hold, alpha")))
+      } yield assertTrue(
+        result.left.exists(_.contains("none of the names checked answers for them (HTTP 500 for: ")),
+        result.left.exists(_.contains("player/newa"))
+      )
+    }
+
+  private def testFailedRequestIsTheReasonAfterAMissingProfile =
+    test("Tier B: a search that finds nobody gives the request that failed, though a missing profile came first") {
+      for {
+        _           <- insertPlayer(pidA, "alpha") *> seedTournament(0)
+        (client, _) <- pagesClient(Map(tournamentRound("gone", "newa")), broken = Set("player/newa"))
+        result      <- searchForAlpha(client)
+      } yield assertTrue(result.left.exists(_.contains("player/newa")), result.left.exists(!_.contains("gone")))
     }
 
   // pidA has renamed again since the board was read.
@@ -372,7 +392,7 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
           Map(board("stranger", "opponent"), profile(PlayerId(9103), "stranger"), profile(pidB, "opponent"))
         )
         result <- searchForAlpha(client)
-      } yield assertTrue(result.left.exists(_.contains("shows no name that answers for them")))
+      } yield assertTrue(result.left.exists(_.contains("none of the names checked answers for them")))
     }
 
   private def testPagesReportedNotFoundGiveNoNewName =
@@ -394,10 +414,10 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       } yield assertTrue(result == Right(Some(Username("newa"))))
     }
 
-  // The tournament's own page lists the same players in another order: reading the position there found a stranger.
+  // The tournament's own page lists players in another order and can leave some out, so it may not show them at all.
   private def testTournamentRoundNamesThePlayerAtThePosition =
     test("Tier B: the tournament's round 1 page, not the tournament's own, names the player at the stored position") {
-      val ownPage = "tournament/some-open" -> apiTournamentRoundJson(List("newa", "winner", "third"))
+      val ownPage = "tournament/some-open" -> apiTournamentRoundJson(List("winner", "third"))
       val responses = Map(
         ownPage,
         tournamentRound("third", "newa", "winner"),
@@ -416,6 +436,76 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       )
     }
 
+  private def testTournamentFindsAPlayerWhoHasMoved =
+    test("Tier B: a player who has moved a few places on the round 1 page is found, asking the nearest names first") {
+      for {
+        _ <- insertPlayer(pidA, "alpha") *> seedTournament(1)
+        (client, asked) <- pagesClient(
+          Map(tournamentRound("other0", "other1", "other2", "newa", "other4"), profile(pidA, "newa"))
+        )
+        result <- searchForAlpha(client)
+        paths  <- asked.get
+      } yield assertTrue(
+        result == Right(Some(Username("newa"))),
+        paths == s"/pub/$tournamentPath" :: List("other1", "other0", "other2", "newa").map(name => s"/pub/player/$name")
+      )
+    }
+
+  private def testTournamentLooksNoFurtherThanAGroup =
+    test(
+      "Tier B: a tournament search asks about no name a group's length or more from the stored position, and cannot tell"
+    ) {
+      val others = (0 until 40).map(index => s"other$index").toList
+      // Twelve places from the stored position, one more than the largest group could have moved them.
+      val round     = tournamentRound(others.updated(32, "newa")*)
+      val responses = Map.from(others.map(profile(pidB, _))) + round + profile(pidA, "newa")
+      for {
+        _               <- insertPlayer(pidA, "alpha") *> seedTournament(20)
+        (client, asked) <- pagesClient(responses)
+        result          <- searchForAlpha(client)
+        paths           <- asked.get
+      } yield assertTrue(
+        result.left.exists(_.contains("none of the names checked answers for them")),
+        paths.tail.sorted == others.slice(9, 32).map(name => s"/pub/player/$name").sorted
+      )
+    }
+
+  private def testTournamentStillShowingTheOldNameCannotTell =
+    test("Tier B: a tournament page that still shows the old name cannot tell, and no other name is asked about") {
+      for {
+        _               <- insertPlayer(pidA, "alpha") *> seedTournament(1)
+        (client, asked) <- pagesClient(Map(tournamentRound("other0", "other1", "alpha")))
+        result          <- searchForAlpha(client)
+        paths           <- asked.get
+      } yield assertTrue(
+        result.left.exists(_.contains("still shows the name we hold, alpha")),
+        paths == List(s"/pub/$tournamentPath", "/pub/player/alpha")
+      )
+    }
+
+  private def testPlayerFoundBesideWhoeverTookTheirName =
+    test("Tier B: a player is found on a page that also shows whoever took their old name") {
+      for {
+        _ <- insertPlayer(pidA, "alpha") *> seedTournament(1)
+        (client, _) <- pagesClient(
+          Map(tournamentRound("alpha", "newa"), profile(pidB, "alpha"), profile(pidA, "newa"))
+        )
+        result <- searchForAlpha(client)
+      } yield assertTrue(result == Right(Some(Username("newa"))))
+    }
+
+  private def testPlayerFoundThoughTheOldNameCannotBeRead =
+    test("Tier B: a player is found on a page that also shows their old name, though its profile cannot be read") {
+      for {
+        _ <- insertPlayer(pidA, "alpha") *> seedTournament(1)
+        (client, _) <- pagesClient(
+          Map(tournamentRound("alpha", "newa"), profile(pidA, "newa")),
+          broken = Set("player/alpha")
+        )
+        result <- searchForAlpha(client)
+      } yield assertTrue(result == Right(Some(Username("newa"))))
+    }
+
   private def testTournamentRequestFailureCannotTell =
     test("Tier B: a tournament request that fails cannot tell") {
       for {
@@ -425,13 +515,13 @@ object TestUsernameRenameResolver extends ZIOSpecDefault {
       } yield assertTrue(result.left.exists(_.contains(tournamentPath)))
     }
 
-  private def testTournamentWithNobodyAtThePositionCannotTell =
-    test("Tier B: a tournament page with nobody at the stored position cannot tell") {
+  private def testTournamentWithNobodyNearThePositionCannotTell =
+    test("Tier B: a tournament page with nobody near the stored position cannot tell") {
       for {
-        _           <- insertPlayer(pidA, "alpha") *> seedTournament(2)
+        _           <- insertPlayer(pidA, "alpha") *> seedTournament(20)
         (client, _) <- pagesClient(Map(tournamentRound("winner", "third")))
         result      <- searchForAlpha(client)
-      } yield assertTrue(result.left.exists(_.contains("shows no name that answers for them")))
+      } yield assertTrue(result.left.exists(_.contains("none of the names checked answers for them")))
     }
 
   // pidA went from alpha to beta, which we recorded, then to newa, which we have not.
