@@ -185,18 +185,12 @@ private[history] object HistorySeeding {
     clubId: ClubId,
     clubMatches: ApiClubMatches
   ): RIO[PostgresClient, Int] = {
+    // Daily only: History stores no live match, so one would look new on every run (#692).
     val allDaily = clubMatches.dailyFinished ++ clubMatches.dailyInProgress ++ clubMatches.dailyRegistered
-    val dailyPending =
-      allDaily.map(m => HistoryPendingMatch(clubId = clubId, matchId = ClubMatchId.fromUrl(m.`@id`), isLive = false))
-    val nonDaily = clubMatches.finished.filterNot(_.timeClass.isDaily) ++
-      clubMatches.inProgress.filterNot(_.timeClass.isDaily) ++
-      clubMatches.registered.filterNot(_.timeClass.isDaily)
-    val livePending =
-      nonDaily.map(m => HistoryPendingMatch(clubId = clubId, matchId = ClubMatchId.fromUrl(m.`@id`), isLive = true))
-    val all = dailyPending ++ livePending
+    val pending  = allDaily.map(m => HistoryPendingMatch(clubId = clubId, matchId = ClubMatchId.fromUrl(m.`@id`)))
     for {
       knownIds <- ClubMatch.selectMatchIdsForClub(clubId)
-      newOnly = all.filterNot(p => knownIds.contains(p.matchId))
+      newOnly = pending.filterNot(p => knownIds.contains(p.matchId))
       _ <- insertPendingMatches(newOnly)
     } yield newOnly.size
   }
@@ -253,11 +247,7 @@ private[history] object HistorySeeding {
     ClubSlug.fromUrlOption(m.club).contains(clubSlug)
       && !m.`@id`.path.segments.contains("live")
 
-  private[history] def isClubLiveMatch(m: ApiPlayerMatches.ApiPlayerMatch, clubSlug: ClubSlug): Boolean =
-    ClubSlug.fromUrlOption(m.club).contains(clubSlug)
-      && m.`@id`.path.segments.contains("live")
-
-  /** Filters a player's match list for a specific club and inserts matching entries as pending. `excludeMatchIds` is the
+  /** Filters a player's match list for a club's daily matches and inserts them as pending. `excludeMatchIds` is the
     * set of match ids to skip: in active-only mode the club's full known-match set (so already-stored matches — chiefly
     * recently-Finished ones — aren't re-fetched, while genuinely-new matches of any status still seed), and in
     * include-finished mode the settled (>90-day Finished) set only.
@@ -269,16 +259,10 @@ private[history] object HistorySeeding {
     playerMatches: ApiPlayerMatches
   ): RIO[PostgresClient, Int] = {
     val allMatches = playerMatches.finished ++ playerMatches.inProgress ++ playerMatches.registered
-    val dailyPending = allMatches.collect {
-      case m if isClubDailyMatch(m, clubSlug) =>
-        HistoryPendingMatch(clubId = clubId, matchId = ClubMatchId.fromUrl(m.`@id`), isLive = false)
-    }
-    val livePending = allMatches.collect {
-      case m if isClubLiveMatch(m, clubSlug) =>
-        HistoryPendingMatch(clubId = clubId, matchId = ClubMatchId.fromUrl(m.`@id`), isLive = true)
-    }
-    val all = (dailyPending ++ livePending).filterNot(p => excludeMatchIds.contains(p.matchId))
-    insertPendingMatches(all).as(all.size)
+    val pending = allMatches.filter(isClubDailyMatch(_, clubSlug))
+      .map(m => HistoryPendingMatch(clubId = clubId, matchId = ClubMatchId.fromUrl(m.`@id`)))
+      .filterNot(p => excludeMatchIds.contains(p.matchId))
+    insertPendingMatches(pending).as(pending.size)
   }
 
   /** Queues `clubId`'s matches from the player's match list, then records that the list was read for that club, which
@@ -319,6 +303,6 @@ private[history] object HistorySeeding {
       ids <-
         if (includeFinished) { ClubMatch.selectStaleForClub(clubId) }
         else { ClubMatch.selectActiveForClub(clubId) }
-      _ <- insertPendingMatches(ids.map(id => HistoryPendingMatch(clubId = clubId, matchId = id, isLive = false)))
+      _ <- insertPendingMatches(ids.map(id => HistoryPendingMatch(clubId = clubId, matchId = id)))
     } yield ids.size
 }

@@ -72,9 +72,9 @@ object TestStatsCoverage extends ZIOSpecDefault {
       processedBodyHash = None
     )
 
-  private def queue(clubId: ClubId, status: PendingMatchStatus, isLive: Boolean): RIO[PostgresClient, Unit] =
-    HistoryPendingMatch.insertBatch(List(HistoryPendingMatch(clubId, matchId, isLive))) *>
-      HistoryPendingMatch.updateStatus(clubId, matchId, isLive, status).unit
+  private def queue(clubId: ClubId, status: PendingMatchStatus): RIO[PostgresClient, Unit] =
+    HistoryPendingMatch.insertBatch(List(HistoryPendingMatch(clubId, matchId))) *>
+      HistoryPendingMatch.updateStatus(clubId, matchId, status).unit
 
   private def ask(
     sinceOption: Option[Instant],
@@ -97,7 +97,7 @@ object TestStatsCoverage extends ZIOSpecDefault {
       _        <- clear
       _        <- JobRun.insert(completed(run))
       _        <- ClubMatch.upsert(stored(fetchedAt))
-      _        <- queue(club.clubId, status, isLive = false)
+      _        <- queue(club.clubId, status)
       coverage <- askPeriod
     } yield coverage.unreadMatches
 
@@ -140,7 +140,7 @@ object TestStatsCoverage extends ZIOSpecDefault {
       for {
         _          <- JobRun.insert(completed(dayAfter))
         _          <- JobRun.insert(job(JobRunStatus.Cancelled, dayAfter.plus(Duration.ofDays(1))))
-        _          <- queue(club.clubId, PendingMatchStatus.New, isLive = false)
+        _          <- queue(club.clubId, PendingMatchStatus.New)
         _          <- ClubMatch.upsert(stored(dayAfter))
         readByRun  <- askAllTime
         _          <- ClubMatch.upsert(stored(dayAfter.minusSeconds(1)))
@@ -164,7 +164,7 @@ object TestStatsCoverage extends ZIOSpecDefault {
       val sides = List((Some(club.clubId), None), (None, Some(club.clubId)), (None, Some(other.clubId)))
       for {
         _           <- JobRun.insert(completed(dayAfter))
-        _           <- queue(club.clubId, PendingMatchStatus.Unidentified, isLive = false)
+        _           <- queue(club.clubId, PendingMatchStatus.Unidentified)
         neverStored <- askPeriod
         bySide <- ZIO.foreach(sides) { case (team1, team2) =>
           TestDbCleanup.clearMatches *>
@@ -172,7 +172,7 @@ object TestStatsCoverage extends ZIOSpecDefault {
             askPeriod.map(_.unreadMatches)
         }
         // Still stored without the club, so its boards are in no figures, though they were read.
-        _          <- queue(club.clubId, PendingMatchStatus.BoardsRead, isLive = false)
+        _          <- queue(club.clubId, PendingMatchStatus.BoardsRead)
         boardsRead <- askPeriod
       } yield assertTrue(
         neverStored.unreadMatches == List(matchId),
@@ -183,7 +183,7 @@ object TestStatsCoverage extends ZIOSpecDefault {
     test("a queued match stored as finished is not unread, however long ago it was read") {
       for {
         _        <- JobRun.insert(completed(dayAfter))
-        _        <- queue(club.clubId, PendingMatchStatus.New, isLive = false)
+        _        <- queue(club.clubId, PendingMatchStatus.New)
         _        <- ClubMatch.upsert(stored(since).copy(status = ClubMatchStatus.Finished, endTime = Some(since)))
         coverage <- askAllTime
       } yield assertTrue(coverage.covered)
@@ -195,7 +195,7 @@ object TestStatsCoverage extends ZIOSpecDefault {
         ) *> (askPeriod <*> askAllTime).map((period, allTime) => (period.unreadMatches, allTime.unreadMatches))
       for {
         _       <- JobRun.insert(completed(dayAfter))
-        _       <- queue(club.clubId, PendingMatchStatus.ApiError, isLive = false)
+        _       <- queue(club.clubId, PendingMatchStatus.ApiError)
         after   <- ask(Some(until))
         before  <- ask(Some(until.minusSeconds(1)))
         unknown <- ask(None)
@@ -235,11 +235,10 @@ object TestStatsCoverage extends ZIOSpecDefault {
         dated   <- askPeriod
       } yield assertTrue(undated.unreadMatches == List(matchId), allTime.covered, tooLate.covered, dated.covered)
     },
-    test("a queued live match is never unread, nor is a match only another club has queued") {
+    test("a match only another club has queued is never unread") {
       for {
         _        <- JobRun.insert(completed(dayAfter))
-        _        <- queue(club.clubId, PendingMatchStatus.New, isLive = true)
-        _        <- queue(other.clubId, PendingMatchStatus.New, isLive = false)
+        _        <- queue(other.clubId, PendingMatchStatus.New)
         coverage <- askPeriod
       } yield assertTrue(coverage.covered)
     },

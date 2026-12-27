@@ -656,12 +656,12 @@ object TestClubMatchSql extends ZIOSpecDefault {
     for {
       r1 <- HistoryPendingMatch.insertBatch(
         List(
-          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001), isLive = false)
+          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001))
         )
       )
       r2 <- HistoryPendingMatch.insertBatch(
         List(
-          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001), isLive = false)
+          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001))
         )
       ) // duplicate
       ids <- HistoryPendingMatch.selectClub(clubA.clubId)
@@ -672,7 +672,6 @@ object TestClubMatchSql extends ZIOSpecDefault {
         HistoryPendingMatch(
           clubId = clubA.clubId,
           matchId = ClubMatchId(2001),
-          isLive = false,
           status = PendingMatchStatus.New
         )
       )
@@ -689,13 +688,9 @@ object TestClubMatchSql extends ZIOSpecDefault {
     for {
       _ <- HistoryPendingMatch.insertBatch(
         List(
-          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2002), isLive = false),
-          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2003), isLive = false),
-          HistoryPendingMatch(
-            clubId = clubA.clubId,
-            matchId = ClubMatchId(2001),
-            isLive = false
-          ) // duplicate, should be ignored
+          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2002)),
+          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2003)),
+          HistoryPendingMatch(clubId = clubA.clubId, matchId = ClubMatchId(2001)) // duplicate, should be ignored
         )
       )
       count <- HistoryPendingMatch.count(clubA.clubId)
@@ -714,7 +709,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
 
   private def testHistoryPendingMatchDelete = test("HistoryPendingMatch delete") {
     for {
-      deleted   <- HistoryPendingMatch.delete(clubId = clubA.clubId, matchId = ClubMatchId(2001), isLive = false)
+      deleted   <- HistoryPendingMatch.delete(clubId = clubA.clubId, matchId = ClubMatchId(2001))
       remaining <- HistoryPendingMatch.count(clubA.clubId)
     } yield assertTrue(
       deleted == 1,
@@ -729,7 +724,6 @@ object TestClubMatchSql extends ZIOSpecDefault {
       updated <- HistoryPendingMatch.updateStatus(
         clubId = clubA.clubId,
         matchId = ClubMatchId(2002),
-        isLive = false,
         status = PendingMatchStatus.ApiError
       )
       entries <- HistoryPendingMatch.selectClub(clubA.clubId)
@@ -766,7 +760,6 @@ object TestClubMatchSql extends ZIOSpecDefault {
       _ <- HistoryPendingMatch.updateStatus(
         clubId = clubA.clubId,
         matchId = ClubMatchId(2003),
-        isLive = false,
         status = PendingMatchStatus.Unidentified
       )
       beforeNew <- HistoryPendingMatch.countNew(clubA.clubId)

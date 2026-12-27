@@ -9,7 +9,7 @@ import HistoryUtils.*
 
 import ccas.analysis.apps.{ClubSlugRenameResolver, PlayerUpdater}
 import ccas.analysis.tables.*
-import ccas.api.clubmatch.{ApiDailyMatch, ApiLiveMatch, ApiMatchBoard}
+import ccas.api.clubmatch.{ApiDailyMatch, ApiMatchBoard}
 import ccas.api.clubmatch.ApiDailyMatch.*
 import ccas.api.misc.subtypes.*
 import ccas.api.player.ApiPlayer
@@ -120,7 +120,7 @@ private[history] object HistoryProcessing {
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
     ZIO.foreachParDiscard(pending) { pm =>
       for {
-        _ <- processMatch(ctx, pm.matchId, pm.isLive).catchAll {
+        _ <- processMatch(ctx, pm.matchId).catchAll {
           case _: ReportedNotFound =>
             for {
               _         <- ctx.matchesAborted.update(_ + 1)
@@ -130,17 +130,15 @@ private[history] object HistoryProcessing {
               // (covered by #3 option 2).
               _ <- withTransaction {
                 ClubMatch.markAborted(pm.matchId, abortedAt) *>
-                  HistoryPendingMatch.delete(ctx.clubId, pm.matchId, pm.isLive)
+                  HistoryPendingMatch.delete(ctx.clubId, pm.matchId)
               }
-              _ <- ZIO.logWarning(
-                s"    Match ${pm.matchId}${if (pm.isLive) " (live)" else ""}: aborted (reported not found)"
-              )
+              _ <- ZIO.logWarning(s"    Match ${pm.matchId}: aborted (reported not found)")
             } yield ()
           case error =>
             for {
               _ <- ctx.matchesFailed.update(_ + 1)
-              _ <- HistoryPendingMatch.updateStatus(ctx.clubId, pm.matchId, pm.isLive, PendingMatchStatus.ApiError)
-              _ <- ZIO.logWarning(s"    Match ${pm.matchId}${if (pm.isLive) " (live)" else ""}: ${error.safeMessage}")
+              _ <- HistoryPendingMatch.updateStatus(ctx.clubId, pm.matchId, PendingMatchStatus.ApiError)
+              _ <- ZIO.logWarning(s"    Match ${pm.matchId}: ${error.safeMessage}")
             } yield ()
         }
         n <- counter.updateAndGet(_ + 1)
@@ -150,20 +148,16 @@ private[history] object HistoryProcessing {
 
   private def processMatch(
     ctx: ProcessingContext,
-    matchId: ClubMatchId,
-    isLive: Boolean
+    matchId: ClubMatchId
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
-    if (isLive) { processLiveMatch(ctx, matchId) *> ctx.matchesProcessed.update(_ + 1) }
-    else {
-      fetchMatch(ctx, matchId).foldZIO(
-        {
-          case missing: ReportedNotFound                                 => ZIO.fail(missing)
-          case failure: HttpStatusException if failure.statusCode == 404 => readBoardsInstead(ctx, matchId, failure)
-          case error                                                     => ZIO.fail(error)
-        },
-        dailyMatch => processDailyMatch(ctx, matchId, dailyMatch) *> ctx.matchesProcessed.update(_ + 1)
-      )
-    }
+    fetchMatch(ctx, matchId).foldZIO(
+      {
+        case missing: ReportedNotFound                                 => ZIO.fail(missing)
+        case failure: HttpStatusException if failure.statusCode == 404 => readBoardsInstead(ctx, matchId, failure)
+        case error                                                     => ZIO.fail(error)
+      },
+      dailyMatch => processDailyMatch(ctx, matchId, dailyMatch) *> ctx.matchesProcessed.update(_ + 1)
+    )
 
   /** Resolves a fetched daily match's team clubs, then builds and persists its board rows. Marks the match
     * Unidentified if the target club is not found in either team (data saved, BFS skipped).
@@ -222,9 +216,9 @@ private[history] object HistoryProcessing {
               _ <- ClubMatch.upsert(clubMatch)
               _ <-
                 if (weAreTeam1.isDefined) {
-                  HistoryPendingMatch.delete(clubId = ctx.clubId, matchId = matchId, isLive = false)
+                  HistoryPendingMatch.delete(ctx.clubId, matchId)
                 } else {
-                  HistoryPendingMatch.updateStatus(ctx.clubId, matchId, false, PendingMatchStatus.Unidentified)
+                  HistoryPendingMatch.updateStatus(ctx.clubId, matchId, PendingMatchStatus.Unidentified)
                 }
             } yield ()
           }
@@ -241,9 +235,9 @@ private[history] object HistoryProcessing {
                 _ <- ClubMatchGame.insertBatch(gameRows)
                 _ <-
                   if (weAreTeam1.isDefined) {
-                    HistoryPendingMatch.delete(clubId = ctx.clubId, matchId = matchId, isLive = false)
+                    HistoryPendingMatch.delete(ctx.clubId, matchId)
                   } else {
-                    HistoryPendingMatch.updateStatus(ctx.clubId, matchId, false, PendingMatchStatus.Unidentified)
+                    HistoryPendingMatch.updateStatus(ctx.clubId, matchId, PendingMatchStatus.Unidentified)
                   }
               } yield ()
             }
@@ -307,7 +301,7 @@ private[history] object HistoryProcessing {
       _ <- ZIO.whenDiscard(unread.nonEmpty) {
         ZIO.fail(Exception(s"${pageError.safeMessage}; $outcome, but could not read ${unread.mkString(", ")}"))
       }
-      _ <- HistoryPendingMatch.updateStatus(ctx.clubId, matchId, isLive = false, PendingMatchStatus.BoardsRead)
+      _ <- HistoryPendingMatch.updateStatus(ctx.clubId, matchId, PendingMatchStatus.BoardsRead)
       _ <- ctx.matchesReadFromBoards.update(_ + 1)
       _ <- ZIO.logInfo(s"    Match $matchId: ${pageError.safeMessage}; $outcome; its page is tried again next run")
     } yield ()
@@ -365,26 +359,6 @@ private[history] object HistoryProcessing {
       }
       _ <- ClubMatchGame.insertBatch(merged.flatMap(_.games))
     } yield merged
-
-  /** Fetches a live match and resolves its players for BFS expansion. No board rows are persisted for live matches. */
-  private def processLiveMatch(
-    ctx: ProcessingContext,
-    matchId: ClubMatchId
-  ): RIO[ProgressDisplay & PostgresClient, Unit] =
-    for {
-      liveMatch <- fetchLiveMatch(ctx, matchId)
-
-      // Resolve both team club IDs (for caching/persistence)
-      _ <- resolveClubIdFromTeamUrl(ctx, liveMatch.teams.team1.`@id`) <&>
-        resolveClubIdFromTeamUrl(ctx, liveMatch.teams.team2.`@id`)
-
-      // Discover players from both teams (for BFS wave expansion)
-      _ <- ZIO.foreachParDiscard(liveMatch.teams.team1.players ++ liveMatch.teams.team2.players) { p =>
-        resolvePlayerId(ctx, p.username, isOurTeam = false)
-      }
-
-      _ <- HistoryPendingMatch.delete(clubId = ctx.clubId, matchId = matchId, isLive = true)
-    } yield ()
 
   // === Settled Match Refresh ===
 
@@ -732,7 +706,7 @@ private[history] object HistoryProcessing {
   ): RIO[ProgressDisplay & PostgresClient, Option[DiscoveredPlayer]] = {
     val work = for {
       // No rename recovery: a daily board whose name is reported missing is left to the next run's retry, which reads
-      // who played it from the board rather than guessing from our records; a live match stores no boards (#634).
+      // who played it from the board rather than guessing from our records (#634).
       apiPlayer <- ctx.client.getUncached[ApiPlayer](ApiPlayer.getUrl(username))
       isNew     <- withTransaction(PlayerUpdater.reconcile(apiPlayer))
       _         <- ctx.knownPlayers.update(_ + (key -> apiPlayer.playerId))
@@ -751,16 +725,13 @@ private[history] object HistoryProcessing {
 
   // === Caching ===
 
-  /** Caches the resolved value, not `FetchResult[ApiDailyMatch]`: neither consumer below ever branches on the
-    * fetch's shape (both want "fail loudly on absence"), and `FetchResult`'s `Unchanged` variants carry an
+  /** Caches the resolved value, not `FetchResult[ApiDailyMatch]`: `processMatch` never branches on the
+    * fetch's shape (it wants "fail loudly on absence"), and `FetchResult`'s `Unchanged` variants carry an
     * unmemoised `Task[T]` — caching that instead of the decoded value would make every waiter re-run the DB-read-
     * and-decode independently rather than once. `client.get` already forces it exactly once, here.
     */
   private def fetchMatch(ctx: ProcessingContext, matchId: ClubMatchId): Task[ApiDailyMatch] =
     OncePerKey(ctx.matchCache, matchId)(ctx.client.get[ApiDailyMatch](ApiDailyMatch.getUrl(matchId)))
-
-  private def fetchLiveMatch(ctx: ProcessingContext, matchId: ClubMatchId): Task[ApiLiveMatch] =
-    OncePerKey(ctx.liveMatchCache, matchId)(ctx.client.get[ApiLiveMatch](ApiLiveMatch.getUrl(matchId)))
 
   // === Helpers ===
 

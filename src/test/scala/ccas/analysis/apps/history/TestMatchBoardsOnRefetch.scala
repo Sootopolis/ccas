@@ -233,7 +233,7 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
     HistoryProcessing.refreshSingleMatch(ctx, matchId).provideSomeEnvironment[PostgresClient](withoutProgress)
 
   private def pendingRow(matchId: ClubMatchId) =
-    HistoryPendingMatch(clubId = clubId, matchId = matchId, isLive = false)
+    HistoryPendingMatch(clubId = clubId, matchId = matchId)
 
   override def spec: Spec[Any, Throwable] = suite("a re-fetched match and the boards stored for it")(
     test("an unknown game result on a re-queued match keeps its boards and leaves it pending as ApiError") {
