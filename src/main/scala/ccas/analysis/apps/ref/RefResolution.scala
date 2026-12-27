@@ -47,7 +47,7 @@ private[ref] object RefResolution {
           } yield true
         case None =>
           for {
-            viaMatch <- resolvePlayerViaMatch(ctx, player, countResolved = true)
+            viaMatch <- resolvePlayerViaMatch(ctx, player)
             outcome  <- viaMatch.orTry(resolvePlayerViaTournament(ctx, player))
             hasRef   <- playerOutcome(ctx, player, poolReadAt, outcome)
           } yield hasRef
@@ -63,7 +63,9 @@ private[ref] object RefResolution {
       case error => skipOnError(ctx, player, poolReadAt, error)
     }
 
-  /** Records the skip an outcome other than a ref calls for, and answers whether the player has a ref. */
+  /** Counts a ref found through the API, or records the skip any other outcome calls for, and answers whether the player
+    * has a ref.
+    */
   private def playerOutcome(
     ctx: RefContext,
     player: UnresolvedPlayer,
@@ -71,7 +73,7 @@ private[ref] object RefResolution {
     outcome: ResolveResult
   ): RIO[PostgresClient, Boolean] =
     outcome match {
-      case ResolveResult.Resolved   => ZIO.succeed(true)
+      case ResolveResult.Resolved   => ctx.playersResolvedApi.update(_ + 1).as(true)
       case ResolveResult.SkipPlayer => skipPlayer(ctx, player, RefSkipReason.IdMismatch, poolReadAt).as(false)
       case ResolveResult.NoData     => skipPlayer(ctx, player, RefSkipReason.NoData, poolReadAt).as(false)
       case ResolveResult.NotFound   => skipPlayer(ctx, player, RefSkipReason.ResolutionFailed, poolReadAt).as(false)
@@ -122,8 +124,7 @@ private[ref] object RefResolution {
     */
   private def resolvePlayerViaMatch(
     ctx: RefContext,
-    player: UnresolvedPlayer,
-    countResolved: Boolean
+    player: UnresolvedPlayer
   ): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
     val listUrl = ApiPlayerMatches.getUrl(player.username)
     def ifUnreadable(error: Throwable): Task[ResolveResult] =
@@ -132,14 +133,13 @@ private[ref] object RefResolution {
         case _                   => logFailure(player.username, error).as(ResolveResult.ofFailure(listUrl, error))
       }
     ctx.client.getResult[ApiPlayerMatches](listUrl)
-      .foldZIO(ifUnreadable, tryMatchList(ctx, player, _, countResolved, ifUnreadable))
+      .foldZIO(ifUnreadable, tryMatchList(ctx, player, _, ifUnreadable))
   }
 
   private def tryMatchList(
     ctx: RefContext,
     player: UnresolvedPlayer,
     result: FetchResult[ApiPlayerMatches],
-    countResolved: Boolean,
     ifUnreadable: Throwable => Task[ResolveResult]
   ): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
     def iterate(playerMatches: ApiPlayerMatches): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
@@ -147,7 +147,7 @@ private[ref] object RefResolution {
       if (candidates.isEmpty) {
         ZIO.logDebug(s"  ${player.username}: no match with board").as(ResolveResult.NoData)
       } else {
-        tryInTurn(candidates)(tryOneMatch(ctx, player, _, countResolved))
+        tryInTurn(candidates)(tryOneMatch(ctx, player, _))
       }
     }
     unchangedGate(ctx, result, PlayerRefSkip.selectReasonUnderCurrentName(player.playerId), ifUnreadable) { earlier =>
@@ -161,8 +161,7 @@ private[ref] object RefResolution {
   private def tryOneMatch(
     ctx: RefContext,
     player: UnresolvedPlayer,
-    m: ApiPlayerMatch,
-    countResolved: Boolean
+    m: ApiPlayerMatch
   ): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
     val parsed         = parseMatchUrl(m.`@id`)
     val boardIdxOption = m.board.get.path.segments.lastOption.flatMap(_.toIntOption).map(_.toShort)
@@ -176,12 +175,9 @@ private[ref] object RefResolution {
             case Some(isTeam1) =>
               handleVerification(ctx, player) {
                 val ref = PlayerMatchRef(player.playerId, parsed.matchId, parsed.isLive, isTeam1, boardIdx)
-                for {
-                  _ <- withTransaction {
-                    PlayerMatchRef.upsert(ref) *> PlayerRefSkip.deleteId(player.playerId)
-                  }
-                  _ <- ZIO.whenDiscard(countResolved)(ctx.playersResolvedApi.update(_ + 1))
-                } yield ResolveResult.Resolved
+                withTransaction {
+                  PlayerMatchRef.upsert(ref) *> PlayerRefSkip.deleteId(player.playerId)
+                }.as(ResolveResult.Resolved)
               }
           }
         }
@@ -194,12 +190,15 @@ private[ref] object RefResolution {
   ): RIO[ProgressDisplay & PostgresClient, ResolveResult] =
     ctx.client.getResult[ApiPlayerTournaments](ApiPlayerTournaments.getUrl(player.username)).flatMap { result =>
       def iterate(playerTournaments: ApiPlayerTournaments): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
-        val eligible = (playerTournaments.finished ++ playerTournaments.inProgress)
-          .sortBy(_.totalPlayers.getOrElse(Int.MaxValue))
+        val eligible = smallestFirst(playerTournaments)
         if (eligible.isEmpty) {
           ZIO.logDebug(s"  ${player.username}: no eligible tournaments").as(ResolveResult.NoData)
         } else {
-          tryInTurn(eligible)(tryOneTournament(ctx, player, _))
+          tryInTurn(eligible)(tryOneTournament(ctx, player, _)).tap { outcome =>
+            ZIO.whenDiscard(outcome == ResolveResult.Resolved) {
+              ctx.newTournamentRefPlayerIds.update(_ + player.playerId)
+            }
+          }
         }
       }
       unchangedGate(ctx, result, PlayerRefSkip.selectReasonUnderCurrentName(player.playerId), ZIO.fail(_)) { earlier =>
@@ -210,26 +209,27 @@ private[ref] object RefResolution {
       }(iterate)
     }
 
+  private def smallestFirst(tournaments: ApiPlayerTournaments): Chunk[ApiPlayerTournaments.ApiPlayerTournament] =
+    (tournaments.finished ++ tournaments.inProgress).sortBy(_.totalPlayers.getOrElse(Int.MaxValue))
+
   private def tryOneTournament(
     ctx: RefContext,
     player: UnresolvedPlayer,
     t: ApiPlayerTournaments.ApiPlayerTournament
   ): RIO[ProgressDisplay & PostgresClient, ResolveResult] = {
-    val slug     = TournamentSlug.fromUrl(t.`@id`)
-    val roundUrl = ApiTournamentRound.firstRoundUrl(slug)
+    val roundUrl = ApiTournamentRound.firstRoundUrl(t.slug)
     onPage(ctx, roundUrl, ctx.client.get[ApiTournamentRound](roundUrl)) { round =>
       val playerIdx = round.players.indexWhere(rp => rp.username == player.username)
       if (playerIdx < 0) {
         ZIO.succeed(ResolveResult.NotFound)
       } else {
         handleVerification(ctx, player) {
-          val ref = PlayerTournamentRef(player.playerId, slug, playerIdx)
+          val ref = PlayerTournamentRef(player.playerId, t.slug, playerIdx)
           for {
             _ <- withTransaction {
               PlayerTournamentRef.upsert(ref) *> PlayerRefSkip.deleteId(player.playerId)
             }
-            _ <- ctx.newTournamentRefPlayerIds.update(_ + player.playerId)
-            _ <- ctx.playersResolvedApi.update(_ + 1)
+            _ <- ZIO.logDebug(s"  ${player.username}: tournament ref to ${t.slug}")
           } yield ResolveResult.Resolved
         }
       }
@@ -493,87 +493,52 @@ private[ref] object RefResolution {
   private def counted(skips: Map[RefSkipReason, Int], reason: RefSkipReason): Map[RefSkipReason, Int] =
     skips.updated(reason, skips.getOrElse(reason, 0) + 1)
 
-  // --- Upgrade: tournament ref → match ref ---
+  // --- Upgrade: tournament ref → match ref, or a smaller tournament's ---
 
-  /** Attempt to find a match ref for a player who currently only has a tournament ref. Returns true if upgraded
-    * successfully. Does not create skip records or bump resolution counters. The caller is responsible for deleting the
-    * old tournament ref on success.
+  /** Replaces a tournament ref with a match ref or, if no match gives one, with a smaller tournament's. Records no skip
+    * and does not count the player as resolved. A name that is missing or someone else's, or a profile that can't be
+    * read, ends the attempt, and the ref stays as it was. The caller deletes the tournament ref of a player upgraded to a
+    * match.
     */
-  private[ref] def tryUpgradeToMatchRef(
-    ctx: RefContext,
-    player: UnresolvedPlayer
-  ): RIO[ProgressDisplay & PostgresClient, Boolean] =
-    (for {
-      dbRef <- ClubMatchBoard.inferPlayerMatchRef(player.playerId)
-      resolved <- dbRef match {
-        case Some(ref) =>
-          for {
-            _ <- PlayerMatchRef.upsert(ref)
-            _ <- ZIO.logDebug(s"  ${player.username}: upgraded via DB")
-          } yield true
-        case None =>
-          resolvePlayerViaMatch(ctx, player, countResolved = false).map {
-            case ResolveResult.Resolved => true
-            case _                      => false
-          }
-      }
-    } yield resolved).catchAll {
-      case e: ReportedNotFound => ZIO.logInfo(s"  ${player.username}: 404 — ${e.safeMessage}").as(false)
-      case error               => logFailure(player.username, error).as(false)
-    }
-
-  // --- Upgrade: tournament ref → smaller tournament ref ---
-
-  /** Attempt to replace a tournament ref with one from a smaller tournament. Returns true if a better ref was found and
-    * stored. Does not create skip records or bump resolution counters.
-    */
-  private[ref] def tryUpgradeTournamentRef(
+  def tryUpgrade(
     ctx: RefContext,
     trp: TournamentRefPlayer
-  ): RIO[ProgressDisplay & PostgresClient, Boolean] =
-    (for {
-      playerTournaments <- ctx.client.get[ApiPlayerTournaments](ApiPlayerTournaments.getUrl(trp.username))
-      eligible = (playerTournaments.finished ++ playerTournaments.inProgress)
-        .sortBy(_.totalPlayers.getOrElse(Int.MaxValue))
-      result <-
-        if (eligible.isEmpty) ZIO.succeed(false)
-        else tryBetterTournaments(ctx, trp, eligible.toList)
-    } yield result).catchAll {
-      case _: ReportedNotFound => ZIO.succeed(false) // `tryUpgradeToMatchRef`, tried first, logs a missing player
-      case error               => logFailure(trp.username, error).as(false)
-    }
-
-  private def tryBetterTournaments(
-    ctx: RefContext,
-    trp: TournamentRefPlayer,
-    candidates: List[ApiPlayerTournaments.ApiPlayerTournament]
-  ): RIO[ProgressDisplay & PostgresClient, Boolean] =
-    ZIO.foldLeft(candidates)(Option.empty[Boolean]) { (done, t) =>
-      done match {
-        case Some(_) => ZIO.succeed(done)
-        case None    => tryOneTournamentUpgrade(ctx, trp, t)
-      }
-    }.map(_.getOrElse(false))
-
-  private def tryOneTournamentUpgrade(
-    ctx: RefContext,
-    trp: TournamentRefPlayer,
-    t: ApiPlayerTournaments.ApiPlayerTournament
-  ): RIO[ProgressDisplay & PostgresClient, Option[Boolean]] = {
-    val slug = TournamentSlug.fromUrl(t.`@id`)
-    if (slug == trp.tournamentSlug) { ZIO.some(false) }
-    else {
-      val roundUrl = ApiTournamentRound.firstRoundUrl(slug)
-      onPage(ctx, roundUrl, ctx.client.get[ApiTournamentRound](roundUrl)) { round =>
-        val playerIdx = round.players.indexWhere(rp => rp.username == trp.username)
-        if (playerIdx < 0) { ZIO.succeed(ResolveResult.NotFound) }
-        else {
-          for {
-            _ <- PlayerTournamentRef.upsert(PlayerTournamentRef(trp.playerId, slug, playerIdx))
-            _ <- ZIO.logDebug(s"  ${trp.username}: tournament ref upgraded to $slug")
-          } yield ResolveResult.Resolved
+  ): RIO[ProgressDisplay & PostgresClient, UpgradeResult] = {
+    val player = UnresolvedPlayer(trp.playerId, trp.username)
+    upgradeToMatch(ctx, player).flatMap {
+      case ResolveResult.Resolved => ZIO.succeed(UpgradeResult.ToMatch)
+      case viaMatch =>
+        viaMatch.orTry(upgradeToSmallerTournament(ctx, player, trp.tournamentSlug)).map {
+          case ResolveResult.Resolved => UpgradeResult.ToSmallerTournament
+          case _                      => UpgradeResult.Kept
         }
-      }.map(outcome => Option.when(outcome == ResolveResult.Resolved)(true))
+    }.catchAll {
+      case e: ReportedNotFound =>
+        ZIO.logInfo(s"  ${player.username}: 404 — ${e.safeMessage}").as(UpgradeResult.Kept)
+      case error => logFailure(player.username, error).as(UpgradeResult.Kept)
     }
   }
+
+  private def upgradeToMatch(
+    ctx: RefContext,
+    player: UnresolvedPlayer
+  ): RIO[ProgressDisplay & PostgresClient, ResolveResult] =
+    ClubMatchBoard.inferPlayerMatchRef(player.playerId).flatMap {
+      case Some(ref) =>
+        PlayerMatchRef.upsert(ref) *>
+          ZIO.logDebug(s"  ${player.username}: upgraded via DB").as(ResolveResult.Resolved)
+      case None => resolvePlayerViaMatch(ctx, player)
+    }
+
+  private def upgradeToSmallerTournament(
+    ctx: RefContext,
+    player: UnresolvedPlayer,
+    currentSlug: TournamentSlug
+  ): RIO[ProgressDisplay & PostgresClient, ResolveResult] =
+    for {
+      playerTournaments <- ctx.client.get[ApiPlayerTournaments](ApiPlayerTournaments.getUrl(player.username))
+      // Every one of them, larger ones too, if the current one isn't listed: that ref may not be the player's.
+      smaller = smallestFirst(playerTournaments).takeWhile(_.slug != currentSlug)
+      result <- tryInTurn(smaller)(tryOneTournament(ctx, player, _))
+    } yield result
 }

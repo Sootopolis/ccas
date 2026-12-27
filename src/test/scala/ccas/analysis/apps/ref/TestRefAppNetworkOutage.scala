@@ -92,12 +92,13 @@ object TestRefAppNetworkOutage extends ZIOSpecDefault {
         s"player/alice/tournaments"   -> apiPlayerTournamentsJson(List(("tourney-small", 4), ("tourney-big", 50))),
         s"tournament/tourney-small/1" -> apiTournamentRoundJson(List("someone", "alice"))
       )
-      val downPaths = List("/player/alice/matches", "/player/alice/tournaments", "/tournament/tourney-small/1")
+      val downPaths =
+        List("/player/alice/matches", "/player/alice/tournaments", "/tournament/tourney-small/1", "/player/alice")
       ZIO.foreach(downPaths) { path =>
         for {
           _      <- seedDb
           _      <- PlayerTournamentRef.upsert(PlayerTournamentRef(pid0, TournamentSlug("tourney-big"), 0))
-          client <- chessComClientWithOutage(responses, isDown = _.url.encode.contains(path))
+          client <- chessComClientWithOutage(responses, isDown = _.url.path.encode.endsWith(path))
           exit   <- runPopulate(client, forceSkipped = false, upgradeRefs = true).exit
           ref    <- PlayerTournamentRef.selectId(pid0)
         } yield assertTrue(

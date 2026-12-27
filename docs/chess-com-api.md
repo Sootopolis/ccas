@@ -182,6 +182,12 @@ A tournament's own page and its round 1 page both have a `players` list, but in 
 
 *Observed 2026-12-25: for 25 renamed players, the position stored from round 1's page led to them there every time, and once on the tournament's own page; one tournament's own page listed 25 of its 61 registered players ([#721](https://github.com/Sootopolis/ccas/issues/721)).*
 
+### A round 1 page changes order while the round is played
+
+A daily tournament's round 1 page does not keep its order while the round is being played, so a player's stored position can come to show someone else ([#741](https://github.com/Sootopolis/ccas/issues/741)).
+
+*Observed 2026-12-27: 17 of 510 renamed players' stored positions showed someone else, 16 of them one to six places from the player, and so did 4 of 400 players who had kept their name. All 21 tournaments are daily, and 17 were still in progress ([#732](https://github.com/Sootopolis/ccas/issues/732)).*
+
 ### A tournament's round 1 page can fail for weeks
 
 `/pub/tournament/{slug}/1` can answer with an [internal-error 404](#a-404-can-mean-absent-or-broken) for weeks. That says nothing of who played, so never record a player as absent from a tournament on a failed page.

@@ -53,7 +53,8 @@ object TestRefAppResolution extends ZIOSpecDefault {
     testSkipsPlayerWithNoFinishedMatchWithBoard,
     testSkipsPlayerNotFoundInEitherTeam,
     testApiErrorForOnePlayerDoesNotBlockOthers,
-    testLeavesPlayerHoldingNoNameAlone
+    testLeavesPlayerHoldingNoNameAlone,
+    testTakenNameGetsNoMatchRef
   )
 
   private def testResolvesPlayerOnTeam1 = test("resolves player on team1") {
@@ -177,6 +178,19 @@ object TestRefAppResolution extends ZIOSpecDefault {
       charlieRef.isEmpty
     )
   }
+
+  private def testTakenNameGetsNoMatchRef =
+    test("a player whose name answers for someone else gets no match ref, and an IdMismatch skip") {
+      for {
+        _ <- seedDb
+        client <- fakeChessComClient(
+          Map(profile("alice", strangerId), matchList("alice", matchId1), matchPage(matchId1, "alice"))
+        )
+        _    <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        ref  <- PlayerMatchRef.selectId(pid0)
+        skip <- PlayerRefSkip.selectId(pid0)
+      } yield assertTrue(ref.isEmpty, skip.exists(_.reason == RefSkipReason.IdMismatch))
+    }
 
   // ==========================================================================
   // Suite: club resolution
@@ -463,7 +477,8 @@ object TestRefAppResolution extends ZIOSpecDefault {
 
   private def suiteTournamentResolution = suite("tournament resolution")(
     testResolvesPlayerViaTournamentRound1,
-    testSkipsTournamentWherePlayerNotFoundInRound1
+    testSkipsTournamentWherePlayerNotFoundInRound1,
+    testTakenNameGetsNoTournamentRef
   )
 
   private def testResolvesPlayerViaTournamentRound1 = test("resolves player via tournament round 1") {
@@ -507,5 +522,18 @@ object TestRefAppResolution extends ZIOSpecDefault {
         _   <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
         ref <- PlayerTournamentRef.selectId(pid0)
       } yield assertTrue(ref.isEmpty)
+    }
+
+  private def testTakenNameGetsNoTournamentRef =
+    test("a player whose name answers for someone else gets no tournament ref, and an IdMismatch skip") {
+      for {
+        _ <- seedDb
+        client <- fakeChessComClient(
+          Map(profile("alice", strangerId), tournamentList("alice", "tourney-1"), roundPage("tourney-1", "alice"))
+        )
+        _    <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
+        ref  <- PlayerTournamentRef.selectId(pid0)
+        skip <- PlayerRefSkip.selectId(pid0)
+      } yield assertTrue(ref.isEmpty, skip.exists(_.reason == RefSkipReason.IdMismatch))
     }
 }
