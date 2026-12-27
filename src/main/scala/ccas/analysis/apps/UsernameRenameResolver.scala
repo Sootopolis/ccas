@@ -310,6 +310,8 @@ enum ProfileRead {
   * full Tier-A → Tier-B → verification → reconcile flow and re-execute `retryWith(freshUsername)` on success. Any
   * other failure, or a resolver miss, propagates the original error; a resolution that cannot tell fails with its own,
   * and the 404 is logged, as the name may be theirs still and the 404 the real trouble.
+  *
+  * Wrap several requests under one name together, not each on its own, so that a rename costs one search (#680).
   */
 extension [R, A](self: ZIO[R, Throwable, A])
   def withPlayerRenameRecovery(

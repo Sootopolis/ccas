@@ -446,6 +446,13 @@ object RecruitmentTestSupport {
       client <- fakeChessComClientOnProfile(responses, name => asked.update(_ :+ name))
     } yield (client, asked)
 
+  /** [[fakeChessComClient]], with the path of every request made, in order. */
+  def pathRecordingClient(
+    responses: Map[String, String],
+    failures: Set[String]
+  ): RIO[PostgresClient & BodyStore, (ChessComClient, Ref[List[String]])] =
+    TestChessComClientSupport.recordingClient(buildRoutes(responses, failures))
+
   /** [[fakeChessComClient]], answering each player's profile once; any later request for it fails with a 500. */
   def fakeChessComClientProfileOnce(responses: Map[String, String]): RIO[PostgresClient & BodyStore, ChessComClient] =
     Ref.make(Set.empty[String]).flatMap { answered =>

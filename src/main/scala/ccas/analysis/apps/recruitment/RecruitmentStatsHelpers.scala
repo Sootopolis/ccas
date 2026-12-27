@@ -17,7 +17,7 @@ import ccas.utils.sql.PostgresClient
 
 private[recruitment] object RecruitmentStatsHelpers {
 
-  /** Reads the games, `recentArchivesOption`'s included, as `username`'s — or as the fresh handle when a month's fetch
+  /** Reads the games, `recentArchivesOption`'s included, as `username`'s — or as the fresh handle when fetching them
     * recovered a rename — and returns the handle it used.
     */
   def fetchTmStats(
@@ -70,24 +70,16 @@ private[recruitment] object RecruitmentStatsHelpers {
     playerId: PlayerId,
     now: Instant
   ): RIO[PostgresClient, (Username, List[ApiPlayerArchive])] = {
-    def fetchMonth(uname: Username, ym: YearMonth): RIO[PostgresClient, (Username, ApiPlayerArchive)] =
-      client.getUncached[ApiPlayerArchive](ApiPlayerArchive.getUrl(uname, ym.getYear, ym.getMonthValue)).map((uname, _))
-
     val months = recentArchiveMonths(now, StatsWindowDays)
-    for {
-      fetched <- ZIO.foreachPar(months) { ym =>
-        fetchMonth(username, ym)
-          .withPlayerRenameRecovery(client, username, playerId)(uname => fetchMonth(uname, ym))
-      }
-      // Each month recovers on its own, so any that did answered under the current handle.
-      currentName = fetched.collectFirst { case (uname, _) if uname != username => uname }.getOrElse(username)
-      // A month that still answered under the old handle names the player by it, and read under the current one its
-      // games would give the opponent's result as theirs. So it is asked for again.
-      archives <- ZIO.foreachPar(months.zip(fetched)) { case (ym, (uname, archive)) =>
-        if (uname == currentName) { ZIO.succeed(archive) }
-        else { fetchMonth(currentName, ym).map((_, renamed) => renamed) }
-      }
-    } yield (currentName, archives)
+
+    def readAs(uname: Username): RIO[PostgresClient, (Username, List[ApiPlayerArchive])] =
+      ZIO.foreachPar(months) { ym =>
+        client.getUncached[ApiPlayerArchive](ApiPlayerArchive.getUrl(uname, ym.getYear, ym.getMonthValue))
+      }.map((uname, _))
+
+    // After a rename every month is read again, even one that answered under the old handle: it names the player by
+    // that, and read under the current one its games would give the opponent's result as theirs.
+    readAs(username).withPlayerRenameRecovery(client, username, playerId)(readAs)
   }
 
   /** The daily team-match games in `archives` that ended at `cutoff` or later. */
