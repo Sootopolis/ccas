@@ -20,13 +20,24 @@ Do not add `comments` to the `--json` set: the payload is ~85KB of comment bodie
 
 Four to six, spanning different shapes of work — a small self-contained bug, something operator-facing the user has hit themselves, and at most one decision-only issue (labelled `pending-decision` or `decision:*`; those are near-zero code and need the user's judgement, so they are cheap to close but are not really work).
 
-Skip anything labelled `blocked`, epics, and issues gated on another open issue (#60 waits on #110 + #111).
+Skip anything labelled `blocked`.
+
+A `blocked` issue comes back by the `Unblocks when:` line in its body. Print them all, and give one to any issue that shows `null`:
+
+```
+gh issue list --repo Sootopolis/ccas --state open --label blocked --limit 200 --json number,title,body \
+  --jq '.[] | "#\(.number) | \(.title) | \([.body | scan("Unblocks when:[^\n]*")] | first)"'
+```
+
+Run the check each line names: a query against production, a command, or whether another issue is closed. Where it passes, remove the label and the line, and shortlist the issue, or close it if it is an epic whose sub-issues are done. Where it can no longer pass, such as a decision that went the other way, recap the issue as one to close. Where only the user can know, ask in a line of the recap.
 
 Add any follow-up in memory whose date has passed, such as a re-measure to post to an issue, recapped beside the issues: nothing else surfaces it. Likewise any issue labelled `trial` whose end has come, by the date its body names or by its comments reaching the count of data points it names: recap it as a decision, with its data so far.
 
 ## 3. Read the issues
 
 `gh issue view <n> --repo Sootopolis/ccas --json title,body,comments` for every shortlisted issue. Never recap from the title. A later comment can replace the body's fix (#426), so recap the issue's latest state.
+
+Read only the shortlist and what step 2 adds to it, and no source unless it settles whether an issue is still open: the plan reads the code for the one picked.
 
 ## 4. Recap
 

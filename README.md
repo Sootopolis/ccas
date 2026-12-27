@@ -282,7 +282,7 @@ Set **no** expiry rule on the `bodies/` prefix, where CCAS keeps every body: the
 
 **One `CcasServer` per database is the supported model.** Running CLI commands alongside that server against the same DB is fine — the CLI has no `JobRunner`, so it never touches scheduled-job state; it only shares the Chess.com egress.
 
-Running **two or more servers** against one DB is **not supported**: a starting server marks every `Running` job failed, another server's included (#110), and the Chess.com rate limiter is per-process, so N servers send N times the per-IP request rate (#111). Multi-server hosting is tracked under #60, gated on both.
+Running **two or more servers** against one DB is **not supported**: a starting server marks every `Running` job failed, another server's included (#110), and the Chess.com rate limiter is per-process, so N servers send N times the per-IP request rate (#111). Running several is tracked under #194, gated on both.
 
 ### CLI config file
 
