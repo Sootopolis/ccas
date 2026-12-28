@@ -33,7 +33,7 @@ First, `lsof -nP -iTCP:8081 -sTCP:LISTEN` shows whether a server already holds t
 
 ## 4. A club
 
-The server never fetches a club it has not seen, so seed a made-up one. Use an id and slug no real club uses:
+Only `club add` takes a name the server has not seen, and it asks Chess.com about every name, so seed a made-up club. Use an id and slug no real club uses:
 
 ```
 psql -d ccas_handcheck -c "INSERT INTO club (club_id, created, slug, name) VALUES (999001, now(), 'handcheck-club', 'Handcheck Club')" -c "INSERT INTO club_name (club_id, slug, since) VALUES (999001, 'handcheck-club', now() - interval '1 day')"
@@ -41,7 +41,7 @@ psql -d ccas_handcheck -c "INSERT INTO club (club_id, created, slug, name) VALUE
 
 Recruit runs that get past their questions call Chess.com, so keep to the questions, or decline them.
 
-A job needs the club managed first: `club add --server http://127.0.0.1:8081 handcheck-club`, options before the slug. Chess.com reports the made-up club missing, so `membership` fails on the 404 before it logs a line. To see a job's streamed output, run `admin club-data --club handcheck-club`: it logs a few lines and makes one request. A job's `.log` file goes to `JOB_LOGS_DIR`, which `wip`'s environment sets to `target/dev-job-logs`, not the default `~/.local/state/ccas/job-logs`.
+A job needs the club managed first: `club add --server http://127.0.0.1:8081 handcheck-club`, options before the slug; it asks first only on a terminal. Chess.com reports the made-up club missing, so `membership` fails on the 404 before it logs a line. To see a job's streamed output, run `admin club-data --club handcheck-club`: it logs a few lines and makes one request. A job's `.log` file goes to `JOB_LOGS_DIR`, which `wip`'s environment sets to `target/dev-job-logs`, not the default `~/.local/state/ccas/job-logs`.
 
 ## 5. A CLI of its own
 

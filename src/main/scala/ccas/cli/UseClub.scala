@@ -170,8 +170,8 @@ object UseClub {
     s"warning: no club you manage is named '$slug' now — commands without --club still target it"
 
   private def notLocalWarning(slug: String): String =
-    s"warning: the server knows no club named '$slug' — check the spelling; commands without --club will fail " +
-      "until it does"
+    s"warning: the server knows no club named '$slug' — check the spelling, or add the club with 'ccas club add'; " +
+      "commands without --club will fail until it does"
 
   private def namelessWarning(slug: String): String =
     s"warning: the club once named '$slug' has lost its name to another club, and the server hasn't seen what it is " +

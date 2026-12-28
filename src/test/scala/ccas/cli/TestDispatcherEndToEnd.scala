@@ -14,7 +14,6 @@ import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.apps.stats.{StatsAnswer, StatsCoverage, StatsReport}
 import ccas.analysis.apps.stats.StatsUtils.{MemberContribution, PlayerBoardStats}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
-import ccas.cli.config.{CliConfig, ConfigWriter, CurrentClubRef}
 import ccas.server.jobs.JobOptions.{ClubDataOptions, MatchRefOptions, MembershipOptions}
 import ccas.server.routes.{ClubRequest, ClubResult}
 import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
@@ -181,20 +180,18 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
   /** Runs `cmd` with `pointerOption` stored as `current_club`, as `Main` would have loaded it, then reads the files. */
   private def run(wiring: CliWiring, pointerOption: Option[String], cmd: CliCommand.ServerCommand): Task[Ran] =
     for {
-      _ <- ZIO.foreachDiscard(pointerOption.map(CurrentClubRef.parse)) { pointer =>
-        ConfigWriter.setCurrentClub(wiring.configFile, pointer.clubIdOption, pointer.slug)
-      }
-      code   <- Dispatcher.dispatch(wiring)(cmd, pointerOption, FakeCcasServer.Url)
-      out    <- TestConsole.output
-      err    <- TestConsole.outputErr
-      config <- CliConfig.load(wiring.configFile).mapError(new RuntimeException(_))
-      cached <- linesIfPresent(wiring.clubsFile)
-      jobs   <- linesIfPresent(wiring.recentJobsFile)
+      _       <- TempWiring.storePointer(wiring, pointerOption)
+      code    <- Dispatcher.dispatch(wiring)(cmd, pointerOption, FakeCcasServer.Url)
+      out     <- TestConsole.output
+      err     <- TestConsole.outputErr
+      pointer <- TempWiring.storedPointer(wiring)
+      cached  <- linesIfPresent(wiring.clubsFile)
+      jobs    <- linesIfPresent(wiring.recentJobsFile)
     } yield Ran(
       code = code,
       out = out,
       err = err,
-      pointerOption = config.currentClubOption,
+      pointerOption = pointer,
       cachedOption = cached,
       recentJobs = jobs.getOrElse(Nil)
     )

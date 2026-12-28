@@ -10,12 +10,18 @@ import zio.json.{DecoderOps, EncoderOps}
 import zio.stream.ZStream
 import zio.test.{assertTrue, Spec, TestAspect, TestClock, ZIOSpecDefault, ZTestLogger}
 
-import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
+import ccas.analysis.apps.{ClubCandidate, ClubQuery, ClubRef, ClubResolution, ManagedClubApp, NamedClub}
 import ccas.analysis.apps.recruitment.CriteriaSpec
 import ccas.analysis.apps.recruitment.RecruitmentReport
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, fakeChessComClient, seedNamedCriteria}
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
+  apiClubJson,
+  fakeChessComClient,
+  fakeChessComClientFailing,
+  seedNamedCriteria
+}
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.{JobRunId, RecruitmentRunId}
+import ccas.api.club.ApiClub
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.server.ServerTables
@@ -2056,7 +2062,6 @@ object TestRoutes extends ZIOSpecDefault {
     PostgresClient.connectZIO(sql"DELETE FROM managed_club".update.run()) *> ensureClubs
 
   private val markTestClub = s"""{"club":$testClub}"""
-  private val noSuchClub   = """{"club":{"kind":"by_slug","slug":"no-such-club"}}"""
 
   // 203 takes 202's name, so 202 holds none — what the `_stale_` tombstones used to stand in for.
   private val contestName =
@@ -2074,7 +2079,19 @@ object TestRoutes extends ZIOSpecDefault {
   private def suiteManagedClubRoutes = suite("ManagedClubRoutes")(
     testMarkAndList,
     testListNameless,
+    testMarkUnseenClub,
     testMarkUnknownClub,
+    testMarkNamelessByNewName,
+    testMarkUnseenHoldingStaleName,
+    testFailedMarkStoresNothing,
+    testMarkOtherThanConfirmed,
+    testCandidateChangedHands,
+    testMarkNameTakenUnnoticed,
+    testKnownNameWithoutChessCom,
+    testCandidateUnseenClub,
+    testCandidateSaysWhetherManaged,
+    testCandidateAndMarkSayChessComFailed,
+    testCandidateAndMarkInAnOutage,
     testMarkByFormerName,
     testUnmarkRemoves,
     testUnmarkNameless,
@@ -2141,18 +2158,252 @@ object TestRoutes extends ZIOSpecDefault {
       )).ensuring(dropNameless)
     }
 
-  private def testMarkUnknownClub = test("POST for a club never ingested marks nothing") {
-    for {
-      _    <- resetManaged
-      resp <- ManagedClubRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/managed-clubs", noSuchClub))
-      body <- resp.body.asString
-      list <- ManagedClub.selectAllWithClub
+  private val unseenClub = ClubQuery.BySlug(ClubSlug("unseen-club"))
+  private val unseenId   = ClubId(230)
+
+  // The two routes that ask Chess.com about a club never seen here, as `client` answers it.
+  private def markUnseen(client: ChessComClient) =
+    ManagedClubRoutes.routes
+      .runZIO(jsonRequest(Method.POST, "/api/managed-clubs", s"""{"club":${unseenClub.toJson}}"""))
+      .updateService[ChessComClient](_ => client)
+
+  // Through the path the CLI builds, so the two cannot drift apart.
+  private def candidate(client: ChessComClient, query: ClubQuery) =
+    ManagedClubRoutes.routes
+      .runZIO(jsonRequest(Method.GET, ManagedClubRoutes.candidatePath(query)))
+      .updateService[ChessComClient](_ => client)
+
+  private val dropUnseen = (resetManaged *> TestDbCleanup.deleteClub(unseenId)).orDie
+
+  private def testMarkUnseenClub = test("POST for a club never seen here stores it, then marks and lists it (#180)") {
+    (for {
+      _      <- resetManaged
+      client <- fakeChessComClient(Map("club/unseen-club" -> apiClubJson(230, "unseen-club")))
+      resp   <- markUnseen(client)
+      body   <- resp.body.asString
+      list   <- ManagedClub.selectAllWithClub
+      known = ClubResolution.Known(NamedClub(unseenId, ClubSlug("unseen-club")))
     } yield assertTrue(
       resp.status == Status.Ok,
-      body.fromJson[ClubResult[Boolean]].map(_.resultOption) == Right(None),
+      body.fromJson[ClubResult[Boolean]] == Right(ClubResult("unseen-club", known, Some(true))),
+      list.map(c => (c.clubId, c.slugOption, c.name)) ==
+        List((unseenId, Some(ClubSlug("unseen-club")), "Test Club"))
+    )).ensuring(dropUnseen)
+  }
+
+  private def testMarkUnknownClub = test("POST for a club Chess.com doesn't have marks nothing") {
+    for {
+      _      <- resetManaged
+      client <- fakeChessComClient(Map.empty)
+      resp   <- markUnseen(client)
+      body   <- resp.body.asString
+      list   <- ManagedClub.selectAllWithClub
+    } yield assertTrue(
+      resp.status == Status.Ok,
+      body.fromJson[ClubResult[Boolean]] ==
+        Right(ClubResult("unseen-club", ClubResolution.NotLocal(unseenClub), None)),
       list.isEmpty
     )
   }
+
+  private def testMarkNamelessByNewName =
+    test("POST under a nameless club's new name gives that club its name back, under its own id") {
+      (for {
+        _      <- markNamelessManaged
+        client <- fakeChessComClient(Map("club/unseen-club" -> apiClubJson(202, "unseen-club")))
+        resp   <- markUnseen(client)
+        body   <- resp.body.asString
+        list   <- ManagedClub.selectAllWithClub
+      } yield assertTrue(
+        resp.status == Status.Ok,
+        body.fromJson[ClubResult[Boolean]].map(_.resultOption) == Right(Some(false)),
+        list.map(c => (c.clubId, c.slugOption)) == List((ClubId(202), Some(ClubSlug("unseen-club"))))
+      )).ensuring(dropNameless)
+    }
+
+  // Nobody here has seen club 231 lose its name, so by that name the server would still reach 231.
+  private def testMarkUnseenHoldingStaleName =
+    test("POST by a name never seen here manages the club found, though another club here still holds its real name") {
+      val stale = ClubId(231)
+      (for {
+        _      <- resetManaged
+        _      <- Club.upsert(Club(stale, t0, ClubSlug("real-name"), "Stale Club", None, None, None))
+        client <- fakeChessComClient(Map("club/unseen-club" -> apiClubJson(230, "real-name")))
+        resp   <- markUnseen(client)
+        list   <- ManagedClub.selectAllWithClub
+        names  <- ClubName.selectCurrentNames(List(unseenId, stale))
+      } yield assertTrue(
+        resp.status == Status.Ok,
+        list.map(_.clubId) == List(unseenId),
+        names == Map(unseenId -> ClubSlug("real-name"))
+      )).ensuring(dropUnseen *> TestDbCleanup.deleteClub(stale).orDie)
+    }
+
+  // Marking an id that isn't the stored club's breaks the marker's foreign key, after the club is written.
+  private def testFailedMarkStoresNothing =
+    test("a club never seen here is not left stored when marking it fails") {
+      (for {
+        client  <- fakeChessComClient(Map("club/unseen-club" -> apiClubJson(230, "unseen-club")))
+        apiClub <- ApiClub.get(client, ClubSlug("unseen-club"))
+        marked  <- ManagedClubApp.mark(ClubId(999), Some(apiClub)).either
+        stored  <- Club.selectId(unseenId)
+      } yield assertTrue(marked.isLeft, stored.isEmpty)).ensuring(dropUnseen)
+    }
+
+  private val takenName = ClubSlug("taken-name")
+  private val renamedId = ClubId(232)
+
+  private val askedTaken: ClubQuery = ClubQuery.BySlug(takenName)
+
+  // 232 once held `taken-name`, so that is whom our own record gives for it.
+  private val seedRenamed =
+    resetManaged *> ZIO.foreachDiscard(List(takenName, ClubSlug("renamed-since"))) { slug =>
+      Club.upsert(Club(renamedId, t0, slug, "Renamed Club", None, None, None))
+    }
+
+  private val dropRenamed = (resetManaged *> TestDbCleanup.deleteClub(renamedId)).orDie
+
+  // Chess.com answered 230 for the name when it was shown. It can't be asked now, so our own record answers instead.
+  private def testMarkOtherThanConfirmed =
+    test("POST is refused, and nothing marked, when the name no longer reaches the club that was confirmed") {
+      (for {
+        _      <- seedRenamed
+        client <- fakeChessComClientFailing(Map.empty, _ => ZIO.succeed(true))
+        body = s"""{"club":${askedTaken.toJson},"confirmedClubId":230}"""
+        resp <- ManagedClubRoutes.routes
+          .runZIO(jsonRequest(Method.POST, "/api/managed-clubs", body))
+          .updateService[ChessComClient](_ => client)
+        text <- resp.body.asString
+        list <- ManagedClub.selectAllWithClub
+      } yield assertTrue(resp.status == Status.Conflict, text.contains("nothing was added"), list.isEmpty))
+        .ensuring(dropRenamed)
+    }
+
+  private def testCandidateChangedHands =
+    test("the candidate for a name another club has taken since gives that club, and doesn't record it") {
+      (for {
+        _        <- seedRenamed
+        client   <- fakeChessComClient(Map(s"club/$takenName" -> apiClubJson(230, ClubSlug.unwrap(takenName))))
+        resp     <- candidate(client, askedTaken)
+        body     <- resp.body.asString
+        stored   <- Club.selectId(unseenId)
+        resolved <- ClubResolution.resolve(askedTaken)
+        reached = body.fromJson[ClubResult[ClubCandidate]].toOption.flatMap(_.resolution.runnable.toOption)
+      } yield assertTrue(
+        reached.contains(NamedClub(unseenId, takenName)),
+        stored.isEmpty,
+        resolved.runnable.toOption.map(_.clubId).contains(renamedId)
+      )).ensuring(dropRenamed)
+    }
+
+  // Our record still gives the name to 232. The page a candidate links to is that of whoever holds it now, 230.
+  private def testMarkNameTakenUnnoticed =
+    test("the candidate and POST go by who holds a name now, though our record still gives it to another club") {
+      val current          = ClubSlug("renamed-since")
+      val asked: ClubQuery = ClubQuery.BySlug(current)
+      val confirmed        = s"""{"club":${asked.toJson},"confirmedClubId":230}"""
+      (for {
+        _      <- seedRenamed
+        client <- fakeChessComClient(Map("club/renamed-since" -> apiClubJson(230, "renamed-since")))
+        shown  <- candidate(client, asked).flatMap(_.body.asString)
+        before <- ClubResolution.resolve(asked)
+        resp <- ManagedClubRoutes.routes
+          .runZIO(jsonRequest(Method.POST, "/api/managed-clubs", confirmed))
+          .updateService[ChessComClient](_ => client)
+        list <- ManagedClub.selectAllWithClub
+        reached = shown.fromJson[ClubResult[ClubCandidate]].toOption.flatMap(_.resolution.runnable.toOption)
+      } yield assertTrue(
+        reached.contains(NamedClub(unseenId, current)),
+        before == ClubResolution.Known(NamedClub(renamedId, current)),
+        resp.status == Status.Ok,
+        list.map(c => (c.clubId, c.slugOption)) == List((unseenId, Some(current)))
+      )).ensuring(dropRenamed *> dropUnseen)
+    }
+
+  private def testKnownNameWithoutChessCom =
+    test("the candidate and POST keep a club known here when Chess.com fails or can't be reached") {
+      val known: ClubQuery = ClubQuery.BySlug(ClubSlug("test-club"))
+      def reached(client: ChessComClient) =
+        for {
+          _     <- resetManaged
+          shown <- candidate(client, known).flatMap(_.body.asString)
+          marked <- ManagedClubRoutes.routes
+            .runZIO(jsonRequest(Method.POST, "/api/managed-clubs", markTestClub))
+            .updateService[ChessComClient](_ => client)
+            .flatMap(_.body.asString)
+        } yield (
+          shown.fromJson[ClubResult[ClubCandidate]].map(_.resultOption),
+          marked.fromJson[ClubResult[Boolean]].map(_.resultOption)
+        )
+      val kept = (Right(Some(ClubCandidate(name = "Test Club", managed = false))), Right(Some(true)))
+      (for {
+        failing     <- fakeChessComClientFailing(Map.empty, _ => ZIO.succeed(true)).flatMap(reached)
+        unreachable <- ZIO.scoped(TestChessComClientSupport.networkDownClient.flatMap(reached))
+      } yield assertTrue(failing == kept, unreachable == kept)).ensuring(resetManaged.orDie)
+    } @@ TestAspect.withLiveClock
+
+  private def testCandidateUnseenClub =
+    test("the candidate for a club never seen here gives its display name, and stores nothing") {
+      for {
+        _      <- resetManaged
+        client <- fakeChessComClient(Map("club/unseen-club" -> apiClubJson(230, "unseen-club")))
+        resp   <- candidate(client, unseenClub)
+        body   <- resp.body.asString
+        stored <- Club.selectId(unseenId)
+      } yield assertTrue(
+        resp.status == Status.Ok,
+        body.fromJson[ClubResult[ClubCandidate]].map(_.resultOption) ==
+          Right(Some(ClubCandidate(name = "Test Club", managed = false))),
+        stored.isEmpty
+      )
+    }
+
+  private def testCandidateSaysWhetherManaged =
+    test("the candidate for a club known here gives its stored name, and says whether it is managed already") {
+      val byId = ClubQuery.ById(ClubId(200))
+      def asked(client: ChessComClient) =
+        candidate(client, byId).flatMap(_.body.asString).map(_.fromJson[ClubResult[ClubCandidate]].map(_.resultOption))
+      for {
+        _      <- resetManaged
+        client <- fakeChessComClient(Map.empty)
+        before <- asked(client)
+        _      <- ManagedClubRoutes.routes.runZIO(jsonRequest(Method.POST, "/api/managed-clubs", markTestClub))
+        after  <- asked(client)
+      } yield assertTrue(
+        before == Right(Some(ClubCandidate(name = "Test Club", managed = false))),
+        after == Right(Some(ClubCandidate(name = "Test Club", managed = true)))
+      )
+    }
+
+  private def testCandidateAndMarkSayChessComFailed =
+    test("the candidate and POST answer 502 when Chess.com fails, saying nothing was added, and store nothing") {
+      for {
+        _        <- resetManaged
+        client   <- fakeChessComClientFailing(Map.empty, _ => ZIO.succeed(true))
+        shown    <- candidate(client, unseenClub)
+        marked   <- markUnseen(client)
+        messages <- ZIO.foreach(List(shown, marked))(_.body.asString.map(_.fromJson[ErrorResponse].map(_.error)))
+        stored   <- Club.selectId(unseenId)
+      } yield assertTrue(
+        shown.status == Status.BadGateway,
+        marked.status == Status.BadGateway,
+        messages.forall(_.exists(_.contains("nothing was added, try again later"))),
+        stored.isEmpty
+      )
+    }
+
+  private def testCandidateAndMarkInAnOutage =
+    test("the candidate and POST answer 503 when Chess.com can't be reached, and mark nothing") {
+      for {
+        _ <- resetManaged
+        statuses <- ZIO.scoped {
+          TestChessComClientSupport.networkDownClient.flatMap { client =>
+            candidate(client, unseenClub).zipWith(markUnseen(client))((shown, marked) => (shown.status, marked.status))
+          }
+        }
+        list <- ManagedClub.selectAllWithClub
+      } yield assertTrue(statuses == (Status.ServiceUnavailable, Status.ServiceUnavailable), list.isEmpty)
+    } @@ TestAspect.withLiveClock
 
   private def testUnmarkRemoves = test("DELETE clears the marker, by id or by name, and says whether there was one") {
     for {

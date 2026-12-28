@@ -143,8 +143,8 @@ object TestDispatcherResolution extends ZIOSpecDefault {
         "'ccas use-club <slug>', or drop it with 'ccas use-club --clear'."
       val bySlugNote =
         "note: 'old-slug' is your current club, but this server knows no club by that name — misspelt, " +
-          "or one it hasn't seen yet. Point at another club with 'ccas use-club <slug>', or drop it with " +
-          "'ccas use-club --clear'."
+          "or one it hasn't seen yet, which 'ccas club add' takes. Point at another club with " +
+          "'ccas use-club <slug>', or drop it with 'ccas use-club --clear'."
       assertTrue(
         Dispatcher.staleCurrentClubHint(Some("9:old-slug"), List(ClubResolution.NotLocal(byId))).contains(byIdNote),
         Dispatcher

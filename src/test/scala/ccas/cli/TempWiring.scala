@@ -9,6 +9,8 @@ import scala.util.Using
 import zio.{Task, UIO, ZIO}
 import zio.http.{Response, Routes}
 
+import ccas.cli.config.{CliConfig, ConfigWriter, CurrentClubRef}
+
 /** A [[CliWiring]] whose files sit in a fresh temp directory and whose client answers from a [[FakeCcasServer]], so a
   * command run by a test stores what it stores there, never in the developer's own config, cache and `ccas.env`.
   */
@@ -44,6 +46,16 @@ object TempWiring {
         Using.resource(Files.walk(dir))(_.sorted(Comparator.reverseOrder()).iterator().asScala.foreach(Files.delete))
       }.ignore
     }(use)
+
+  /** Stores `pointerOption` as `current_club`, as `ccas use-club` leaves it. */
+  def storePointer(wiring: CliWiring, pointerOption: Option[String]): Task[Unit] =
+    ZIO.foreachDiscard(pointerOption.map(CurrentClubRef.parse)) { pointer =>
+      ConfigWriter.setCurrentClub(wiring.configFile, pointer.clubIdOption, pointer.slug)
+    }
+
+  /** `current_club` as the next command would load it. */
+  def storedPointer(wiring: CliWiring): Task[Option[String]] =
+    CliConfig.load(wiring.configFile).mapBoth(new RuntimeException(_), _.currentClubOption)
 
   /** A regular file in `dir` where a test needs a directory, so that a write beneath it cannot land. */
   def blocker(dir: Path): UIO[Path] =

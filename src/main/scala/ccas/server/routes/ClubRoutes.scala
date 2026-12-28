@@ -27,6 +27,7 @@ object ClubRoutes {
   /** `GET /api/clubs` is the club-slug source for the CLI's completion cache (#44): every club that holds a name now,
     * as `{slug, name}`, alphabetical by slug. `GET /api/clubs/resolve` says which club a query names without acting on
     * it (#271), resolved exactly as a command naming it would be — Chess.com included — so it previews that command.
+    * Managing a club is the exception, since it alone takes a name unseen here: `ManagedClubRoutes` previews that.
     */
   val routes: Routes[ChessComClient & PostgresClient, Nothing] = Routes(
     Method.GET / "api" / "clubs" -> handler {

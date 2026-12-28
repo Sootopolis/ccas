@@ -7,8 +7,9 @@ import zio.{Chunk, IO, RIO, ZIO}
 import zio.http.Request
 import zio.json.{jsonField, DeriveJsonCodec, JsonCodec}
 
-import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
+import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub, UpstreamClub}
 import ccas.analysis.tables.ManagedClub
+import ccas.api.club.ApiClub
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.utils.client.{ChessComClient, ChessComUnavailableException}
 import ccas.utils.errors.{BadRequestException, ConflictException}
@@ -47,8 +48,9 @@ object ClubResult {
 
 /** The server half of naming a club. Every route that takes one reads it as a [[ClubQuery]] and resolves it the way a
   * job submit does — local reach, then Chess.com for a name only history knows — so a name means the same club
-  * whichever command it is typed into (ADR 0016, #254). A ClubData submission's are resolved the same way, but by its
-  * job, which takes several. A body carries the query as JSON; a URL carries it as exactly one of two query parameters.
+  * whichever command it is typed into (ADR 0016, #254). Managing a club goes further, putting every name to Chess.com
+  * ([[runFinding]], #180). A ClubData submission's are resolved the same way, but by its job, which takes several. A
+  * body carries the query as JSON; a URL carries it as exactly one of two query parameters.
   */
 object ClubRequest {
   private val ClubIdParam = "clubId"
@@ -89,13 +91,14 @@ object ClubRequest {
   def resolve(query: ClubQuery): RIO[ChessComClient & PostgresClient, ClubResolution] =
     ZIO.serviceWithZIO[ChessComClient] { client =>
       ClubResolution.resolve(query).flatMap { local =>
-        ClubResolution.adjudicate(client, local).catchSomeDefect { case outage: ChessComUnavailableException =>
-          ZIO.logWarning(
-            s"  Upstream check for ${query.describe} failed, keeping the local answer: ${outage.getMessage}"
-          )
-            .as(local)
-        }
+        throughOutage(query, local)(ClubResolution.adjudicate(client, local))
       }
+    }
+
+  private def throughOutage[R, A](query: ClubQuery, local: A)(ask: RIO[R, A]): RIO[R, A] =
+    ask.catchSomeDefect { case outage: ChessComUnavailableException =>
+      ZIO.logWarning(s"  Upstream check for ${query.describe} failed, keeping the local answer: ${outage.getMessage}")
+        .as(local)
     }
 
   /** The club's name once resolution found one, else the query as it arrived. */
@@ -127,6 +130,24 @@ object ClubRequest {
     action: NamedClub => RIO[R, A]
   ): RIO[R & ChessComClient & PostgresClient, ClubResult[A]] =
     runOn(query, _.runnable.toOption)(action)
+
+  /** [[run]] for bringing a club in, so any name is put to Chess.com: one no club here has held
+    * ([[ClubResolution.findUnseen]]), and one we think we know ([[ClubResolution.currentHolder]]). Nothing is stored: a
+    * club Chess.com answered with comes with its profile, for `action` to store if it is to act on the club.
+    */
+  def runFinding[R, A](query: ClubQuery)(
+    action: (NamedClub, Option[ApiClub]) => RIO[R, A]
+  ): RIO[R & ChessComClient & PostgresClient, ClubResult[A]] =
+    for {
+      client <- ZIO.service[ChessComClient]
+      local  <- ClubResolution.resolve(query)
+      upstreamOption <- local match {
+        case _: ClubResolution.NotLocal => ClubResolution.findUnseen(client, local)
+        case _ => throughOutage(query, Option.empty[UpstreamClub])(ClubResolution.currentHolder(client, query, local))
+      }
+      resolution = upstreamOption.fold(local)(_.resolution)
+      resultOption <- ZIO.foreach(resolution.runnable.toOption)(action(_, upstreamOption.map(_.apiClub)))
+    } yield ClubResult(club = label(query, resolution), resolution = resolution, resultOption = resultOption)
 
   /** [[run]] for an action that needs only the club's id, so it acts on a club holding no name as well. */
   def runOnReached[R, A](query: ClubQuery)(
