@@ -272,17 +272,15 @@ object ClubResolution {
     }
 
   // Only what the fetch itself can fail with: a database error keeps its own class, and so its generic answer.
-  private def unanswered(requested: ClubSlug, error: Throwable): Throwable = {
-    def saying(problem: String) =
-      BadGatewayException(
-        s"couldn't tell from Chess.com whether '$requested' is a club: $problem; nothing was added, try again later"
-      )
+  private def unanswered(requested: ClubSlug, error: Throwable): Throwable =
     error match {
-      case e: HttpStatusException   => saying(e.safeMessage)
-      case e: JsonDecodingException => saying(s"unreadable answer, ${e.safeMessage}")
-      case e                        => e
+      case _: HttpStatusException | _: JsonDecodingException =>
+        BadGatewayException(
+          s"couldn't tell from Chess.com whether '$requested' is a club: ${error.safeMessage}; nothing was added, " +
+            "try again later"
+        )
+      case _ => error
     }
-  }
 
   /** The requested name and who local history says held it, for the three answers worth adjudicating. */
   private def historical(resolution: ClubResolution): Option[(ClubSlug, List[ClubRef])] =

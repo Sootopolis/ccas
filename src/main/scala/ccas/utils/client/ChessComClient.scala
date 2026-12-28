@@ -94,7 +94,7 @@ final class ChessComClient(
         val bodyOption = Option.when(e.statusCode != Status.TooManyRequests.code)(e.responseBody)
         (e.getClass.getSimpleName, Some(e.statusCode.toString), bodyOption, ZIO.unit)
       case e: JsonDecodingException =>
-        (e.getClass.getSimpleName, Option(e.getMessage), e.responseBody, logUnreadable(url, e))
+        (e.getClass.getSimpleName, Some(e.reason), e.responseBody, logUnreadable(e))
       case other => (other.getClass.getSimpleName, Option(other.getMessage), None, ZIO.unit)
     }
     logIt *> Clock.instant
@@ -104,9 +104,9 @@ final class ChessComClient(
       .ignore
   }
 
-  private def logUnreadable(url: URL, error: JsonDecodingException): UIO[Unit] =
+  private def logUnreadable(error: JsonDecodingException): UIO[Unit] =
     ZIO.logError(
-      s"Chess.com sent a response we can't read: ${url.encode}: ${error.safeMessage}. A one-off may be a maintenance " +
+      s"Chess.com sent a response we can't read: ${error.url.encode}: ${error.reason}. A one-off may be a maintenance " +
         "page; otherwise it has probably added a value or changed a field, and the decoder needs updating. The " +
         "failure is recorded in api_fetch_failure."
     )
@@ -292,7 +292,8 @@ final class ChessComClient(
           }
         case _ => ZIO.none
       }
-    val decodeLazy = ZIO.fromEither(jsonDecoder.decodeJson(string)).mapError(JsonDecodingException(_, Some(string)))
+    val decodeLazy =
+      ZIO.fromEither(jsonDecoder.decodeJson(string)).mapError(JsonDecodingException(url, _, Some(string)))
     for {
       _               <- logEtagParseMiss(response)
       newBodyIdOption <- upsertEffect
@@ -349,7 +350,7 @@ final class ChessComClient(
       value <- read match {
         case BodyRead.Found(body) =>
           ZIO.fromEither(jsonDecoder.decodeJson(body))
-            .mapError(JsonDecodingException(_, Some(body)))
+            .mapError(JsonDecodingException(url, _, Some(body)))
             .catchSome { case _: JsonDecodingException => invalidateAndRefetch(cacheWrites) }
         // The BodyStore is content-addressed and so URL-agnostic; its own logs can only name a hash. This is the
         // nearest frame that knows which endpoint lost its cached body, so it is where the URL gets recorded.

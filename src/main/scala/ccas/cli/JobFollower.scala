@@ -82,7 +82,7 @@ final class JobFollower(
   // once the follow ends), so the reconnect loop can't outlive the job.
   private def consumeProgress(jobId: String, renderer: ClientProgressRenderer): UIO[Unit] =
     api
-      .streamProgress(s"/api/jobs/$jobId/progress")(renderer.render)
+      .streamProgress(s"${CcasApiClient.jobPath(jobId)}/progress")(renderer.render)
       .catchAll {
         case StreamDropped(_) => ZIO.sleep(reconnectBackoff) *> consumeProgress(jobId, renderer)
         case _                => ZIO.unit
@@ -119,7 +119,7 @@ final class JobFollower(
   // statement runs to completion first), so this requests the cancel and returns — it does not wait for `Cancelled`.
   private def cancelOnInterrupt(jobId: String, notice: String => UIO[Unit]): UIO[Unit] =
     notice(s"$jobId: cancelling on interrupt…") *>
-      api.postEmpty[CancelResult](s"/api/jobs/$jobId/cancel").ignore
+      api.postEmpty[CancelResult](s"${CcasApiClient.jobPath(jobId)}/cancel").ignore
 
   // Map the follow outcome to an exit code, printing the terminal status. In bars mode this runs AFTER the bars are
   // cleared (see `withBars`), so the message can't be jammed onto a live bar line.
@@ -147,7 +147,7 @@ final class JobFollower(
         startPrinted <- printed.get
         seen         <- Ref.make(0)
         result <- api
-          .streamLines(s"/api/jobs/$jobId/logs")(skipReplay(printPlain, printed, seen, startPrinted))
+          .streamLines(s"${CcasApiClient.jobPath(jobId)}/logs")(skipReplay(printPlain, printed, seen, startPrinted))
           .foldZIO(
             {
               case StreamDropped(cause) => afterDrop(jobId, cause, reconnects, notice, () => attempt(reconnects + 1))
@@ -215,7 +215,7 @@ final class JobFollower(
   // A shutdown ends the follows before it stops the HTTP server, so the status request can lose that race and find no
   // server (#336).
   private def finalExitCode(jobId: String): Task[Int] =
-    api.getJson[JobStatusResponse](s"/api/jobs/$jobId").flatMap { job =>
+    api.getJson[JobStatusResponse](CcasApiClient.jobPath(jobId)).flatMap { job =>
       Try(JobRunStatus.valueOf(job.status)).toOption match {
         case Some(status) =>
           status match {

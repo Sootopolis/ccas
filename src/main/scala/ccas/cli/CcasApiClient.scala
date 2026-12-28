@@ -44,6 +44,9 @@ object CcasApiClient {
   def pathSegment(value: String): String =
     URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
 
+  /** The path of a job's own routes. The id may be one an operator typed. */
+  def jobPath(jobId: String): String = s"/api/jobs/${pathSegment(jobId)}"
+
   def live(baseUrl: String): URIO[Client, CcasApiClient] =
     ZIO.serviceWith[Client](client => new CcasApiClientLive(client, baseUrl))
 
@@ -63,51 +66,60 @@ object CcasApiClient {
     private def send(req: Request): Task[Response] =
       http(req).mapError(unreachable)
 
-    private def errorMessage(body: String, status: Status): String =
+    private def failure(req: Request, resp: Response): Task[Nothing] =
+      resp.body.asString.flatMap(body => ZIO.fail(CliError(errorMessage(req, resp.status, body), 1)))
+
+    private def errorMessage(req: Request, status: Status, body: String): String =
       body.fromJson[ErrorResponse].map(_.error).getOrElse {
         // Plain-text error bodies (e.g. the /logs 404) aren't JSON — surface the message itself, capped so a stray
         // HTML error page can't flood the terminal.
         val trimmed = body.trim
         if (trimmed.nonEmpty && trimmed.length <= 200) { trimmed }
+        else if (trimmed.isEmpty && status == Status.NotFound) { noSuchRoute(req) }
         else { s"HTTP ${status.code}" }
       }
 
-    private def decode[Resp: JsonDecoder](resp: Response): Task[Resp] =
-      resp.body.asString.flatMap { s =>
-        if (resp.status.isSuccess) {
-          ZIO.fromEither(s.fromJson[Resp]).mapError(m => CliError(s"unexpected response from server: $m", 1))
-        } else {
-          ZIO.fail(CliError(errorMessage(s, resp.status), 1))
-        }
+    // Every 404 a route of ours sends has a body; zio-http's own, for a path or method it has no route for, has none.
+    private def noSuchRoute(req: Request): String =
+      s"the server at $baseUrl has no ${req.method.name} ${req.url.path.encode}. It may be running an older ccas than " +
+        "this one: restart it, then try again"
+
+    /** The server's answer to a request, failing on any status but a success. */
+    private def call(method: Method, path: String, bodyOption: Option[String]): Task[Response] =
+      for {
+        u <- url(path)
+        req = jsonRequest(method, u, bodyOption)
+        resp <- send(req)
+        _    <- ZIO.whenDiscard(!resp.status.isSuccess)(failure(req, resp))
+      } yield resp
+
+    private def fetch[Resp: JsonDecoder](method: Method, path: String, bodyOption: Option[String]): Task[Resp] =
+      call(method, path, bodyOption).flatMap(_.body.asString).flatMap { s =>
+        ZIO.fromEither(s.fromJson[Resp]).mapError(m => CliError(s"unexpected response from server: $m", 1))
       }
 
-    private def ensureSuccess(resp: Response): Task[Unit] =
-      ZIO.whenDiscard(!resp.status.isSuccess) {
-        resp.body.asString.flatMap(s => ZIO.fail(CliError(errorMessage(s, resp.status), 1)))
-      }
-
-    private def jsonRequest(method: Method, u: URL, body: Option[String]): Request = {
-      val base = Request(method = method, url = u, body = body.fold(Body.empty)(s => Body.fromString(s)))
-      body.fold(base)(_ => base.addHeader(Header.ContentType(MediaType.application.json)))
+    private def jsonRequest(method: Method, u: URL, bodyOption: Option[String]): Request = {
+      val base = Request(method = method, url = u, body = bodyOption.fold(Body.empty)(s => Body.fromString(s)))
+      bodyOption.fold(base)(_ => base.addHeader(Header.ContentType(MediaType.application.json)))
     }
 
     override def getJson[Resp: JsonDecoder](path: String): Task[Resp] =
-      url(path).flatMap(u => send(jsonRequest(Method.GET, u, None))).flatMap(decode[Resp])
+      fetch[Resp](Method.GET, path, None)
 
     override def postJson[Req: JsonEncoder, Resp: JsonDecoder](path: String, body: Req): Task[Resp] =
-      url(path).flatMap(u => send(jsonRequest(Method.POST, u, Some(body.toJson)))).flatMap(decode[Resp])
+      fetch[Resp](Method.POST, path, Some(body.toJson))
 
     override def postEmpty[Resp: JsonDecoder](path: String): Task[Resp] =
-      url(path).flatMap(u => send(jsonRequest(Method.POST, u, None))).flatMap(decode[Resp])
+      fetch[Resp](Method.POST, path, None)
 
     override def putJson[Req: JsonEncoder, Resp: JsonDecoder](path: String, body: Req): Task[Resp] =
-      url(path).flatMap(u => send(jsonRequest(Method.PUT, u, Some(body.toJson)))).flatMap(decode[Resp])
+      fetch[Resp](Method.PUT, path, Some(body.toJson))
 
     override def delete(path: String): Task[Unit] =
-      url(path).flatMap(u => send(jsonRequest(Method.DELETE, u, None))).flatMap(ensureSuccess)
+      call(Method.DELETE, path, None).unit
 
     override def deleteJson[Resp: JsonDecoder](path: String): Task[Resp] =
-      url(path).flatMap(u => send(jsonRequest(Method.DELETE, u, None))).flatMap(decode[Resp])
+      fetch[Resp](Method.DELETE, path, None)
 
     // `client.stream` keeps the connection open and surfaces the chunked body as a live byte stream (unlike `batched`,
     // which buffers the whole response — wrong for following a still-running job). A non-success status fails the
@@ -119,15 +131,16 @@ object CcasApiClient {
       for {
         u         <- url(path)
         connected <- Ref.make(false)
+        req = jsonRequest(Method.GET, u, None)
         _ <- client
-          .stream(Request(method = Method.GET, url = u)) { resp =>
+          .stream(req) { resp =>
             if (resp.status.isSuccess) {
               ZStream.fromZIO(connected.set(true)).drain ++
                 resp.body.asStream
                   .via(ZPipeline.utf8Decode >>> ZPipeline.splitLines)
                   .filter(_ != JobLogStream.KeepAliveLine)
             } else {
-              ZStream.fromZIO(resp.body.asString.flatMap(s => ZIO.fail(CliError(errorMessage(s, resp.status), 1))))
+              ZStream.fromZIO(failure(req, resp))
             }
           }
           .runForeach(onLine)

@@ -12,6 +12,7 @@ import ccas.api.clubmatch.TeamMatchTeams
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, TournamentSlug, Username}
 import ccas.utils.client.{ChessComClient, HttpStatusException, ReportedNotFound}
 import ccas.utils.errors.safeMessage
+import ccas.utils.json.JsonDecodingException
 
 private[ref] object RefUtils {
 
@@ -50,9 +51,15 @@ private[ref] object RefUtils {
       */
     def ofFailure(url: URL, error: Throwable): ResolveResult =
       error match {
-        case _: ReportedNotFound    => NotFound
-        case e: HttpStatusException => Unreadable(e.safeMessage) // names the URL itself
-        case _                      => Unreadable(s"${url.encode}: ${error.safeMessage}")
+        case _: ReportedNotFound => NotFound
+        case _                   => Unreadable(describeFailure(url, error))
+      }
+
+    /** Why fetching `url` failed, naming it once: the client's own exceptions name it themselves. */
+    def describeFailure(url: URL, error: Throwable): String =
+      error match {
+        case _: HttpStatusException | _: JsonDecodingException => error.safeMessage
+        case _                                                 => s"${url.encode}: ${error.safeMessage}"
       }
 
     /** What a listing unchanged since an earlier skip yields again, so `NoData` stays `NoData`. One skip covers both of
@@ -121,7 +128,8 @@ private[ref] object RefUtils {
     def recordFailedUrl(url: URL, error: Throwable): UIO[ResolveResult] = {
       val outcome = ResolveResult.ofFailure(url, error)
       val isFirst = failedUrls.modify(urls => (!urls.contains(url.encode), urls.updated(url.encode, outcome)))
-      ZIO.whenZIODiscard(isFirst)(ZIO.logWarning(s"  Could not fetch ${url.encode}: ${error.safeMessage}")).as(outcome)
+      val warning = s"  Failed fetch: ${ResolveResult.describeFailure(url, error)}"
+      ZIO.whenZIODiscard(isFirst)(ZIO.logWarning(warning)).as(outcome)
     }
   }
 

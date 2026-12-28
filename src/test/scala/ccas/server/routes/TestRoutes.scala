@@ -32,6 +32,7 @@ import ccas.server.scheduler.{JobSchedule, JobScheduler, MisfirePolicy, Schedule
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{ChessComClient, ChessComUnavailableException, HttpStatusException, TestChessComClientSupport}
 import ccas.utils.errors.{ConflictException, ErrorResponse}
+import ccas.utils.json.JsonDecodingException
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDatabases, TestDbCleanup}
 
 object TestRoutes extends ZIOSpecDefault {
@@ -871,6 +872,7 @@ object TestRoutes extends ZIOSpecDefault {
 
   private def suiteRenderError = suite("renderError")(
     testUpstreamFailureRenders502,
+    testUnreadableAnswerRenders502,
     testOutageRenders503,
     testDefectRenders500AndLogsCause,
     testInterruptPropagatesWithoutLogging
@@ -890,6 +892,19 @@ object TestRoutes extends ZIOSpecDefault {
       } yield assertTrue(
         response.status == Status.BadGateway,
         body.fromJson[ErrorResponse] == Right(ErrorResponse(upstream.getMessage))
+      )
+    }
+
+  private def testUnreadableAnswerRenders502 =
+    test("an escaping JsonDecodingException renders as 502 naming the page and the field") {
+      val url = URL.decode("https://api.chess.com/pub/player/x").toOption.get
+      for {
+        response <- runFailing(ZIO.fail(JsonDecodingException(url, ".player_id(missing)", Some("{}"))))
+        body     <- response.body.asString
+      } yield assertTrue(
+        response.status == Status.BadGateway,
+        body.fromJson[ErrorResponse] ==
+          Right(ErrorResponse("unreadable answer from https://api.chess.com/pub/player/x: .player_id(missing)"))
       )
     }
 

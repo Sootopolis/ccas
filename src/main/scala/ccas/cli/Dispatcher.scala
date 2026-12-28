@@ -236,12 +236,13 @@ object Dispatcher {
       api.getJson[List[JobStatusResponse]]("/api/jobs").flatMap(all => printJobs(limit.fold(all)(all.take)).as(0))
 
     case CliCommand.Logs(_, jobId, _) =>
-      follower.followJob(jobId)
+      refuseEmpty("job id", jobId) *> follower.followJob(jobId)
 
-    // A 404 (no running job to cancel) surfaces via the client's decode path as a CliError, rendered by `dispatch`'s
-    // catchAll as "error: …" with exit 1 — so success here means the interrupt was dispatched.
+    // A 404 (no running job to cancel) fails in the client as a CliError, rendered by `dispatch`'s catchAll as
+    // "error: …" with exit 1 — so success here means the interrupt was dispatched.
     case CliCommand.Cancel(_, jobId) =>
-      api.postEmpty[CancelResult](s"/api/jobs/$jobId/cancel")
+      refuseEmpty("job id", jobId)
+        *> api.postEmpty[CancelResult](s"${CcasApiClient.jobPath(jobId)}/cancel")
         *> Console.printLine(s"cancellation requested for job $jobId").orDie.as(0)
 
     case add: CliCommand.BlacklistAdd =>
@@ -314,9 +315,11 @@ object Dispatcher {
     case CliCommand.ScheduleRemove(_, id) =>
       api.delete(s"/api/schedules/$id") *> Console.printLine(s"deleted schedule $id").orDie.as(0)
 
-    case CliCommand.SettingsList(_)            => SettingsCommand.list(api, nonDefaultServerOption)
-    case CliCommand.SettingsSet(_, key, value) => SettingsCommand.set(api, key, value)
-    case CliCommand.SettingsUnset(_, key)      => SettingsCommand.unset(api, key)
+    case CliCommand.SettingsList(_) => SettingsCommand.list(api, nonDefaultServerOption)
+    case CliCommand.SettingsSet(_, key, value) =>
+      refuseEmpty("setting key", key) *> SettingsCommand.set(api, key, value)
+    case CliCommand.SettingsUnset(_, key) =>
+      refuseEmpty("setting key", key) *> SettingsCommand.unset(api, key)
 
     // Both change the managed set, the cache's source, so they rewrite the cache here — the post-command refresh then
     // no-ops on the fresh file — and report a failed write (#181): setting up club context is when a broken cache dir
@@ -802,6 +805,11 @@ object Dispatcher {
   private def resolveClub(club: ClubChoice, currentClubOption: Option[String]): IO[CliError, ClubTarget] =
     ClubResolver.single(club, currentClubOption)
 
+  // `"$X"` with X unset. Sent, it would leave its part of the path empty and so reach another route, or none. Spaces
+  // are sent: a stored setting's key can be nothing else, and `settings unset` is how to remove it.
+  private def refuseEmpty(what: String, typed: String): IO[CliError, Unit] =
+    ZIO.whenDiscard(typed.isEmpty)(ZIO.fail(CliError(s"$what must not be blank", 2)))
+
   private def playerNamed(typed: String): IO[CliError, Username] =
     ZIO.fromEither(TypedName.player(typed)).mapError(CliError(_, 2))
 
@@ -975,7 +983,7 @@ object Dispatcher {
   // failure is not propagated (the scout already succeeded and is persisted): `deliveryFailed` notes it and the command
   // exits 0.
   private def deliverInvited(api: CcasApiClient, jobId: String): Task[Unit] =
-    api.getJson[InvitedUsernames](s"/api/jobs/$jobId/recruitment/invited")
+    api.getJson[InvitedUsernames](s"${CcasApiClient.jobPath(jobId)}/recruitment/invited")
       .flatMap(r => printBare(r.usernames))
       .catchAll(deliveryFailed)
 
@@ -999,9 +1007,10 @@ object Dispatcher {
     alert: String => UIO[Unit],
     copy: (String, String) => Task[Unit]
   ): Task[Unit] = {
+    def usernames(list: String): Task[List[String]] =
+      api.getJson[InvitedUsernames](s"${CcasApiClient.jobPath(jobId)}/recruitment/$list").map(_.usernames)
     val flow = for {
-      (found, earlier) <- api.getJson[InvitedUsernames](s"/api/jobs/$jobId/recruitment/found").map(_.usernames)
-        .zipPar(api.getJson[InvitedUsernames](s"/api/jobs/$jobId/recruitment/invited").map(_.usernames))
+      (found, earlier) <- usernames("found").zipPar(usernames("invited"))
       toCopy <-
         if (found.isEmpty) { reportNoneFound(earlier.size).as(earlier) }
         else { confirmPrompt(api, club, jobId, found, earlier.size, alert) }
@@ -1044,7 +1053,7 @@ object Dispatcher {
 
   private def confirmInvites(api: CcasApiClient, jobId: String, earlierCount: Int): Task[List[String]] =
     for {
-      result <- api.postEmpty[ConfirmResult](s"/api/jobs/$jobId/recruitment/confirm")
+      result <- api.postEmpty[ConfirmResult](s"${CcasApiClient.jobPath(jobId)}/recruitment/confirm")
       _      <- Console.printLine(s"Marked ${result.marked} as invited.").orDie
       _ <- ZIO.whenDiscard(earlierCount > 0) {
         Console.printLine(s"All ${result.usernames.size}, earlier invites included:").orDie
@@ -1063,7 +1072,7 @@ object Dispatcher {
   // Non-interactive run with no --stdout: the server deferred the candidates (nothing invited). We can't prompt, so
   // print the deferred list to stdout (useful when redirected to a file) and note on stderr how to confirm them.
   private def deferReport(api: CcasApiClient, jobId: String): Task[Unit] =
-    api.getJson[InvitedUsernames](s"/api/jobs/$jobId/recruitment/found").flatMap { found =>
+    api.getJson[InvitedUsernames](s"${CcasApiClient.jobPath(jobId)}/recruitment/found").flatMap { found =>
       val names = found.usernames
       if (names.isEmpty) { Console.printLineError("No candidates found.").orDie }
       else {

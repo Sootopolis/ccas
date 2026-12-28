@@ -396,7 +396,10 @@ object TestClubResolution extends ZIOSpecDefault {
         messages.size == answers.size,
         messages.head == "couldn't tell from Chess.com whether 'broken' is a club: HTTP 500 for: " +
           "https://api.chess.com/pub/club/broken; nothing was added, try again later",
-        messages.last.contains("'unreadable' is a club: unreadable answer, ")
+        messages.last.startsWith(
+          "couldn't tell from Chess.com whether 'unreadable' is a club: unreadable answer from " +
+            "https://api.chess.com/pub/club/unreadable: "
+        )
       )
     },
     test("an id, a name with a slash, and a name already known here send no request") {

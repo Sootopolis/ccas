@@ -154,11 +154,10 @@ object TestRefAppIteration extends ZIOSpecDefault {
 
   private def testFailedFetchIsLoggedOnce =
     test("a match or round MatchRef can't fetch is logged once a run, with its URL and error") {
-      val sharedMatch          = apiPlayerMatchesJson(List((matchId1, Some(3))))
-      val sharedTournament     = apiPlayerTournamentsJson(List(("bad-tourney", 5)))
-      val matchUrl             = s"https://api.chess.com/pub/match/$matchId1"
-      val roundUrl             = "https://api.chess.com/pub/tournament/bad-tourney/1"
-      def warning(url: String) = s"  Could not fetch $url: HTTP 404 for: $url"
+      val sharedMatch      = apiPlayerMatchesJson(List((matchId1, Some(3))))
+      val sharedTournament = apiPlayerTournamentsJson(List(("bad-tourney", 5)))
+      val matchUrl         = s"https://api.chess.com/pub/match/$matchId1"
+      val roundUrl         = "https://api.chess.com/pub/tournament/bad-tourney/1"
       for {
         _ <- seedDb
         client <- fakeChessComClient(
@@ -166,12 +165,18 @@ object TestRefAppIteration extends ZIOSpecDefault {
             s"player/alice/matches"     -> sharedMatch,
             s"player/bob/matches"       -> sharedMatch,
             s"player/alice/tournaments" -> sharedTournament,
-            s"player/bob/tournaments"   -> sharedTournament
+            s"player/bob/tournaments"   -> sharedTournament,
+            // The match answers 404, the round something that isn't one.
+            "tournament/bad-tourney/1" -> """{"not":"a round"}"""
           )
         )
         _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
         logged <- ZTestLogger.logOutput.map(_.filter(_.logLevel == LogLevel.Warning).map(_.message()))
-      } yield assertTrue(logged.sorted == List(warning(matchUrl), warning(roundUrl)).sorted)
+      } yield assertTrue(
+        logged.size == 2,
+        logged.contains(s"  Failed fetch: HTTP 404 for: $matchUrl"),
+        logged.exists(_.startsWith(s"  Failed fetch: unreadable answer from $roundUrl: "))
+      )
     }.provideSomeLayer[PostgresClient & BodyStore & Scope](ZTestLogger.default)
 
   private def testSkipTotalsAreLogged = test("MatchRef's log gives the skip totals by reason") {
