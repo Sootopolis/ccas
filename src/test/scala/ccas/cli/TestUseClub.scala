@@ -154,6 +154,16 @@ object TestUseClub extends ZIOSpecDefault {
           )
         }
       },
+      test("a club given as its page's address is asked about and stored as its slug") {
+        val routes = server("team-beta", Some(ClubResolution.Known(beta)), Some(List(managed(7, "team-beta"))))
+        for {
+          answered   <- setAgainst(routes, "https://www.chess.com/club/Team-Beta/")
+          unanswered <- setAgainst(server("team-beta", None, None), "https://www.chess.com/club/team-beta")
+        } yield assertTrue(
+          answered.storedOption.contains("7:team-beta"),
+          unanswered.storedOption.contains("team-beta")
+        )
+      },
       test("a club you don't manage is stored by id, with a warning saying how to manage it") {
         val gamma = ClubResolution.Known(NamedClub(ClubId(9), ClubSlug("team-gamma")))
         setAgainst(server("team-gamma", Some(gamma), Some(List(managed(7, "team-beta")))), "team-gamma").map { set =>

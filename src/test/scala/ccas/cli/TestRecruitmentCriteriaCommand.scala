@@ -554,7 +554,7 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         out     <- output
         lookups <- f.lookups.get
       } yield assertTrue(
-        out.contains("excludeClubs [team-beta,#99,#500] (comma-separated slugs or #ids"),
+        out.contains("excludeClubs [team-beta,#99,#500] (comma-separated slugs, page URLs or #ids"),
         out.contains("  excludeClubs: [team-beta,#99,#500] → [team-alpha,#7]\n"),
         // Three clubs shown, one slug typed, and #7, the one club the prompt never named, for the preview.
         lookups == 5,
@@ -656,6 +656,20 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
       } yield assertTrue(
         out.contains("  Club not found: nobody\nexcludeClubs ["),
         posts.map(_.criteria.excludeClubs) == List(List(beta.clubId))
+      )
+    },
+    test("an excluded club can be pasted as its page's address, and a player's page is asked again") {
+      val player = "https://www.chess.com/member/alice"
+      val pasted = "https://www.chess.com/club/team-beta, #7"
+      for {
+        _     <- TestConsole.feedLines((answersAskedAgain(ExcludeClubs, s"team-beta, $player", pasted) :+ "y")*)
+        f     <- fake(withDefault)
+        _     <- set(f, None, None, interactive = true)
+        posts <- f.posts.get
+        out   <- output
+      } yield assertTrue(
+        out.contains(s"  '$player' is a player's page, not a club's, which is https://www.chess.com/club/<slug>\n"),
+        posts.map(_.criteria.excludeClubs) == List(List(beta.clubId, ClubId(7)))
       )
     },
     test("set with no changes sends nothing") {

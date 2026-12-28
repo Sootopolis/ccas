@@ -66,8 +66,8 @@ object ClubResolver {
     named(choice.slugOption.toList, choice.clubIdOption).map(_.map(_.head))
 
   def named(explicit: List[String], clubIdOption: Option[Long]): IO[CliError, Option[NonEmptyChunk[ClubTarget]]] =
-    refuseBlank("--club", explicit) *> {
-      (NonEmptyChunk.fromIterableOption(explicit), clubIdOption) match {
+    slugs("--club", explicit).flatMap { read =>
+      (NonEmptyChunk.fromIterableOption(read), clubIdOption) match {
         case (Some(_), Some(_))  => ZIO.fail(CliError(ClubIdError, 2))
         case (Some(slugs), None) => ZIO.some(slugs.map(bySlug))
         case (None, Some(id))    => ZIO.some(NonEmptyChunk.single(ClubTarget.byId(ClubId(id))))
@@ -80,12 +80,20 @@ object ClubResolver {
       case (Some(slug), Some(_)) if slug.trim.isEmpty => ZIO.fail(CliError(BlankOperandError, 2))
       case (Some(_), Some(_))                         => ZIO.fail(CliError(OperandIdError, 2))
       case (None, Some(id))                           => ZIO.succeed(ClubTarget.byId(ClubId(id)))
-      case (Some(slug), None) if slug.trim.nonEmpty   => ZIO.succeed(bySlug(slug))
+      case (Some(slug), None) if slug.trim.nonEmpty   => slugOf(slug).map(bySlug)
       case (_, None)                                  => ZIO.fail(CliError(NoOperandError, 2))
     }
 
-  /** Fails if any of the slugs given to `option` is blank, saying whether that leaves it naming no club at all. */
-  def refuseBlank(option: String, slugs: List[String]): IO[CliError, Unit] = {
+  /** The slugs given to `option`, each by name or by its page's address. Fails if any is blank, saying whether that
+    * leaves the option naming no club at all, or is the address of something else.
+    */
+  def slugs(option: String, typed: List[String]): IO[CliError, List[ClubSlug]] =
+    refuseBlank(option, typed) *> ZIO.foreach(typed)(slugOf)
+
+  private def slugOf(typed: String): IO[CliError, ClubSlug] =
+    ZIO.fromEither(TypedName.club(typed)).mapError(CliError(_, 2))
+
+  private def refuseBlank(option: String, slugs: List[String]): IO[CliError, Unit] = {
     val (blank, named) = slugs.partition(_.trim.isEmpty)
     val message =
       if (named.isEmpty) { s"$option names no club; pass a slug, or leave $option out" }
@@ -94,19 +102,18 @@ object ClubResolver {
   }
 
   // Labels are the normalised name rather than the text as typed, so a `--club Team-Alpha` reads back the way every
-  // other mention of the club does. Trimmed here, since `ClubSlug.normalise` only lowercases.
-  private def bySlug(raw: String): ClubTarget = {
-    val slug = ClubSlug(raw.trim)
-    ClubTarget(ClubQuery.BySlug(slug), ClubSlug.unwrap(slug))
-  }
+  // other mention of the club does.
+  private def bySlug(slug: ClubSlug): ClubTarget = ClubTarget(ClubQuery.BySlug(slug), ClubSlug.unwrap(slug))
 
   // A pointer that knows its club's id targets by id and keeps the stored slug as the label; one that doesn't is
   // nothing more than a name the user typed once.
   private def fromCurrent(raw: String): ClubTarget = {
     val ref = CurrentClubRef.parse(raw)
+    // Trimmed here, since `ClubSlug.normalise` only lowercases.
+    val slug = ClubSlug(ref.slug.trim)
     ref.clubIdOption match {
-      case Some(clubId) => ClubTarget(ClubQuery.ById(clubId), ClubSlug.unwrap(ClubSlug(ref.slug.trim)))
-      case None         => bySlug(ref.slug)
+      case Some(clubId) => ClubTarget(ClubQuery.ById(clubId), ClubSlug.unwrap(slug))
+      case None         => bySlug(slug)
     }
   }
 
@@ -115,8 +122,8 @@ object ClubResolver {
     choice: ClubsChoice,
     currentClubOption: Option[String]
   ): Task[NonEmptyChunk[ClubTarget]] =
-    refuseBlank("--club", choice.slugs) *> {
-      (choice.clubIdOption, NonEmptyChunk.fromIterableOption(choice.slugs)) match {
+    slugs("--club", choice.slugs).flatMap { read =>
+      (choice.clubIdOption, NonEmptyChunk.fromIterableOption(read)) match {
         case (Some(_), _) if choice.all    => ZIO.fail(CliError(ClubIdAllError, 2))
         case (Some(_), Some(_))            => ZIO.fail(CliError(ClubIdError, 2))
         case (Some(clubId), None)          => ZIO.succeed(NonEmptyChunk.single(ClubTarget.byId(ClubId(clubId))))

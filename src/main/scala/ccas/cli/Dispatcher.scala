@@ -246,11 +246,12 @@ object Dispatcher {
 
     case add: CliCommand.BlacklistAdd =>
       for {
-        target <- resolveClub(add.club, currentClubOption)
+        usernames <- ZIO.foreach(add.usernames)(playerNamed)
+        target    <- resolveClub(add.club, currentClubOption)
         (resolved, blacklisted) <- actOnClub(wiring, currentClubOption, target) { chosen =>
           api.postJson[CreateBlacklistRequest, ClubResult[List[String]]](
             path = "/api/blacklist",
-            body = CreateBlacklistRequest(chosen.query, add.usernames.map(Username(_)), add.reason, add.months)
+            body = CreateBlacklistRequest(chosen.query, usernames, add.reason, add.months)
           )
         }
         _ <- Console.printLine(s"blacklisted ${blacklisted.mkString(", ")} for ${ClubSlug.unwrap(resolved.slug)}").orDie
@@ -268,11 +269,12 @@ object Dispatcher {
       } yield 0
 
     case remove: CliCommand.BlacklistRemove =>
-      val username = remove.username
       for {
-        target <- resolveClub(remove.club, currentClubOption)
+        username <- playerNamed(remove.username)
+        target   <- resolveClub(remove.club, currentClubOption)
+        segment = CcasApiClient.pathSegment(Username.unwrap(username))
         (resolved, removed) <- actOnClub(wiring, currentClubOption, target) { chosen =>
-          api.deleteJson[ClubResult[Boolean]](s"/api/blacklist/$username?${ClubRequest.queryString(chosen.query)}")
+          api.deleteJson[ClubResult[Boolean]](s"/api/blacklist/$segment?${ClubRequest.queryString(chosen.query)}")
         }
         name = ClubSlug.unwrap(resolved.slug)
         _ <- Console.printLine(
@@ -800,6 +802,9 @@ object Dispatcher {
   private def resolveClub(club: ClubChoice, currentClubOption: Option[String]): IO[CliError, ClubTarget] =
     ClubResolver.single(club, currentClubOption)
 
+  private def playerNamed(typed: String): IO[CliError, Username] =
+    ZIO.fromEither(TypedName.player(typed)).mapError(CliError(_, 2))
+
   private def resolveClubs(
     api: CcasApiClient,
     clubs: ClubsChoice,
@@ -870,20 +875,22 @@ object Dispatcher {
     interactiveConfirm: Boolean
   ): Task[Int] = {
     val criteriaName = recruit.scouting.criteriaNameOption.getOrElse(RecruitmentAlias.Default)
-    def submit(target: ClubTarget, confirmedCriteriaIdOption: Option[Long]): Task[Int] =
-      submitRecruit(
-        wiring,
-        api,
-        follower,
-        recruit,
-        currentClubOption,
-        interactiveConfirm,
-        target,
-        confirmedCriteriaIdOption
-      )
     for {
-      _          <- ClubResolver.refuseBlank("--source-clubs", recruit.scouting.sourceClubs)
-      clubTarget <- resolveClub(recruit.club, currentClubOption)
+      sourceClubs <- ClubResolver.slugs("--source-clubs", recruit.scouting.sourceClubs)
+      clubTarget  <- resolveClub(recruit.club, currentClubOption)
+      options = recruitmentOptions(recruit.scouting, sourceClubs)
+      submit = (target: ClubTarget, confirmedCriteriaIdOption: Option[Long]) =>
+        submitRecruit(
+          wiring,
+          api,
+          follower,
+          options,
+          recruit.stdout,
+          currentClubOption,
+          interactiveConfirm,
+          target,
+          confirmedCriteriaIdOption
+        )
       code <-
         if (interactiveConfirm) {
           // An older server answers no criteria id; the run then logs its full recap, as one that confirmed nothing.
@@ -919,7 +926,8 @@ object Dispatcher {
     wiring: CliWiring,
     api: CcasApiClient,
     follower: JobFollower,
-    recruit: CliCommand.Recruit,
+    options: RecruitmentOptions,
+    stdout: Boolean,
     currentClubOption: Option[String],
     interactiveConfirm: Boolean,
     target: ClubTarget,
@@ -931,14 +939,14 @@ object Dispatcher {
           path = "/api/jobs/recruitment",
           body = RecruitmentRequest(
             club = chosen.query,
-            options = recruitmentOptions(recruit.scouting),
-            autoConfirm = Option.when(!recruit.stdout)(false),
+            options = options,
+            autoConfirm = Option.when(!stdout)(false),
             confirmedCriteriaIdOption = confirmedCriteriaIdOption
           )
         )
       }
       _    <- noteResolutions(wiring, currentClubOption, target, List(jobOutcome(result)))
-      code <- handleRecruitResult(follower, api, result, recruit.stdout, interactiveConfirm)
+      code <- handleRecruitResult(follower, api, result, stdout, interactiveConfirm)
     } yield code
 
   // Deliver a completed scout's result per mode. The two that aren't interactive route the job log to stderr so stdout
@@ -1075,13 +1083,13 @@ object Dispatcher {
         "Any unconfirmed candidates stay deferred and resurface on the next run."
     ).orDie
 
-  private def recruitmentOptions(scouting: CliCommand.Scouting): RecruitmentOptions =
+  private def recruitmentOptions(scouting: CliCommand.Scouting, sourceClubs: List[ClubSlug]): RecruitmentOptions =
     RecruitmentOptions(
       alias = scouting.criteriaNameOption,
       target = scouting.target,
       cumulative = flag(scouting.cumulative),
       lookbackHours = scouting.lookbackHours,
-      sourceClubs = Option.when(scouting.sourceClubs.nonEmpty)(scouting.sourceClubs.map(ClubSlug(_))),
+      sourceClubs = Option.when(sourceClubs.nonEmpty)(sourceClubs),
       timeLimitMinutes = scouting.timeLimitMinutes,
       explore = scouting.explore
     )
@@ -1117,7 +1125,7 @@ object Dispatcher {
     currentClubOption: Option[String]
   ): Task[Int] = {
     val scouting = recruit.scouting
-    val covered = if (recruitmentOptions(scouting).lookbackOption.isDefined) {
+    val covered = if (scouting.coversPeriod) {
       s"in that period${RecruitmentCriteriaApp.under(scouting.criteriaNameOption)}"
     } else { "for that run" }
     for {

@@ -17,7 +17,7 @@ Options:
                    already running
   --no-progress    Don't render progress bars while following the job (plain log
                    lines only)
-  --club <slug>    Club slug (URL name); falls back to the current club (set
+  --club <slug>    Club slug or page URL; falls back to the current club (set
                    with 'ccas use-club')
   --club-id <id>   Chess.com club id to target instead of a name (settles a name
                    several clubs have held)

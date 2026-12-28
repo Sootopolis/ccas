@@ -163,6 +163,24 @@ object TestRecruitConfirm extends ZIOSpecDefault {
         !out.contains("Run with these criteria?")
       )
     },
+    test("source clubs given as their pages' addresses are sent as slugs, confirmed or not") {
+      val pasted = recruit.copy(scouting =
+        recruit.scouting.copy(sourceClubs = List("team-beta", "https://www.chess.com/club/Devon-Chess"))
+      )
+      for {
+        _     <- TestConsole.feedLines("y")
+        asked <- Ref.make(0)
+        sent  <- Ref.make(List.empty[RecruitmentRequest])
+        routes = Routes(criteriaRoute(ClubResolution.Known(alpha), asked), recruitSubmit(sent))
+        wiring <- TempWiring(routes)
+        api    <- FakeCcasServer.api(routes)
+        follower = JobFollower(api, 1.minute, 1.milli, 3, showProgress = false, wiring.recentJobsFile)
+        _         <- Dispatcher.scout(wiring, api, follower, pasted, None, None, interactiveConfirm = true)
+        _         <- Dispatcher.dispatch(wiring)(pasted, None, FakeCcasServer.Url)
+        submitted <- sent.get
+        slugs = Some(List(ClubSlug("team-beta"), ClubSlug("devon-chess")))
+      } yield assertTrue(submitted.map(_.options.sourceClubs) == List(slugs, slugs))
+    },
     test("the invite prompt names the club the candidates are invited to") {
       for {
         prompted <- invitePrompt(found = List("alice"), earlier = Nil, answer = "n")

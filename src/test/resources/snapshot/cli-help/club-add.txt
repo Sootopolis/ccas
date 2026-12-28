@@ -3,7 +3,7 @@ Usage: ccas club add [options] [<slug>]
 Manage a club, asking first when run on a terminal
 
 Arguments:
-  [<slug>]  Club slug (URL name) to start managing
+  [<slug>]  Club slug or page URL to start managing
 
 Options:
   --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)

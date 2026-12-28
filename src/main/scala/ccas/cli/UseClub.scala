@@ -13,9 +13,10 @@ import ccas.utils.errors.safeMessage
 /** `ccas use-club [slug] [--clear]` — a per-machine pointer at the club that commands target when they omit `--club`.
   *
   * Three modes, chosen by the arguments: no slug prints the current club (the only read path for a value that is
-  * otherwise write-only, and which nothing else in the CLI ever echoes); `--clear` drops it; a slug sets it.
+  * otherwise write-only, and which nothing else in the CLI ever echoes); `--clear` drops it; a slug, or its page's
+  * address, sets it.
   *
-  * The config write is the command's identity and always succeeds — it works with the server down, which is why this
+  * The config write is the command's identity and lands for any slug — it works with the server down, which is why this
   * stays a top-level local command rather than a `ServerCommand` under `club`. On a *set*, and only when a server is
   * reachable within a short timeout, it additionally asks which club the name reaches — as `club show` does — so the
   * pointer can hold that club's id and current name, and fetches the live managed set to refresh the completion cache
@@ -61,20 +62,16 @@ object UseClub {
           .foldZIO(saveFailed("clear current club"), _ => cleared(CurrentClubRef.parse(s).slug))
     }
 
-  private def setCurrent(wiring: CliWiring, slug: String, server: String): UIO[ExitCode] = {
-    // Trim before storing: a slug never has surrounding whitespace, and `ClubSlug.normalise` only lowercases (no trim),
-    // so a padded value would otherwise persist and later reach the API path verbatim.
-    val s = slug.trim
-    if (s.isEmpty) { usageError("club slug must not be blank") }
-    else {
-      // Write first, unconditionally: the local pointer is the guaranteed effect and must land even offline. It goes in
-      // slug-only (no id yet); the verification that follows refreshes the cache, refines the advisory note, and — when
-      // the server names the club — upgrades the pointer to the rename-proof `<id>:<slug>` form.
-      ConfigWriter
-        .setCurrentClub(wiring.configFile, None, s)
-        .foldZIO(saveFailed("save current club"), _ => verifyThenConfirm(wiring, s, server))
-    }
-  }
+  private def setCurrent(wiring: CliWiring, typed: String, server: String): UIO[ExitCode] =
+    TypedName.club(typed).fold(usageError, slug => store(wiring, ClubSlug.unwrap(slug), server))
+
+  private def store(wiring: CliWiring, slug: String, server: String): UIO[ExitCode] =
+    // Write first, unconditionally: the local pointer is the guaranteed effect and must land even offline. It goes in
+    // slug-only (no id yet); the verification that follows refreshes the cache, refines the advisory note, and — when
+    // the server names the club — upgrades the pointer to the rename-proof `<id>:<slug>` form.
+    ConfigWriter
+      .setCurrentClub(wiring.configFile, None, slug)
+      .foldZIO(saveFailed("save current club"), _ => verifyThenConfirm(wiring, slug, server))
 
   private def verifyThenConfirm(wiring: CliWiring, slug: String, server: String): UIO[ExitCode] =
     for {

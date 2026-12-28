@@ -3,7 +3,7 @@ Usage: ccas club remove [options] [<slug>]
 Remove a club from the ones you manage
 
 Arguments:
-  [<slug>]  Club slug (URL name) to stop managing
+  [<slug>]  Club slug or page URL to stop managing
 
 Options:
   --server <url>  Base URL of the ccas server (default http://127.0.0.1:8080)

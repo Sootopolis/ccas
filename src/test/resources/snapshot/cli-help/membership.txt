@@ -8,8 +8,8 @@ Options:
   --since <date>  Report who joined, left or changed from this date on, instead
                   of since the last report (ISO-8601 date or instant)
   --until <date>  End of the date window (default now; requires --since)
-  --club <slugs>  Comma-separated club slugs; falls back to the current club
-                  (set with 'ccas use-club')
+  --club <slugs>  Comma-separated club slugs or page URLs; falls back to the
+                  current club (set with 'ccas use-club')
   --club-id <id>  Chess.com club id to target instead of a name (settles a name
                   several clubs have held)
   --all           Run for every managed club instead of the current one (not

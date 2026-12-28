@@ -12,8 +12,8 @@ Options:
                            ones
   --refresh-min-hours <n>  Refresh as --refresh does, but skip a match seen
                            within the last N hours
-  --club <slugs>           Comma-separated club slugs; falls back to the current
-                           club (set with 'ccas use-club')
+  --club <slugs>           Comma-separated club slugs or page URLs; falls back
+                           to the current club (set with 'ccas use-club')
   --club-id <id>           Chess.com club id to target instead of a name
                            (settles a name several clubs have held)
   --all                    Run for every managed club instead of the current one
