@@ -126,6 +126,47 @@ object TestMain extends ZIOSpecDefault {
         rans.forall(ran => ran.code == ExitCode(2) && ran.asked.isEmpty),
         err == refusals.map((_, message) => message).toVector
       )
+    },
+    test("a blank username exits 2 and sends nothing") {
+      ZIO
+        .foreach(List(List("blacklist", "add", "alice", ""), List("blacklist", "remove", " ")))(runWords)
+        .map { rans =>
+          assertTrue(
+            rans.forall { ran =>
+              ran.code == ExitCode(2) && ran.asked.isEmpty && ran.err.endsWith("error: username must not be blank\n")
+            }
+          )
+        }
+    },
+    test("an address of the wrong kind of page exits 2 and sends nothing") {
+      val player  = "https://www.chess.com/member/alice"
+      val club    = "https://www.chess.com/club/team-beta"
+      val notClub = s"error: '$player' is a player's page, not a club's, which is https://www.chess.com/club/<slug>"
+      val notAlice =
+        s"error: '$club' is a club's page, not a player's, which is https://www.chess.com/member/<username>"
+      val refusals = List(
+        s"membership --detach --club team-alpha,$player"      -> notClub,
+        s"recruit --club team-alpha --source-clubs x,$player" -> notClub,
+        s"club add $player"                                   -> notClub,
+        s"blacklist add alice $club"                          -> notAlice,
+        s"blacklist remove $club"                             -> notAlice
+      )
+      ZIO.foreach(refusals)((line, message) => run(line).map(_ -> message)).map { rans =>
+        assertTrue(
+          rans.forall((ran, message) => ran.code == ExitCode(2) && ran.asked.isEmpty && ran.err.endsWith(s"$message\n"))
+        )
+      }
+    },
+    // It would otherwise be stored as the current club, since a set refuses no slug.
+    test("use-club given an address that is no club's leaves the current club alone") {
+      run("use-club https://www.chess.com/club/matches/1650919").map { ran =>
+        assertTrue(
+          ran.code == ExitCode(2),
+          ran.asked.isEmpty,
+          !ran.wroteConfig,
+          ran.err.contains("is neither a club's slug nor a club's own page")
+        )
+      }
     }
   )
 }

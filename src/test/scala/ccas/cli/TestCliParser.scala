@@ -724,7 +724,7 @@ object TestCliParser extends ZIOSpecDefault {
     // first child (add), whose `--months` help "Auto-expire" must be absent here.
     test("blacklist remove --help renders remove, not the first child") {
       helpText("blacklist", "remove", "--help").map { t =>
-        assertTrue(t.exists(s => s.contains("Username to remove") && !s.contains("Auto-expire")))
+        assertTrue(t.exists(s => s.contains("Username or profile URL to remove") && !s.contains("Auto-expire")))
       }
     }
   )

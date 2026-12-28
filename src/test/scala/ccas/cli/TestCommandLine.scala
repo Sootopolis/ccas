@@ -169,7 +169,7 @@ object TestCommandLine extends ZIOSpecDefault {
       } yield assertTrue(
         membership.exists(_.contains("syncs the club's members")),
         short == membership,
-        add.exists(_.contains("Username(s) to blacklist")),
+        add.exists(_.contains("Username(s) or profile URL(s) to blacklist")),
         mistyped.exists(_.contains("List only the N most recent jobs")),
         set.isDefined,
         asValue == membership,

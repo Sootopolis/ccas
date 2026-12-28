@@ -20,14 +20,15 @@ Options:
   --lookback-hours <n>      Count or list earlier invites as --cumulative does,
                             but from runs started in the last N hours (at most
                             168)
-  --source-clubs <slugs>    Comma-separated club slugs to scout for candidates
+  --source-clubs <slugs>    Comma-separated club slugs or page URLs to scout for
+                            candidates
   --time-limit-minutes <n>  Stop scouting after roughly N minutes (at most, and
                             by default, 30)
   --explore                 Scout players from clubs beyond the listed source
                             clubs (the default)
   --no-explore              Restrict scouting to the given source clubs only
-  --club <slug>             Club slug (URL name); falls back to the current club
-                            (set with 'ccas use-club')
+  --club <slug>             Club slug or page URL; falls back to the current
+                            club (set with 'ccas use-club')
   --club-id <id>            Chess.com club id to target instead of a name
                             (settles a name several clubs have held)
   --stdout                  Print invited usernames (bare, newline-separated) to

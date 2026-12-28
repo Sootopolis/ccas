@@ -146,10 +146,10 @@ private[cli] object CriteriaPrompts {
       case items => Right(items)
     }
 
-  /** Clubs shown and taken by slug, or as `#<id>`, the form a club the server can't name is shown in. */
+  /** Clubs shown by slug, or as `#<id>` where the server can't name one, and taken in either form or by page URL. */
   private def promptClubs(label: String, current: List[ClubId], clubs: ClubNames): Task[List[ClubId]] =
     ZIO.foreachPar(current)(clubs.name).withParallelism(LookupParallelism).flatMap { shown =>
-      ask(s"$label [${shown.mkString(",")}] (comma-separated slugs or #ids, Enter=keep, - =empty): ") {
+      ask(s"$label [${shown.mkString(",")}] (comma-separated slugs, page URLs or #ids, Enter=keep, - =empty): ") {
         case ""    => ZIO.right(current)
         case "-"   => ZIO.right(Nil)
         case typed => commaSeparated(typed).fold(ZIO.left(_), clubsNamed(_, clubs))
@@ -165,8 +165,8 @@ private[cli] object CriteriaPrompts {
       }
     }
 
-  // `#<id>` is the club's identity and needs no server. Anything else is a slug, found through it, digits included,
-  // since a slug can be all digits.
+  // `#<id>` is the club's identity and needs no server. Anything else is a slug or its page's address, found
+  // through it, digits included, since a slug can be all digits.
   private def club(typed: String, clubs: ClubNames): Task[Either[String, Reached]] =
     if (typed.startsWith("#")) {
       ZIO.succeed(
@@ -174,7 +174,5 @@ private[cli] object CriteriaPrompts {
           s"'$typed' is not a club id"
         )
       )
-    } else {
-      clubs.find(ClubSlug(typed))
-    }
+    } else { TypedName.club(typed).fold(ZIO.left(_), clubs.find) }
 }

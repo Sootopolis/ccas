@@ -85,6 +85,9 @@ object CliCommand {
     explore: Option[Boolean]
   ) {
 
+    /** Whether earlier invites count or are listed too, from a period either option gives. */
+    def coversPeriod: Boolean = cumulative || lookbackHours.isDefined
+
     /** The options given that `--report` reads too, to pick what it covers. */
     def coverage: List[String] = optionsGiven(
       "--criteria"       -> criteriaNameOption.isDefined,
@@ -269,9 +272,9 @@ object CliCommand {
   // Single-club target. Absent → Dispatcher falls back to the config's `current_club`.
   private val clubOpt: Options[Option[String]] =
     Options.text("club").withPseudoName("slug").optional ??
-      "Club slug (URL name); falls back to the current club (set with 'ccas use-club')"
+      "Club slug or page URL; falls back to the current club (set with 'ccas use-club')"
 
-  // A blank slug is kept, a trailing one included (hence the -1), for `ClubResolver.refuseBlank` to refuse: dropped
+  // A blank slug is kept, a trailing one included (hence the -1), for `ClubResolver.slugs` to refuse: dropped
   // here, `--club ""` would read as no `--club` at all (#568).
   private def slugs(listOption: Option[String]): List[String] =
     listOption.fold(List.empty[String])(_.split(",", -1).toList.map(_.trim))
@@ -279,7 +282,7 @@ object CliCommand {
   // Multi-club target: comma-separated slugs. Absent (and without --all) → Dispatcher falls back to `current_club`.
   private val clubsOpt: Options[List[String]] =
     (Options.text("club").withPseudoName("slugs").optional ??
-      "Comma-separated club slugs; falls back to the current club (set with 'ccas use-club')").map(slugs)
+      "Comma-separated club slugs or page URLs; falls back to the current club (set with 'ccas use-club')").map(slugs)
 
   private val allOpt: Options[Boolean] =
     Options.boolean("all") ?? "Run for every managed club instead of the current one (not with --club or --club-id)"
@@ -381,7 +384,7 @@ object CliCommand {
     Command(
       name = "use-club",
       options = Options.boolean("clear") ?? "Clear the current club instead of setting one",
-      args = (Args.text("slug") ?? "Club slug (URL name) to set as the current club; omit to print the current one")
+      args = (Args.text("slug") ?? "Club slug or page URL to set as the current club; omit to print the current one")
         .atMost(1)
         .map(_.headOption)
     ).withHelp("Show, set, or clear the current club used by commands that omit --club")
@@ -418,7 +421,7 @@ object CliCommand {
 
   private val sourceClubsOpt: Options[List[String]] =
     (Options.text("source-clubs").withPseudoName("slugs").optional ??
-      "Comma-separated club slugs to scout for candidates").map(slugs)
+      "Comma-separated club slugs or page URLs to scout for candidates").map(slugs)
 
   private def recruit(default: String): Command[CliCommand] =
     Command(
@@ -563,7 +566,7 @@ object CliCommand {
       options = serverOpt(default) ++
         (Options.text("reason").optional ?? "Reason recorded with the blacklist entry") ++
         (intOptAtLeast("months", 1) ?? "Auto-expire the entry after N months") ++ clubChoiceOpt,
-      args = Args.text("username").repeat1 ?? "Username(s) to blacklist"
+      args = Args.text("username").repeat1 ?? "Username(s) or profile URL(s) to blacklist"
     ).withHelp("Blacklist one or more usernames for a club")
       .map { case ((server, reason, months, club), usernames) =>
         BlacklistAdd(server = server, club = club, usernames = usernames, reason = reason, months = months)
@@ -578,7 +581,7 @@ object CliCommand {
     Command(
       name = "remove",
       options = serverOpt(default) ++ clubChoiceOpt,
-      args = Args.text("username") ?? "Username to remove"
+      args = Args.text("username") ?? "Username or profile URL to remove"
     ).withHelp("Remove a username from a club's blacklist")
       .map { case ((server, club), username) => BlacklistRemove(server, club, username) }
 
@@ -614,7 +617,9 @@ object CliCommand {
           (Options.text("misfire").withPseudoName("policy").optional ?? s"Cron misfire policy: $misfirePolicies"))
           .as(Trigger.apply) ++
         ((Options.text("club").withPseudoName("slug").optional ??
-          "Club slug the job targets (when the kind needs one)") ++ clubIdOpt).as(ClubChoice.apply) ++
+          "Slug or page URL of the club the job targets (when the kind needs one)") ++ clubIdOpt).as(
+          ClubChoice.apply
+        ) ++
         (Options.text("params").withPseudoName("json").optional ??
           "Options as JSON, e.g. '{\"refresh\":true}' (History)")
     ).withHelp("Create a scheduled job (interval via --interval-hours, or wall-clock via --cron)")
@@ -641,7 +646,7 @@ object CliCommand {
     Command(
       name = "add",
       options = serverOpt(default) ++ clubIdOpt,
-      args = (Args.text("slug") ?? "Club slug (URL name) to start managing").atMost(1).map(_.headOption)
+      args = (Args.text("slug") ?? "Club slug or page URL to start managing").atMost(1).map(_.headOption)
     ).withHelp("Manage a club, asking first when run on a terminal")
       .map { case ((server, clubIdOption), slugOption) => ClubsAdd(server, slugOption, clubIdOption) }
 
@@ -649,7 +654,7 @@ object CliCommand {
     Command(
       name = "remove",
       options = serverOpt(default) ++ clubIdOpt,
-      args = (Args.text("slug") ?? "Club slug (URL name) to stop managing").atMost(1).map(_.headOption)
+      args = (Args.text("slug") ?? "Club slug or page URL to stop managing").atMost(1).map(_.headOption)
     ).withHelp("Remove a club from the ones you manage")
       .map { case ((server, clubIdOption), slugOption) => ClubsRemove(server, slugOption, clubIdOption) }
 
@@ -662,7 +667,7 @@ object CliCommand {
     Command(
       name = "show",
       options = serverOpt(default) ++ clubIdOpt,
-      args = (Args.text("slug") ?? "Club slug (URL name) to look up").atMost(1).map(_.headOption)
+      args = (Args.text("slug") ?? "Club slug or page URL to look up").atMost(1).map(_.headOption)
     ).withHelp("Show which club a name or id reaches, without acting on it")
       .map { case ((server, clubIdOption), slugOption) => ClubsShow(server, slugOption, clubIdOption) }
 
@@ -676,7 +681,7 @@ object CliCommand {
   // Not `clubsOpt`: left out, this one means every known club, never the current one.
   private val knownClubsOpt: Options[List[String]] =
     (Options.text("club").withPseudoName("slugs").optional ??
-      "Comma-separated club slugs to refresh (default: every known club)").map(slugs)
+      "Comma-separated club slugs or page URLs to refresh (default: every known club)").map(slugs)
 
   private def adminClubData(default: String): Command[CliCommand] =
     Command(

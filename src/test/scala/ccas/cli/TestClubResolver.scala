@@ -246,6 +246,47 @@ object TestClubResolver extends ZIOSpecDefault {
         withAll.left.exists(refuses(ClubResolver.ClubIdAllError))
       )
     },
+    // Pasted from a browser (#750). `TestTypedName` has the forms an address takes.
+    test("a club can be given as its page's address, alone, in a list or as an operand") {
+      val address = "https://www.chess.com/club/Team-A"
+      val teamA   = ClubTarget(ClubQuery.BySlug(ClubSlug("team-a")), "team-a")
+      val teamB   = ClubTarget(ClubQuery.BySlug(ClubSlug("team-b")), "team-b")
+      for {
+        single  <- ClubResolver.single(ClubChoice(Some(address), None), None)
+        named   <- ClubResolver.named(explicit = List("team-b", address), clubIdOption = None)
+        operand <- ClubResolver.operand(slugOption = Some(address), clubIdOption = None)
+        multi <- ClubResolver.multi(
+          fetchManaged = mustNotFetch,
+          choice = ClubsChoice(List(address, "team-b"), None, all = false),
+          currentClubOption = None
+        )
+      } yield assertTrue(
+        single == teamA,
+        named.map(_.toList).contains(List(teamB, teamA)),
+        operand == teamA,
+        multi.toList == List(teamA, teamB)
+      )
+    },
+    test("an address of something else is a usage error, and one in a list refuses the whole list") {
+      val player     = "https://www.chess.com/member/alice"
+      val refusal    = s"'$player' is a player's page, not a club's, which is https://www.chess.com/club/<slug>"
+      val oneOfThree = List("team-a", player, "team-b")
+      for {
+        single  <- ClubResolver.single(ClubChoice(Some(player), None), Some("current")).either
+        named   <- ClubResolver.named(explicit = oneOfThree, clubIdOption = None).either
+        operand <- ClubResolver.operand(slugOption = Some(player), clubIdOption = None).either
+        multi <- ClubResolver.multi(
+          fetchManaged = mustNotFetch,
+          choice = ClubsChoice(oneOfThree, None, all = false),
+          currentClubOption = Some("current")
+        ).either
+      } yield assertTrue(
+        single.left.exists(refuses(refusal)),
+        named.left.exists(refuses(refusal)),
+        operand.left.exists(refuses(refusal)),
+        multi.left.exists(refuses(refusal))
+      )
+    },
     // `schedule add` takes a club only for the kinds that run against one, so no club is an answer, not a usage error.
     test("optional: names a club by --club or --club-id, and nothing at all is no club rather than current_club") {
       for {

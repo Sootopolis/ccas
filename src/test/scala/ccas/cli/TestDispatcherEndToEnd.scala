@@ -13,10 +13,10 @@ import zio.test.{assertTrue, Spec, TestAspect, TestConsole, ZIOSpecDefault}
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.apps.stats.{StatsAnswer, StatsCoverage, StatsReport}
 import ccas.analysis.apps.stats.StatsUtils.{MemberContribution, PlayerBoardStats}
-import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId}
+import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.server.jobs.JobOptions.{ClubDataOptions, MatchRefOptions, MembershipOptions}
 import ccas.server.routes.{ClubRequest, ClubResult}
-import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
+import ccas.server.routes.BlacklistRoutes.{BlacklistEntryResponse, CreateBlacklistRequest}
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{ClubDataRequest, ClubJobResult, JobResult, MatchRefRequest, MembershipRequest}
 import ccas.server.routes.ManagedClubRoutes.{ManagedClubResponse, MarkManagedRequest}
@@ -62,6 +62,22 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     Method.GET / "api" / "blacklist" -> handler { (req: Request) =>
       val entries = resolution.runnable.toOption.map(_ => List.empty[BlacklistEntryResponse])
       paramsNaming(req).map(onlyFor(asked, FakeCcasServer.json(ClubResult(asked.describe, resolution, entries))))
+    }
+
+  // Answers with the usernames it was sent, as the server does for players who haven't been renamed.
+  private val blacklistAdd: Route[Any, Nothing] =
+    Method.POST / "api" / "blacklist" -> handler { (req: Request) =>
+      req.body.asString.orDie.map(_.fromJson[CreateBlacklistRequest].toOption).map { bodyOption =>
+        val names = bodyOption.map(_.usernames.map(Username.unwrap))
+        val added = FakeCcasServer.json(ClubResult(byAlphaName.describe, ClubResolution.Known(alpha), names))
+        onlyFor(byAlphaName, added)(bodyOption.map(_.club))
+      }
+    }
+
+  private def blacklistRemove(username: String): Route[Any, Nothing] =
+    Method.DELETE / "api" / "blacklist" / string("username") -> handler { (asked: String, req: Request) =>
+      val removed = FakeCcasServer.json(ClubResult(byAlphaName.describe, ClubResolution.Known(alpha), Some(true)))
+      paramsNaming(req).map(queryOption => onlyFor(byAlphaName, removed)(queryOption.filter(_ => asked == username)))
     }
 
   private def clubAdd(asked: ClubQuery, resolution: ClubResolution): Route[Any, Nothing] =
@@ -378,6 +394,36 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
         )
       }
     ),
+    test("blacklist add and remove send the username a profile's address names") {
+      val club = ClubChoice(slugOption = Some("team-alpha"), clubIdOption = None)
+      val add = CliCommand.BlacklistAdd(
+        server = FakeCcasServer.Url,
+        club = club,
+        usernames = List("alice", "https://www.chess.com/member/Bob"),
+        reason = None,
+        months = None
+      )
+      val remove = CliCommand.BlacklistRemove(FakeCcasServer.Url, club, "https://www.chess.com/member/Bob")
+      for {
+        wiring  <- TempWiring(Routes(blacklistAdd, blacklistRemove("bob"), managedClubs(Nil)))
+        added   <- run(wiring, None, add)
+        removed <- run(wiring, None, remove)
+      } yield assertTrue(
+        added.code == ExitCode.success,
+        added.out == Vector("blacklisted alice, bob for team-alpha\n"),
+        removed.code == ExitCode.success,
+        removed.out.lastOption.contains("removed bob from team-alpha blacklist\n")
+      )
+    },
+    // The query would otherwise swallow the club, and the server refuse the request for naming none.
+    test("blacklist remove sends a name holding a ? whole") {
+      val club   = ClubChoice(slugOption = Some("team-alpha"), clubIdOption = None)
+      val remove = CliCommand.BlacklistRemove(FakeCcasServer.Url, club, "alice?tab=games")
+      for {
+        wiring  <- TempWiring(Routes(blacklistRemove("alice?tab=games"), managedClubs(Nil)))
+        removed <- run(wiring, None, remove)
+      } yield assertTrue(removed.code == ExitCode.success)
+    },
     test("membership sends its dates") {
       val dated   = membership.copy(window = CliCommand.DateWindow(Some("2026-11-01"), Some("2026-12-01")))
       val options = MembershipOptions(since = dated.window.since, until = dated.window.until)
