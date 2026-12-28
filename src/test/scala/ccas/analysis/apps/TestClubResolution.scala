@@ -3,19 +3,26 @@ package ccas.analysis.apps
 import java.time.{Instant, LocalDateTime, ZoneOffset}
 
 import zio.ZIO
+import zio.http.{handler, string, Method, Request, Response, Routes, Status}
 import zio.json.{DecoderOps, EncoderOps}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, fakeChessComClient}
+import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
+  apiClubJson,
+  fakeChessComClient,
+  fakeChessComClientFailing,
+  pathRecordingClient
+}
 import ccas.analysis.tables.{Club, Tables}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.routes.ClubRequest
 import ccas.utils.client.{ChessComClient, TestChessComClientSupport}
+import ccas.utils.errors.BadGatewayException
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 /** Resolution of the club a job is addressed to: classify it by id, current name or former name ([[resolveSuite]]),
-  * then let Chess.com settle a name local data only knows from history ([[adjudicateSuite]]). `runnable` and the wire
-  * round trip are pure.
+  * then let Chess.com settle a name local data only knows from history ([[adjudicateSuite]]), or find the club behind
+  * one it has never seen ([[findUnseenSuite]]). `runnable` and the wire round trip are pure.
   */
 object TestClubResolution extends ZIOSpecDefault {
 
@@ -35,7 +42,7 @@ object TestClubResolution extends ZIOSpecDefault {
     ClubResolution.resolveAndAdjudicate(client, query)
 
   override def spec: Spec[Any, Throwable] = suite("TestClubResolution")(
-    suite("against the database")(resolveSuite, adjudicateSuite)
+    suite("against the database")(resolveSuite, adjudicateSuite, findUnseenSuite)
       .provideShared(FreshSchemaLayer(schema = "test_club_resolution", onInit = Tables.ensureTables)) @@
       TestAspect.sequential,
     pureSuite
@@ -175,6 +182,39 @@ object TestClubResolution extends ZIOSpecDefault {
         persisted.exists(_.slug == ClubSlug("old-720"))
       )
     },
+    test("currentHolder gives the same answer without storing it, and none when the request fails") {
+      val club795        = club(795, "now-795")
+      val old: ClubQuery = ClubQuery.BySlug(ClubSlug("old-795"))
+      for {
+        _       <- Club.upsert(club795.copy(slug = ClubSlug("old-795")))
+        _       <- Club.upsert(club795)
+        local   <- ClubResolution.resolve(old)
+        client  <- fakeChessComClient(Map("club/old-795" -> apiClubJson(796, "old-795")))
+        found   <- ClubResolution.currentHolder(client, old, local)
+        stored  <- Club.selectId(ClubId(796))
+        failing <- fakeChessComClientFailing(Map.empty, _ => ZIO.succeed(true))
+        unasked <- ClubResolution.currentHolder(failing, old, local)
+        settled <- ClubResolution.adjudicate(client, local)
+      } yield assertTrue(
+        found.map(_.resolution).contains(settled),
+        found.exists(_.apiClub.clubId == ClubId(796)),
+        stored.isEmpty,
+        unasked.isEmpty
+      )
+    },
+    test("currentHolder asks about a name we know too, but never about a club known by its id") {
+      val known = ClubResolution.Known(NamedClub(ClubId(791), ClubSlug("name-791")))
+      for {
+        client <- fakeChessComClient(Map("club/name-791" -> apiClubJson(792, "name-791")))
+        byName <- ClubResolution.currentHolder(client, ClubQuery.BySlug(ClubSlug("name-791")), known)
+        byId   <- ClubResolution.currentHolder(client, ClubQuery.ById(ClubId(791)), known)
+        moved = ClubResolution.Moved(
+          club = NamedClub(ClubId(792), ClubSlug("name-791")),
+          requested = ClubSlug("name-791"),
+          previous = List(ClubRef(ClubId(791), None))
+        )
+      } yield assertTrue(byName.map(_.resolution).contains(moved), byId.isEmpty)
+    },
     test("an ambiguous name one of its former holders holds upstream is settled as Known") {
       for {
         _           <- seedContested(730, 731, "shared-730")
@@ -307,6 +347,72 @@ object TestClubResolution extends ZIOSpecDefault {
         client <- fakeChessComClient(Map("club/gone-820" -> apiClubJson(829, "gone-820")))
         byId   <- adjudicated(client, ClubQuery.ById(ClubId(820)))
       } yield assertTrue(byId == ClubResolution.Nameless(ClubId(820)))
+    }
+  ) @@ TestAspect.withLiveClock
+
+  private def notLocal(slug: String): ClubResolution = ClubResolution.NotLocal(ClubQuery.BySlug(ClubSlug(slug)))
+
+  private def findUnseenSuite = suite("findUnseen (upstream)")(
+    test("a name no club here has held is found as Known, and nothing is stored") {
+      for {
+        client      <- fakeChessComClient(Map("club/unseen-900" -> apiClubJson(900, "unseen-900")))
+        foundOption <- ClubResolution.findUnseen(client, notLocal("unseen-900"))
+        stored      <- Club.selectId(ClubId(900))
+      } yield assertTrue(
+        foundOption.map(_.resolution).contains(ClubResolution.Known(NamedClub(ClubId(900), ClubSlug("unseen-900")))),
+        foundOption.map(_.apiClub.name).contains("Test Club"),
+        stored.isEmpty
+      )
+    },
+    test("a name Chess.com answers under another one is Renamed, never Moved, since nobody here held it") {
+      for {
+        client      <- fakeChessComClient(Map("club/typed-910" -> apiClubJson(910, "canonical-910")))
+        foundOption <- ClubResolution.findUnseen(client, notLocal("typed-910"))
+        expected = ClubResolution.Renamed(NamedClub(ClubId(910), ClubSlug("canonical-910")), ClubSlug("typed-910"))
+      } yield assertTrue(foundOption.map(_.resolution).contains(expected))
+    },
+    test("a name Chess.com reports missing finds no club") {
+      for {
+        client      <- fakeChessComClient(Map.empty)
+        foundOption <- ClubResolution.findUnseen(client, notLocal("nobody-920"))
+      } yield assertTrue(foundOption.isEmpty)
+    },
+    test("a 500, an internal-error 404 or an unreadable answer fails, rather than reading as not found") {
+      val answers = Map(
+        "broken"     -> Response.status(Status.InternalServerError),
+        "internal"   -> Response.json(TestChessComClientSupport.internalErrorBody).copy(status = Status.NotFound),
+        "unreadable" -> Response.json("""{"not":"a club"}""")
+      )
+      val routes = Routes(
+        Method.GET / "pub" / "club" / string("club") -> handler((club: String, _: Request) => answers(club))
+      )
+      for {
+        client <- TestChessComClientSupport.fakeClient(routes)
+        results <- ZIO.foreach(answers.keys.toList.sorted) { slug =>
+          ClubResolution.findUnseen(client, notLocal(slug)).either
+        }
+        messages = results.collect { case Left(e: BadGatewayException) => e.getMessage }
+      } yield assertTrue(
+        messages.size == answers.size,
+        messages.head == "couldn't tell from Chess.com whether 'broken' is a club: HTTP 500 for: " +
+          "https://api.chess.com/pub/club/broken; nothing was added, try again later",
+        messages.last.contains("'unreadable' is a club: unreadable answer, ")
+      )
+    },
+    test("an id, a name with a slash, and a name already known here send no request") {
+      val asked = List(
+        ClubResolution.NotLocal(ClubQuery.ById(ClubId(930))),
+        notLocal("some-club/members"),
+        notLocal("https://www.chess.com/club/some-club"),
+        ClubResolution.Known(realNamed),
+        ClubResolution.Renamed(realNamed, ClubSlug("club-was")),
+        ClubResolution.Nameless(ClubId(930))
+      )
+      for {
+        (client, requests) <- pathRecordingClient(responses = Map.empty, failures = Set.empty)
+        found              <- ZIO.foreach(asked)(ClubResolution.findUnseen(client, _))
+        sent               <- requests.get
+      } yield assertTrue(found.flatten.isEmpty, sent.isEmpty)
     }
   ) @@ TestAspect.withLiveClock
 

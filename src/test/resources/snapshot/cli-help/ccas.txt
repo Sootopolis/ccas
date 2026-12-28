@@ -42,7 +42,7 @@ Commands:
   schedule add               Create a scheduled job (interval via
                              --interval-hours, or wall-clock via --cron)
   schedule remove            Delete a scheduled job by id
-  club add                   Mark a club as one you manage with CCAS
+  club add                   Manage a club, asking first when run on a terminal
   club remove                Remove a club from the ones you manage
   club list                  List the clubs you manage with CCAS
   club show                  Show which club a name or id reaches, without

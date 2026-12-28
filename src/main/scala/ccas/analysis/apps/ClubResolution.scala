@@ -2,14 +2,15 @@ package ccas.analysis.apps
 
 import java.sql.SQLException
 
-import zio.{RIO, ZIO}
+import zio.{RIO, Task, UIO, ZIO}
 import zio.json.{jsonDiscriminator, jsonField, jsonHintNames, DeriveJsonCodec, JsonCodec, SnakeCase}
 
 import ccas.analysis.tables.{Club, ClubName}
 import ccas.api.club.ApiClub
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
-import ccas.utils.client.ChessComClient
-import ccas.utils.errors.safeMessage
+import ccas.utils.client.{ChessComClient, HttpStatusException}
+import ccas.utils.errors.{safeMessage, BadGatewayException}
+import ccas.utils.json.JsonDecodingException
 import ccas.utils.sql.PostgresClient
 
 /** How a caller named the club it wants. The two are exclusive by construction: an id resolves rename-proof and a name
@@ -65,6 +66,11 @@ final case class ClubRef(clubId: ClubId, @jsonField("slug") slugOption: Option[C
 object ClubRef {
   def of(club: NamedClub): ClubRef = ClubRef(club.clubId, Some(club.slug))
 }
+
+/** The club Chess.com has under a name asked for, and how that name reaches it. Not stored by whoever found it, so it
+  * may be one that nothing here can act on by id yet.
+  */
+final case class UpstreamClub(resolution: ClubResolution, apiClub: ApiClub)
 
 /** How a club the CLI is targeting resolved: from local data ([[ClubResolution.resolve]]), then from Chess.com when
   * local data answered with history ([[ClubResolution.adjudicate]]). The lookup order and its rationale are in ADR
@@ -192,7 +198,8 @@ object ClubResolution {
     * answer stands (#254, #274).
     *
     * Every other case is returned untouched and fires no request: [[Known]] is already current, [[NotLocal]] is a name
-    * we have never seen, and a [[Nameless]] club was named by an id, which Chess.com cannot be asked about.
+    * we have never seen, which only [[findUnseen]] asks about, and a [[Nameless]] club was named by an id, which
+    * Chess.com cannot be asked about.
     *
     * A failed request degrades to the local answer: adjudication refines a usable answer rather than producing one, so
     * an unreachable Chess.com must not fail the submit. An outage stops the caller, as everywhere; a route keeps the
@@ -202,24 +209,80 @@ object ClubResolution {
     historical(resolution) match {
       case None => ZIO.succeed(resolution)
       case Some((requested, previous)) =>
-        ApiClub
-          .getOptional(client, requested)
+        askHolder(client, requested, previous)
           .flatMap {
-            case None => ZIO.succeed(resolution)
-            case Some(apiClub) =>
-              Club.upsert(Club.fromApi(apiClub)).as(fromHolder(apiClub, requested, previous))
+            case None           => ZIO.succeed(resolution)
+            case Some(upstream) => Club.upsert(Club.fromApi(upstream.apiClub)).as(upstream.resolution)
           }
-          .catchAll { e =>
-            ZIO.logWarning(s"  Upstream check for '$requested' failed, keeping the local answer: ${e.safeMessage}")
-              .as(resolution)
-          }
+          .catchAll(keepingLocal(requested, _).as(resolution))
     }
+
+  /** The question [[adjudicate]] asks, without storing the answer, and asked of a [[Known]] name as well: a club can
+    * have taken it since we last looked. `None` where the local answer stands, a failed request included. `query` is
+    * what `resolution` answered, since a club known by its id has no name to ask about.
+    */
+  def currentHolder(client: ChessComClient, query: ClubQuery, resolution: ClubResolution): UIO[Option[UpstreamClub]] = {
+    val askedOption = (query, resolution) match {
+      // Without its name here, which it has lost if another club turns out to hold it.
+      case (ClubQuery.BySlug(requested), Known(club)) => Some((requested, List(ClubRef(club.clubId, None))))
+      case _                                          => historical(resolution)
+    }
+    askedOption match {
+      case None => ZIO.none
+      case Some((requested, previous)) =>
+        askHolder(client, requested, previous).catchAll(keepingLocal(requested, _).as(None))
+    }
+  }
+
+  private def askHolder(
+    client: ChessComClient,
+    requested: ClubSlug,
+    previous: List[ClubRef]
+  ): Task[Option[UpstreamClub]] =
+    ApiClub
+      .getOptional(client, requested)
+      .map(_.map(apiClub => UpstreamClub(fromHolder(apiClub, requested, previous), apiClub)))
+
+  private def keepingLocal(requested: ClubSlug, error: Throwable): UIO[Unit] =
+    ZIO.logWarning(s"  Upstream check for '$requested' failed, keeping the local answer: ${error.safeMessage}")
 
   /** The answer a job that names a club acts on: local reach first, then Chess.com for a name only local history
     * knows. A route keeps the local answer through an outage as well, so it pairs the two in `ClubRequest.resolve`.
     */
   def resolveAndAdjudicate(client: ChessComClient, query: ClubQuery): RIO[PostgresClient, ClubResolution] =
     resolve(query).flatMap(adjudicate(client, _))
+
+  /** Asks Chess.com for the club behind a name no club here has held ([[NotLocal]]), storing nothing. `None` when it
+    * reports no such club, and for any other resolution, which sends no request. For bringing a club in and nothing
+    * else: elsewhere, refusing an unseen name is what stops a misspelt one acting on a stranger's club (ADR 0016).
+    *
+    * There is no local answer to fall back on, so a request that fails says so, as a [[BadGatewayException]], rather
+    * than reading as not found.
+    */
+  def findUnseen(client: ChessComClient, resolution: ClubResolution): Task[Option[UpstreamClub]] =
+    resolution match {
+      case NotLocal(ClubQuery.BySlug(requested)) =>
+        ApiClub
+          .getOptional(client, requested)
+          .mapBoth(
+            unanswered(requested, _),
+            _.map(apiClub => UpstreamClub(answering(holderOf(apiClub), requested), apiClub))
+          )
+      case _ => ZIO.none
+    }
+
+  // Only what the fetch itself can fail with: a database error keeps its own class, and so its generic answer.
+  private def unanswered(requested: ClubSlug, error: Throwable): Throwable = {
+    def saying(problem: String) =
+      BadGatewayException(
+        s"couldn't tell from Chess.com whether '$requested' is a club: $problem; nothing was added, try again later"
+      )
+    error match {
+      case e: HttpStatusException   => saying(e.safeMessage)
+      case e: JsonDecodingException => saying(s"unreadable answer, ${e.safeMessage}")
+      case e                        => e
+    }
+  }
 
   /** The requested name and who local history says held it, for the three answers worth adjudicating. */
   private def historical(resolution: ClubResolution): Option[(ClubSlug, List[ClubRef])] =
@@ -230,13 +293,19 @@ object ClubResolution {
       case _                                  => None
     }
 
+  private def holderOf(apiClub: ApiClub): NamedClub = NamedClub(apiClub.clubId, apiClub.canonicalSlug)
+
   // A holder local history passed over is `Moved` — the same job, but the CLI says the name changed hands. The rest is
-  // the club we meant, answering under its canonical slug, so it is `Known` only if that is the name asked for:
-  // Chess.com can answer a request under a name it has normalised away, still a former name to whoever typed it.
+  // the club we meant.
   private def fromHolder(apiClub: ApiClub, requested: ClubSlug, previous: List[ClubRef]): ClubResolution = {
-    val holder = NamedClub(apiClub.clubId, apiClub.canonicalSlug)
-    if (!previous.exists(_.clubId == holder.clubId)) { Moved(holder, requested, previous) }
-    else if (holder.slug == requested) { Known(holder) }
-    else { Renamed(holder, requested) }
+    val holder = holderOf(apiClub)
+    if (previous.exists(_.clubId == holder.clubId)) { answering(holder, requested) }
+    else { Moved(holder, requested, previous) }
   }
+
+  // The club meant answers under its canonical slug, so it is `Known` only if that is the name asked for: Chess.com can
+  // answer a request under a name it has normalised away, still a former name to whoever typed it.
+  private def answering(holder: NamedClub, requested: ClubSlug): ClubResolution =
+    if (holder.slug == requested) { Known(holder) }
+    else { Renamed(holder, requested) }
 }

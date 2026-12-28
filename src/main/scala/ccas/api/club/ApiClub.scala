@@ -1,6 +1,6 @@
 package ccas.api.club
 
-import zio.{Chunk, Task}
+import zio.{Chunk, Task, ZIO}
 import zio.http.URL
 import zio.json.{jsonMemberNames, JsonDecoder, SnakeCase}
 
@@ -41,9 +41,16 @@ object ApiClub {
 
   def getUrl(clubSlug: ClubSlug): URL = host.addPath(clubSlug.value)
 
+  /** The club's page on the website, for a person to open. */
+  def getProfileUrl(clubSlug: ClubSlug): URL = Hosts.website.addPath("club").addPath(clubSlug.value)
+
   def get(client: ChessComClient, clubSlug: ClubSlug): Task[ApiClub] = client.getUncached[ApiClub](getUrl(clubSlug))
 
-  /** [[get]] for a slug that may not exist — a rename probe, say. `None` on 404, and that 404 is not a failure. */
+  /** [[get]] for a slug that may not exist — a rename probe, say. `None` on 404, and that 404 is not a failure. `None`
+    * without a request for a slug with a slash in it, which no club has and which would ask for another page, such as a
+    * club's member list.
+    */
   def getOptional(client: ChessComClient, clubSlug: ClubSlug): Task[Option[ApiClub]] =
-    client.getUncachedOptional[ApiClub](getUrl(clubSlug))
+    if (clubSlug.value.contains('/')) { ZIO.none }
+    else { client.getUncachedOptional[ApiClub](getUrl(clubSlug)) }
 }

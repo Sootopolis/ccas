@@ -6,9 +6,10 @@ import java.util.Base64
 
 import zio.*
 
-import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
+import ccas.analysis.apps.{ClubCandidate, ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.apps.recruitment.{RecruitmentCriteriaApp, RecruitmentReport}
 import ccas.analysis.tables.RecruitmentAlias
+import ccas.api.club.ApiClub
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, Username}
 import ccas.api.player.ApiPlayer
 import ccas.cli.config.{ConfigWriter, CurrentClubRef}
@@ -19,7 +20,7 @@ import ccas.server.jobs.JobOptions.{
   MembershipOptions,
   RecruitmentOptions
 }
-import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes, JobRoutes}
+import ccas.server.routes.{ClubRequest, ClubResult, ClubRoutes, JobRoutes, ManagedClubRoutes}
 import ccas.server.routes.BlacklistRoutes.{BlacklistEntryResponse, CreateBlacklistRequest}
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{
@@ -318,24 +319,13 @@ object Dispatcher {
     // Both change the managed set, the cache's source, so they rewrite the cache here — the post-command refresh then
     // no-ops on the fresh file — and report a failed write (#181): setting up club context is when a broken cache dir
     // should be named, and the write, not a delete, is what fails on an unwritable dir.
-    case CliCommand.ClubsAdd(_, slugOption, clubIdOption) =>
-      for {
-        target <- ClubResolver.operand(slugOption, clubIdOption)
-        (club, added) <- actOnClub(wiring, currentClubOption, target) { chosen =>
-          api.postJson[MarkManagedRequest, ClubResult[Boolean]]("/api/managed-clubs", MarkManagedRequest(chosen.query))
-        }
-        name = ClubSlug.unwrap(club.slug)
-        _ <- Console.printLine(if (added) {
-          s"now managing $name"
-        } else { s"already managing $name" }).orDie
-        _ <- writeClubsCacheReporting(wiring, api)
-      } yield 0
+    case add: CliCommand.ClubsAdd => addClub(wiring, api, currentClubOption, add, interactive = hasTty)
 
     case CliCommand.ClubsRemove(_, slugOption, clubIdOption) =>
       for {
         target <- ClubResolver.operand(slugOption, clubIdOption)
         // No pointer refresh: it only ever rewrites a `current_club` naming this club, which the removal then clears.
-        result <- settleAndNote(target, noteOutcomes(wiring, currentClubOption, _)) { chosen =>
+        result <- settleAndNote(target, hasTty, noteOutcomes(wiring, currentClubOption, _)) { chosen =>
           api.deleteJson[ClubResult[Boolean]](s"/api/managed-clubs?${ClubRequest.queryString(chosen.query)}")
         }
         // Unmanaging needs only the id, so the server also acts on a club that has lost its name (#385).
@@ -356,13 +346,93 @@ object Dispatcher {
     case CliCommand.ClubsShow(_, slugOption, clubIdOption) => showClub(api, slugOption, clubIdOption)
   }
 
+  /** Manages a club, one the server has never seen included. An interactive run is first shown which club the name
+    * reaches and asked, since a misspelt name can be another real club's (#180). A no stores nothing on the server, and
+    * leaves `current_club` as it was.
+    */
+  private[cli] def addClub(
+    wiring: CliWiring,
+    api: CcasApiClient,
+    currentClubOption: Option[String],
+    add: CliCommand.ClubsAdd,
+    interactive: Boolean
+  ): Task[Int] = {
+    val note = noteAdding(wiring, currentClubOption, _)
+    def post(target: ClubTarget, confirmedClubIdOption: Option[ClubId]): Task[ClubResult[Boolean]] =
+      api.postJson[MarkManagedRequest, ClubResult[Boolean]](
+        "/api/managed-clubs",
+        MarkManagedRequest(target.query, confirmedClubIdOption)
+      )
+    def finish(typed: ClubTarget, result: ClubResult[Boolean]): Task[Int] =
+      for {
+        (club, added) <- actedOn(result)
+        _             <- refreshCurrentClub(wiring.configFile, currentClubOption, typed.query, result.resolution)
+        name = ClubSlug.unwrap(club.slug)
+        _ <- Console.printLine(if (added) {
+          s"now managing $name"
+        } else { s"already managing $name" }).orDie
+        _ <- writeClubsCacheReporting(wiring, api)
+      } yield 0
+    ClubResolver.operand(add.slugOption, add.clubIdOption).flatMap { typed =>
+      if (interactive) {
+        confirmCandidate(api, typed, note).flatMap {
+          case Some(shown) => post(shown.target, Some(shown.clubId)).flatMap(finish(typed, _))
+          case None        => Console.printLine("Not added.").orDie.as(0)
+        }
+      } else {
+        settleAndNote(typed, interactive = false, note)(post(_, confirmedClubIdOption = None)).flatMap(finish(typed, _))
+      }
+    }
+  }
+
+  /** The club an interactive `club add` is to go ahead with, and the target that reached it: the name typed, or the id
+    * picked for an ambiguous one.
+    */
+  private final case class ShownClub(target: ClubTarget, clubId: ClubId)
+
+  // None for a no. A club managed already needs no question, but is still sent: that is how one that lost its name gets
+  // its new one.
+  private def confirmCandidate(
+    api: CcasApiClient,
+    typed: ClubTarget,
+    note: List[ClubOutcome] => UIO[Unit]
+  ): Task[Option[ShownClub]] =
+    for {
+      result <- settleAndNote(typed, interactive = true, note) { chosen =>
+        api
+          .getJson[ClubResult[ClubCandidate]](ManagedClubRoutes.candidatePath(chosen.query))
+          .map(answer => answer.copy(resultOption = answer.resultOption.map(chosen -> _)))
+      }
+      (club, (target, candidate)) <- actedOn(result)
+      confirmed <-
+        if (candidate.managed) { ZIO.succeed(true) }
+        else {
+          Console.printLine(candidate.name).orDie *>
+            Console.printLine(ApiClub.getProfileUrl(club.slug).encode).orDie *>
+            YesNo.ask("Manage this club?", default = true)
+        }
+    } yield Option.when(confirmed)(ShownClub(target, club.clubId))
+
+  // The hint for a current club the server has never seen is to run the `club add` that has just failed on its name.
+  private def noteAdding(
+    wiring: CliWiring,
+    currentClubOption: Option[String],
+    outcomes: List[ClubOutcome]
+  ): UIO[Unit] = {
+    val refusedByName = outcomes.map(_.resolution).exists {
+      case ClubResolution.NotLocal(ClubQuery.BySlug(_)) => true
+      case _                                            => false
+    }
+    noteOutcomes(wiring, currentClubOption.filterNot(_ => refusedByName), outcomes)
+  }
+
   // A look, not an act: an ambiguous name is listed rather than prompted for, and `current_club` is not rewritten. A
   // name that reaches no club fails with its reason, so `club show x && …` gates on it.
   private[cli] def showClub(api: CcasApiClient, slugOption: Option[String], clubIdOption: Option[Long]): Task[Int] =
     for {
       target    <- ClubResolver.operand(slugOption, clubIdOption)
       result    <- api.getJson[ClubResult[ClubInfo]](ClubRoutes.resolvePath(target.query))
-      (_, info) <- ZIO.fromEither(result.toEither).mapError(CliError(_, 1))
+      (_, info) <- actedOn(result)
       _         <- ZIO.foreachDiscard(shownClub(result.resolution, info.name))(line => Console.printLine(line).orDie)
     } yield 0
 
@@ -543,21 +613,21 @@ object Dispatcher {
   private[cli] def actOnClub[A](wiring: CliWiring, currentClubOption: Option[String], target: ClubTarget)(
     send: ClubTarget => Task[ClubResult[A]]
   ): Task[(NamedClub, A)] =
-    settleAndNote(target, noteResolutions(wiring, currentClubOption, target, _))(send)
-      .flatMap(result => ZIO.fromEither(result.toEither).mapError(CliError(_, 1)))
+    settleAndNote(target, hasTty, noteResolutions(wiring, currentClubOption, target, _))(send).flatMap(actedOn)
 
   /** A request by id, once the club is settled: the answer is the club's, or why it no longer has one. */
   private[cli] def clubAnswer[A](request: Task[ClubResult[A]]): Task[A] =
-    for {
-      result      <- request
-      (_, answer) <- ZIO.fromEither(result.toEither).mapError(CliError(_, 1))
-    } yield answer
+    request.flatMap(actedOn).map((_, answer) => answer)
+
+  // The club the server acted on and its answer, or the reason there is none as the command's error.
+  private def actedOn[A](result: ClubResult[A]): IO[CliError, (NamedClub, A)] =
+    ZIO.fromEither(result.toEither).mapError(CliError(_, 1))
 
   // Answers with the whole result, since what counts as a club acted on depends on what the route needed of it.
-  private def settleAndNote[A](target: ClubTarget, note: List[ClubOutcome] => UIO[Unit])(
+  private def settleAndNote[A](target: ClubTarget, interactive: Boolean, note: List[ClubOutcome] => UIO[Unit])(
     send: ClubTarget => Task[ClubResult[A]]
   ): Task[ClubResult[A]] =
-    sendSettlingAmbiguity(target, (r: ClubResult[A]) => List(r.resolution), hasTty)(send).tap { result =>
+    sendSettlingAmbiguity(target, (r: ClubResult[A]) => List(r.resolution), interactive)(send).tap { result =>
       note(List(ClubOutcome(resolution = result.resolution, acted = result.resultOption.isDefined)))
     }
 
@@ -699,7 +769,7 @@ object Dispatcher {
       case ClubResolution.NotLocal(ClubQuery.BySlug(_)) =>
         Some(
           s"note: '$slug' is your current club, but this server knows no club by that name — misspelt, or one it " +
-            s"hasn't seen yet. ${elsewhere.capitalize}"
+            s"hasn't seen yet, which 'ccas club add' takes. ${elsewhere.capitalize}"
         )
       case ClubResolution.Nameless(clubId) =>
         Some(s"note: '$slug' is your current club, #${ClubId.unwrap(clubId)}, $waiting")

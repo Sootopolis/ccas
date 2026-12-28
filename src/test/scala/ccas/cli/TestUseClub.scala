@@ -8,7 +8,6 @@ import zio.test.{assertTrue, Spec, TestConsole, ZIOSpecDefault}
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
-import ccas.cli.config.{CliConfig, ConfigWriter}
 import ccas.server.routes.ManagedClubRoutes.ManagedClubResponse
 
 /** Tests [[UseClub]]: argument validation, show and clear, and a whole *set* — driven through a temp config and cache
@@ -87,9 +86,9 @@ object TestUseClub extends ZIOSpecDefault {
       )
       out    <- TestConsole.output
       err    <- TestConsole.outputErr
-      config <- CliConfig.load(wiring.configFile).mapError(new RuntimeException(_))
+      stored <- TempWiring.storedPointer(wiring)
       cached <- CompletionCache.readClubs(wiring.clubsFile)
-    } yield SetResult(code = code, out = out, err = err, storedOption = config.currentClubOption, cachedOption = cached)
+    } yield SetResult(code = code, out = out, err = err, storedOption = stored, cachedOption = cached)
   }
 
   private val beta  = NamedClub(ClubId(7), ClubSlug("team-beta"))
@@ -125,7 +124,7 @@ object TestUseClub extends ZIOSpecDefault {
     test("--clear drops the pointer and names the club it pointed at") {
       for {
         wiring <- TempWiring(Routes.empty)
-        _      <- ConfigWriter.setCurrentClub(wiring.configFile, Some(ClubId(7)), "team-beta")
+        _      <- TempWiring.storePointer(wiring, Some("7:team-beta"))
         code <- UseClub.run(wiring)(
           slugOption = None,
           clear = true,
@@ -133,11 +132,11 @@ object TestUseClub extends ZIOSpecDefault {
           server = FakeCcasServer.Url
         )
         out    <- TestConsole.output
-        config <- CliConfig.load(wiring.configFile).mapError(new RuntimeException(_))
+        stored <- TempWiring.storedPointer(wiring)
       } yield assertTrue(
         code == ExitCode.success,
         out == Vector("current club cleared (was team-beta)\n"),
-        config.currentClubOption.isEmpty
+        stored.isEmpty
       )
     },
     // A set stores the club the server says the name reaches, by id under its current name, and matches managed status
@@ -198,8 +197,8 @@ object TestUseClub extends ZIOSpecDefault {
             set.code == ExitCode.success,
             set.storedOption.contains("team-alpah"),
             set.err == Vector(
-              "warning: the server knows no club named 'team-alpah' — check the spelling; commands without --club " +
-                "will fail until it does\n"
+              "warning: the server knows no club named 'team-alpah' — check the spelling, or add the club with " +
+                "'ccas club add'; commands without --club will fail until it does\n"
             ),
             set.out == Vector("current club set to team-alpah\n")
           )

@@ -642,7 +642,7 @@ object CliCommand {
       name = "add",
       options = serverOpt(default) ++ clubIdOpt,
       args = (Args.text("slug") ?? "Club slug (URL name) to start managing").atMost(1).map(_.headOption)
-    ).withHelp("Mark a club as one you manage with CCAS")
+    ).withHelp("Manage a club, asking first when run on a terminal")
       .map { case ((server, clubIdOption), slugOption) => ClubsAdd(server, slugOption, clubIdOption) }
 
   private def clubsRemove(default: String): Command[CliCommand] =

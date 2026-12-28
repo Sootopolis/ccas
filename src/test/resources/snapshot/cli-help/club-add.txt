@@ -1,6 +1,6 @@
 Usage: ccas club add [options] [<slug>]
 
-Mark a club as one you manage with CCAS
+Manage a club, asking first when run on a terminal
 
 Arguments:
   [<slug>]  Club slug (URL name) to start managing

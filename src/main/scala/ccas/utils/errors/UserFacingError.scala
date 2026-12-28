@@ -48,3 +48,8 @@ final class NotFoundException(msg: String) extends Exception(msg) with UserFacin
 final class ConflictException(msg: String) extends Exception(msg) with UserFacingError {
   val status = Status.Conflict
 }
+
+/** Chess.com gave no usable answer to a request that can't do without one. */
+final class BadGatewayException(msg: String) extends Exception(msg) with UserFacingError {
+  val status = Status.BadGateway
+}
