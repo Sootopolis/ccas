@@ -24,9 +24,19 @@ Anything else aimed at the production server or database, `ccas server status` a
 ## 1. Write the script
 
 - **Find what production lacks before writing.** Compare the code's `createTable`s against a read-only query of production (`to_regclass`, `information_schema`, the constraint by name). A new table appears at the next boot, but the script creates it too whenever its own steps need it, such as a backfill or a foreign key.
-- **Idempotent, transactional, loud**: `IF NOT EXISTS`, guarded `DO` blocks, `BEGIN`/`COMMIT`, run with `psql -v ON_ERROR_STOP=1`.
+- **Idempotent, transactional, loud**: `IF NOT EXISTS`, guarded `DO` blocks, `BEGIN`/`COMMIT`, run with `psql -v ON_ERROR_STOP=1`. A table added since the version the script starts from gets `ALTER TABLE IF EXISTS`: a restored backup may lack it, and the next boot then creates it whole.
+- **Records its version**: raise `SchemaVersion.Current` when the new build needs the change (its scaladoc has the rule), and have the script check and set the number in the change's own transaction. A boot refuses a database at any other version ([0042](../../../docs/adr/0042-a-database-records-its-schema-version.md)). Taking 1 to 2, it starts with the first statement and ends with the second. The way back starts with the same check, so that it can't run past a later migration, and ends by setting 1.
+
+  ```sql
+  DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM schema_version WHERE version IN (1, 2)) THEN
+      RAISE EXCEPTION 'this migration takes schema 1 to 2';
+    END IF;
+  END $$;
+  UPDATE schema_version SET version = 2;
+  ```
 - **The header says** the order of steps against one database, and how to roll back to the older binary. `sql/2026-10-10-membership-ends-are-windows.sql` is the model.
-- It lives in the scratchpad unless it is intricate enough to be worth replaying; `sql/` is an archive, not a ledger.
+- **It is kept in `sql/` when it raises the version**, as `<date>-schema-<number>-<slug>.sql` with its way back written out as SQL in the header: a restored backup, or a step back to an older build, needs it by number. Any other script stays in the scratchpad, unless it is intricate enough to be worth replaying.
 
 ## 2. Rehearse
 
@@ -34,7 +44,7 @@ Never let production be the first database to run it.
 
 - **On production's data**: restore the latest production backup in full into a throwaway local database as the `ccas` role (`docs/neon.md`, Backups), or use a branch of production where the provider offers one. Even pure DDL needs the rows: a new constraint or unique index fails only on the data that breaks it. If production has changed since that backup, ask the user for a fresh one.
 - **Run the script twice** there, as in step 5: the second run proves it idempotent.
-- **Then, on a local restore, boot it**: run the new code's tables as the next boot will, with `DATABASE_URL=<its URL> sbt --server -batch 'runMain ccas.server.ServerTables'`. An index or backfill that production's rows break fails here instead of at the boot.
+- **Then, on a local restore, boot it**: run the new code's tables as the next boot will, with `DATABASE_URL=<its URL> sbt --server -batch 'runMain ccas.server.ServerTables'`. An index or backfill that production's rows break fails here instead of at the boot, and so does a script that didn't record its version.
 - **For DDL, compare** it with a second throwaway database where only the new code ran (`CREATE EXTENSION btree_gist` first, then the same `runMain`), by diffing `pg_dump -s` of the two. Expect only the `\restrict` tokens and column order to differ, since `ADD COLUMN` appends where a `createTable` may not; anything else is a defect in the script.
 
 ## 3. Stop the server
@@ -51,7 +61,7 @@ Run the script as the role that owns the tables: check `current_user` against `p
 
 ## 6. Verify
 
-Query each database for what the script promised: the new tables, columns and constraints, and the count of corrected rows against the rehearsal's.
+Query each database for what the script promised: the version, the new tables, columns and constraints, and the count of corrected rows against the rehearsal's.
 
 ## 7. Re-stage and boot
 

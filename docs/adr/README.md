@@ -49,6 +49,7 @@ Write one when the decision is hard to reverse, involves a real trade-off, or ha
 | [0039](0039-a-body-is-uploaded-once.md) | A body is uploaded once, and its object lives as long as a pointer names it | Accepted, 2026-12-20 |
 | [0040](0040-refusals-lengthen-the-request-spacing.md) | Refusals lengthen the time between requests | Accepted, 2026-12-21 |
 | [0041](0041-candidates-are-drawn-to-suit-the-criteria.md) | A run draws its candidates to suit its criteria | Accepted, 2026-12-23 |
+| [0042](0042-a-database-records-its-schema-version.md) | A database records its schema version, and a boot refuses any other | Accepted, 2026-12-28 |
 
 ## By area
 
@@ -58,5 +59,5 @@ Write one when the decision is hard to reverse, involves a real trade-off, or ha
 - **Club membership:** 0017 (a relationship's two ends), 0021 (the ends as windows, roster coverage), 0022 (closed accounts, their club lists), 0023 (memberships inferred from matches), 0026 (a join the rows cannot place), 0027 (a verdict the rows cannot hold), 0036 (a member we cannot check), 0038 (the start as a window, a join listed late).
 - **Recruitment:** 0041 (where candidates come from, whom a run passes over).
 - **CLI:** 0011 (locality, `current_club`, config files).
-- **Server and jobs:** 0013 (the job-log sink), 0015 (the read-idle reaper), 0024 (where job logs live), 0028 (when the scheduler reads its schedules), 0029 (when an interval schedule is due), 0030 (a cron across a clock change), 0033 (a job's outcome, cancellation).
+- **Server and jobs:** 0013 (the job-log sink), 0015 (the read-idle reaper), 0024 (where job logs live), 0028 (when the scheduler reads its schedules), 0029 (when an interval schedule is due), 0030 (a cron across a clock change), 0033 (a job's outcome, cancellation), 0042 (the schema a boot accepts).
 - **Build, runtime and configuration:** 0002 (dependencies), 0003 (sbt 2), 0014 (both `DATABASE_URL` forms), 0018 (the two JVM flags), 0025 (conventions scalafix checks), 0031 (Magnum over zio-protoquill), 0034 (the rule for defect handlers), 0035 (members without a production caller), 0037 (a transaction's idle limit).
