@@ -14,9 +14,8 @@ import ccas.utils.sql.{DatabaseAddress, DatabaseConfig, PostgresClient}
   */
 object BootGuard {
 
-  /** The boot stopped before doing anything: the operator answered no, or it can't listen on its port.
-    * [[CcasServer.serve]] fails with it once the reason has been given, so both entry points exit 1 on it without
-    * logging an error.
+  /** The boot was refused before it changed anything. [[CcasServer.serve]] fails with it once the reason has been given,
+    * so both entry points exit 1 on it without logging an error.
     */
   case object Refused extends Exception("boot refused before it started")
 

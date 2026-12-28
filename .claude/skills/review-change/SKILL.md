@@ -22,7 +22,7 @@ For every symbol, setting, column, JSON field, CLI option and behaviour the chan
 - **Prose describing the old behaviour**: scaladoc, CLI help text (`CliCommand`, read whole in `src/test/resources/snapshot/cli-help/`), `README.md`, `docs/architecture.md`, `docs/chess-com-api.md`, `CLAUDE.md`, the skills, the ADRs. An ADR the change contradicts is superseded or amended in place, as `docs/adr/README.md` says.
 - **Tests whose names state the old guarantee.**
 - **Build and CI**: `.github/workflows/`, `.githooks/`, `scripts/`, `build.sbt`, `project/`.
-- **Schema**: an edited `createTable` needs a hand-written `ALTER` for every existing database (`/migrate`). Name each one in the report.
+- **Schema**: an edited `createTable` needs a hand-written `ALTER` for every existing database, with `SchemaVersion.Current` raised where its scaladoc asks (`/migrate`). Name each one in the report.
 - **CLI tree**: `completions/ccas.bash` must be regenerated (`.claude/rules/cli.md`, Shell completions).
 - **Data already stored**: say whether existing rows need correcting or will correct themselves on the next run, and why.
 - **Values read differently**: for each setting, field or input whose reading the change moves, compare old with new on when it is read (once at start, or at each use) and how strictly (blank, null, absent, malformed). A refactor that claims no behaviour change fails here first: #509's typed config made a blank `DB_PORT` block a URL-configured database, and an unresolvable report directory fail the boot instead of the write.

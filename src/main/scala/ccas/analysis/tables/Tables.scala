@@ -21,8 +21,12 @@ object Tables extends ZIOAppDefault {
       } yield ()
     }
 
+  /** Creates the tables this database lacks, having checked that those it has are at this build's schema: fails with a
+    * [[SchemaVersion.Mismatch]], and creates nothing, when they aren't.
+    */
   def ensureTables: RIO[PostgresClient, Unit] =
     for {
+      _ <- SchemaVersion.ensureCurrent
       _ <- AppSetting.createTable
       _ <- Player.createTable
       _ <- PlayerMatchRef.createTable

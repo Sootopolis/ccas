@@ -29,7 +29,7 @@ DATABASE_URL="${DATABASE_URL/localhost:5432\/ccas/localhost:5432/ccas_handcheck}
 
 The body store goes to the scratchpad too: the server's retention pass claims the store it finds for its own database and deletes the objects that database does not name, so on `wip`'s store it would empty the dev cache and leave `ccas` unable to sweep (ADR 0039).
 
-First, `lsof -nP -iTCP:8081 -sTCP:LISTEN` shows whether a server already holds the port. If one does, note what it serves (`curl -s http://127.0.0.1:8081/health/ready`) and stop it with `server down --port 8081`. The started line must name `db localhost:5432/ccas_handcheck`. A failed boot leaves its cause in `~/.local/state/ccas/logs/server-8081.log`; `grep level=ERROR` it.
+First, `lsof -nP -iTCP:8081 -sTCP:LISTEN` shows whether a server already holds the port. If one does, note what it serves (`curl -s http://127.0.0.1:8081/health/ready`) and stop it with `server down --port 8081`. The started line must name `db localhost:5432/ccas_handcheck`. A failed boot leaves its cause in `~/.local/state/ccas/logs/server-8081.log`; `grep ERROR` it.
 
 ## 4. A club
 

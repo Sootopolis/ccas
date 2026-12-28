@@ -1,0 +1,487 @@
+schema version 1
+
+api_fetch_failure
+  failure_id bigint NOT NULL DEFAULT nextval('api_fetch_failure_failure_id_seq'::regclass)
+  occurred_at timestamp with time zone NOT NULL
+  url text NOT NULL
+  error_type text NOT NULL
+  error_message text
+  response_body_id bigint
+  CONSTRAINT api_fetch_failure_pkey PRIMARY KEY (failure_id)
+  CONSTRAINT api_fetch_failure_response_body_id_fkey FOREIGN KEY (response_body_id) REFERENCES api_response_body(body_id) ON DELETE RESTRICT
+  CREATE INDEX idx_api_fetch_failure_occurred_at ON api_fetch_failure USING btree (occurred_at)
+  CREATE INDEX idx_api_fetch_failure_response_body_id ON api_fetch_failure USING btree (response_body_id)
+
+api_response_body
+  body_id bigint NOT NULL DEFAULT nextval('api_response_body_body_id_seq'::regclass)
+  body_hash text NOT NULL
+  CONSTRAINT api_response_body_body_hash_key UNIQUE (body_hash)
+  CONSTRAINT api_response_body_pkey PRIMARY KEY (body_id)
+
+api_response_cache
+  cache_id bigint NOT NULL DEFAULT nextval('api_response_cache_cache_id_seq'::regclass)
+  fetched_at timestamp with time zone NOT NULL
+  url text NOT NULL
+  content_type text
+  max_age_seconds bigint
+  etag text
+  last_modified timestamp with time zone
+  body_id bigint NOT NULL
+  CONSTRAINT api_response_cache_body_id_fkey FOREIGN KEY (body_id) REFERENCES api_response_body(body_id) ON DELETE RESTRICT
+  CONSTRAINT api_response_cache_pkey PRIMARY KEY (cache_id)
+  CONSTRAINT api_response_cache_url_key UNIQUE (url)
+  CREATE INDEX idx_api_response_cache_body_id ON api_response_cache USING btree (body_id)
+  CREATE INDEX idx_api_response_cache_fetched_at ON api_response_cache USING btree (fetched_at)
+
+app_setting
+  key text NOT NULL
+  value text NOT NULL
+  CONSTRAINT app_setting_pkey PRIMARY KEY (key)
+
+client_config
+  config_id bigint NOT NULL DEFAULT nextval('client_config_config_id_seq'::regclass)
+  config_hash text NOT NULL
+  recovery_tiers integer[] NOT NULL
+  min_request_delay_ms bigint NOT NULL
+  ema_tau_ms bigint NOT NULL
+  cooldown_secs integer NOT NULL
+  cf_cooldown_secs integer NOT NULL
+  min_tier_observation_secs integer NOT NULL
+  failure_window_size integer NOT NULL
+  failure_threshold double precision NOT NULL
+  min_sample_size integer NOT NULL
+  retry_base_secs integer NOT NULL
+  cf_retry_secs integer NOT NULL
+  connection_retry_base_secs integer NOT NULL
+  max429_retries integer NOT NULL
+  max_cf_retries integer NOT NULL
+  max_connection_retries integer NOT NULL
+  server_error_retry_base_secs integer NOT NULL
+  max_server_error_retries integer NOT NULL
+  CONSTRAINT client_config_config_hash_key UNIQUE (config_hash)
+  CONSTRAINT client_config_pkey PRIMARY KEY (config_id)
+
+client_stats
+  session_id text NOT NULL
+  app_label text NOT NULL
+  config_id bigint NOT NULL
+  started_at timestamp with time zone NOT NULL
+  completed_at timestamp with time zone NOT NULL
+  requests bigint NOT NULL
+  successes bigint NOT NULL
+  failures bigint NOT NULL
+  attempts bigint NOT NULL
+  attempts_by_tier text NOT NULL
+  errors429 bigint NOT NULL
+  errors429_by_tier text NOT NULL
+  errors_cf403 bigint NOT NULL
+  errors_cf403_by_tier text NOT NULL
+  errors_other bigint NOT NULL
+  connection_errors bigint NOT NULL
+  throttle_downs bigint NOT NULL
+  throttled_ms bigint NOT NULL
+  peak_concurrent integer NOT NULL
+  active_ms bigint NOT NULL
+  gate_wait_ms bigint NOT NULL
+  ema_delay_ms bigint NOT NULL
+  latency_min_ms bigint NOT NULL
+  latency_max_ms bigint NOT NULL
+  latency_mean_ms bigint NOT NULL
+  latency_bucket0_to50 bigint NOT NULL
+  latency_bucket50_to100 bigint NOT NULL
+  latency_bucket100_to200 bigint NOT NULL
+  latency_bucket200_to500 bigint NOT NULL
+  latency_bucket500_to1000 bigint NOT NULL
+  latency_bucket1000_plus bigint NOT NULL
+  cache_hits bigint NOT NULL
+  cache_revalidations bigint NOT NULL
+  cache_misses bigint NOT NULL
+  cache_unserved bigint NOT NULL
+  CONSTRAINT client_stats_config_id_fkey FOREIGN KEY (config_id) REFERENCES client_config(config_id) ON DELETE RESTRICT
+  CONSTRAINT client_stats_pkey PRIMARY KEY (session_id)
+  CREATE INDEX idx_client_stats_started_at ON client_stats USING btree (started_at)
+
+club
+  club_id bigint NOT NULL
+  created timestamp with time zone NOT NULL
+  slug text NOT NULL
+  name text NOT NULL
+  members_count integer
+  latest_match_at timestamp with time zone
+  fetched_at timestamp with time zone
+  CONSTRAINT club_pkey PRIMARY KEY (club_id)
+
+club_admin
+  club_id bigint NOT NULL
+  player_id bigint NOT NULL
+  CONSTRAINT club_admin_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT club_admin_pkey PRIMARY KEY (club_id, player_id)
+  CONSTRAINT club_admin_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+club_match
+  match_id bigint NOT NULL
+  name text NOT NULL
+  status text NOT NULL
+  time_class text NOT NULL
+  start_time timestamp with time zone
+  end_time timestamp with time zone
+  boards smallint NOT NULL
+  team1_club_id bigint
+  team1_score_x2 smallint NOT NULL
+  team2_club_id bigint
+  team2_score_x2 smallint NOT NULL
+  fetched_at timestamp with time zone NOT NULL
+  processed_body_hash text
+  CONSTRAINT club_match_pkey PRIMARY KEY (match_id)
+  CONSTRAINT club_match_team1_club_id_fkey FOREIGN KEY (team1_club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT club_match_team2_club_id_fkey FOREIGN KEY (team2_club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CREATE INDEX idx_club_match_team1_club ON club_match USING btree (team1_club_id)
+  CREATE INDEX idx_club_match_team2_club ON club_match USING btree (team2_club_id)
+
+club_match_board
+  match_id bigint NOT NULL
+  board smallint NOT NULL
+  team1_player_id bigint
+  team1_fair_play boolean NOT NULL
+  team2_player_id bigint
+  team2_fair_play boolean NOT NULL
+  team1_score_x2 smallint NOT NULL
+  team2_score_x2 smallint NOT NULL
+  CONSTRAINT club_match_board_match_id_fkey FOREIGN KEY (match_id) REFERENCES club_match(match_id) ON DELETE CASCADE
+  CONSTRAINT club_match_board_pkey PRIMARY KEY (match_id, board)
+  CONSTRAINT club_match_board_team1_player_id_fkey FOREIGN KEY (team1_player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+  CONSTRAINT club_match_board_team2_player_id_fkey FOREIGN KEY (team2_player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+  CREATE INDEX idx_club_match_board_team1_player ON club_match_board USING btree (team1_player_id)
+  CREATE INDEX idx_club_match_board_team2_player ON club_match_board USING btree (team2_player_id)
+
+club_match_game
+  match_id bigint NOT NULL
+  board smallint NOT NULL
+  team1_is_white boolean NOT NULL
+  game_id bigint
+  start_time bigint
+  end_time bigint
+  winner text
+  detail text
+  team1_rating smallint
+  team2_rating smallint
+  CONSTRAINT club_match_game_match_id_board_fkey FOREIGN KEY (match_id, board) REFERENCES club_match_board(match_id, board) ON DELETE CASCADE
+  CONSTRAINT club_match_game_pkey PRIMARY KEY (match_id, board, team1_is_white)
+  CREATE UNIQUE INDEX idx_club_match_game_game_id ON club_match_game USING btree (game_id) WHERE (game_id IS NOT NULL)
+
+club_match_ref
+  club_id bigint NOT NULL
+  match_id bigint NOT NULL
+  is_live boolean NOT NULL
+  is_team1 boolean NOT NULL
+  CONSTRAINT club_match_ref_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT club_match_ref_pkey PRIMARY KEY (club_id)
+
+club_member
+  club_id bigint NOT NULL
+  player_id bigint NOT NULL
+  since timestamp with time zone NOT NULL
+  last_seen timestamp with time zone
+  until timestamp with time zone
+  last_listed timestamp with time zone
+  first_seen timestamp with time zone
+  last_absent timestamp with time zone
+  CONSTRAINT club_member_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT club_member_last_listed CHECK (((last_listed IS NULL) OR ((last_seen IS NULL) AND (until IS NULL) AND (LEAST(since, first_seen) <= last_listed))))
+  CONSTRAINT club_member_no_overlap EXCLUDE USING gist (club_id WITH =, player_id WITH =, tstzrange(LEAST(since, first_seen), until) WITH &&)
+  CONSTRAINT club_member_pkey PRIMARY KEY (club_id, player_id, since)
+  CONSTRAINT club_member_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+  CONSTRAINT club_member_start_window CHECK (((last_absent IS NULL) OR ((first_seen IS NOT NULL) AND (last_absent < first_seen))))
+  CONSTRAINT club_member_window CHECK ((((until IS NULL) OR (last_seen IS NOT NULL)) AND (LEAST(since, first_seen) <= last_seen) AND (last_seen <= until)))
+  CREATE INDEX idx_club_member_current ON club_member USING btree (club_id) WHERE (until IS NULL)
+  CREATE INDEX idx_club_member_player_id ON club_member USING btree (player_id)
+
+club_name
+  club_id bigint NOT NULL
+  slug text NOT NULL
+  since timestamp with time zone NOT NULL
+  until timestamp with time zone
+  CONSTRAINT club_name_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT club_name_no_overlap EXCLUDE USING gist (club_id WITH =, tstzrange(since, until) WITH &&)
+  CONSTRAINT club_name_pkey PRIMARY KEY (club_id, since)
+  CONSTRAINT club_name_window CHECK (((until IS NULL) OR (until > since)))
+  CREATE UNIQUE INDEX club_name_current ON club_name USING btree (slug) WHERE (until IS NULL)
+
+club_ref_skip
+  club_id bigint NOT NULL
+  reason text NOT NULL
+  detail text
+  last_attempted timestamp with time zone NOT NULL
+  CONSTRAINT club_ref_skip_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT club_ref_skip_pkey PRIMARY KEY (club_id)
+
+club_roster_coverage
+  club_id bigint NOT NULL
+  first_observed_at timestamp with time zone NOT NULL
+  last_observed_at timestamp with time zone NOT NULL
+  CONSTRAINT club_roster_coverage_check CHECK ((first_observed_at <= last_observed_at))
+  CONSTRAINT club_roster_coverage_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT club_roster_coverage_pkey PRIMARY KEY (club_id)
+
+history_member_query
+  club_id bigint NOT NULL
+  player_id bigint NOT NULL
+  queried_at timestamp with time zone NOT NULL
+  CONSTRAINT history_member_query_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT history_member_query_pkey PRIMARY KEY (club_id, player_id)
+  CONSTRAINT history_member_query_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+history_pending_match
+  club_id bigint NOT NULL
+  match_id bigint NOT NULL
+  status text NOT NULL
+  CONSTRAINT history_pending_match_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT history_pending_match_pkey PRIMARY KEY (club_id, match_id)
+  CREATE INDEX idx_history_pending_new ON history_pending_match USING btree (club_id) WHERE (status = 'New'::text)
+
+history_run
+  run_id bigint NOT NULL DEFAULT nextval('history_run_run_id_seq'::regclass)
+  club_id bigint NOT NULL
+  trigger text NOT NULL
+  started_at timestamp with time zone NOT NULL
+  completed_at timestamp with time zone
+  matches_processed integer
+  players_discovered integer
+  job_run_id text
+  refresh_match_unchanged integer NOT NULL DEFAULT 0
+  aborted_matches integer NOT NULL DEFAULT 0
+  CONSTRAINT history_run_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT history_run_pkey PRIMARY KEY (run_id)
+  CREATE INDEX idx_history_run_club_started ON history_run USING btree (club_id, started_at DESC)
+
+job_run
+  id text NOT NULL
+  kind text NOT NULL
+  club_id bigint
+  trigger text NOT NULL
+  status text NOT NULL
+  params text
+  started_at timestamp with time zone NOT NULL
+  completed_at timestamp with time zone
+  error text
+  CONSTRAINT job_run_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT job_run_pkey PRIMARY KEY (id)
+  CREATE UNIQUE INDEX idx_job_run_running_unique ON job_run USING btree (kind, COALESCE(club_id, ('-1'::integer)::bigint)) WHERE (status = 'Running'::text)
+  CREATE INDEX idx_job_run_started_at ON job_run USING btree (started_at DESC)
+
+job_schedule
+  id bigint NOT NULL DEFAULT nextval('job_schedule_id_seq'::regclass)
+  kind text NOT NULL
+  club_id bigint
+  params text
+  trigger_type text NOT NULL DEFAULT 'Interval'::text
+  interval_hours smallint
+  cron_expr text
+  timezone text
+  misfire_policy text
+  enabled boolean NOT NULL
+  last_run_at timestamp with time zone
+  CONSTRAINT job_schedule_club_id_fkey FOREIGN KEY (club_id) REFERENCES managed_club(club_id) ON DELETE CASCADE
+  CONSTRAINT job_schedule_kind_club_id_key UNIQUE (kind, club_id)
+  CONSTRAINT job_schedule_pkey PRIMARY KEY (id)
+  CONSTRAINT job_schedule_trigger_shape CHECK ((((trigger_type = 'Interval'::text) AND (interval_hours IS NOT NULL) AND (cron_expr IS NULL) AND (timezone IS NULL) AND (misfire_policy IS NULL)) OR ((trigger_type = 'Cron'::text) AND (cron_expr IS NOT NULL) AND (timezone IS NOT NULL) AND (misfire_policy IS NOT NULL) AND (interval_hours IS NULL))))
+  CREATE UNIQUE INDEX idx_job_schedule_clubless_unique ON job_schedule USING btree (kind) WHERE (club_id IS NULL)
+
+managed_club
+  club_id bigint NOT NULL
+  marked_at timestamp with time zone NOT NULL
+  CONSTRAINT managed_club_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT managed_club_pkey PRIMARY KEY (club_id)
+
+membership_run
+  run_id bigint NOT NULL DEFAULT nextval('membership_run_run_id_seq'::regclass)
+  club_id bigint NOT NULL
+  trigger text NOT NULL
+  started_at timestamp with time zone NOT NULL
+  completed_at timestamp with time zone
+  job_run_id text
+  names_read_at timestamp with time zone
+  CONSTRAINT membership_run_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT membership_run_pkey PRIMARY KEY (run_id)
+  CREATE INDEX idx_membership_run_club_started ON membership_run USING btree (club_id, started_at DESC)
+
+player
+  player_id bigint NOT NULL
+  joined timestamp with time zone NOT NULL
+  username text NOT NULL
+  status text NOT NULL
+  title text
+  since timestamp with time zone NOT NULL
+  CONSTRAINT player_pkey PRIMARY KEY (player_id)
+
+player_club_list
+  player_id bigint NOT NULL
+  fetched_at timestamp with time zone NOT NULL
+  last_online timestamp with time zone
+  CONSTRAINT player_club_list_pkey PRIMARY KEY (player_id)
+  CONSTRAINT player_club_list_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+player_club_list_entry
+  player_id bigint NOT NULL
+  club_slug text NOT NULL
+  joined timestamp with time zone NOT NULL
+  CONSTRAINT player_club_list_entry_pkey PRIMARY KEY (player_id, club_slug)
+  CONSTRAINT player_club_list_entry_player_id_fkey FOREIGN KEY (player_id) REFERENCES player_club_list(player_id) ON DELETE CASCADE
+
+player_match_ref
+  player_id bigint NOT NULL
+  match_id bigint NOT NULL
+  is_live boolean NOT NULL
+  is_team1 boolean NOT NULL
+  board_idx smallint NOT NULL
+  CONSTRAINT player_match_ref_pkey PRIMARY KEY (player_id)
+  CONSTRAINT player_match_ref_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+player_name
+  player_id bigint NOT NULL
+  username text NOT NULL
+  since timestamp with time zone NOT NULL
+  until timestamp with time zone
+  CONSTRAINT player_name_no_overlap EXCLUDE USING gist (player_id WITH =, tstzrange(since, until) WITH &&)
+  CONSTRAINT player_name_pkey PRIMARY KEY (player_id, since)
+  CONSTRAINT player_name_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+  CONSTRAINT player_name_window CHECK (((until IS NULL) OR (until > since)))
+  CREATE UNIQUE INDEX player_name_current ON player_name USING btree (username) WHERE (until IS NULL)
+
+player_recruitment_cache
+  player_id bigint NOT NULL
+  fetched_at timestamp with time zone NOT NULL
+  daily_elo integer
+  daily_score_rate double precision
+  daily_timeout_pct double precision
+  daily_games_finished integer
+  club_count integer
+  ongoing_games integer
+  ongoing_team_matches integer
+  tm_games_finished_90d integer
+  tm_timeout_pct_90d double precision
+  last_daily_timeout_at timestamp with time zone
+  last_tm_timeout_at timestamp with time zone
+  CONSTRAINT player_recruitment_cache_pkey PRIMARY KEY (player_id)
+  CONSTRAINT player_recruitment_cache_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+player_ref_skip
+  player_id bigint NOT NULL
+  reason text NOT NULL
+  detail text
+  last_attempted timestamp with time zone NOT NULL
+  CONSTRAINT player_ref_skip_pkey PRIMARY KEY (player_id)
+  CONSTRAINT player_ref_skip_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+player_snapshot
+  player_id bigint NOT NULL
+  since timestamp with time zone NOT NULL
+  status text NOT NULL
+  title text
+  CONSTRAINT player_snapshot_pkey PRIMARY KEY (player_id, since)
+  CONSTRAINT player_snapshot_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+player_tournament_ref
+  player_id bigint NOT NULL
+  tournament_slug text NOT NULL
+  player_idx integer NOT NULL
+  CONSTRAINT player_tournament_ref_pkey PRIMARY KEY (player_id)
+  CONSTRAINT player_tournament_ref_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+recruitment_alias
+  club_id bigint NOT NULL
+  alias text NOT NULL
+  since timestamp with time zone NOT NULL
+  criteria_id bigint NOT NULL
+  CONSTRAINT recruitment_alias_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT recruitment_alias_criteria_id_fkey FOREIGN KEY (criteria_id) REFERENCES recruitment_criteria(criteria_id) ON DELETE RESTRICT
+  CONSTRAINT recruitment_alias_pkey PRIMARY KEY (club_id, alias, since)
+
+recruitment_blacklist
+  club_id bigint NOT NULL
+  player_id bigint NOT NULL
+  added_at timestamp with time zone NOT NULL
+  expires_at timestamp with time zone
+  reason text
+  CONSTRAINT recruitment_blacklist_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT recruitment_blacklist_pkey PRIMARY KEY (club_id, player_id)
+  CONSTRAINT recruitment_blacklist_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+
+recruitment_candidate
+  run_id bigint NOT NULL
+  player_id bigint NOT NULL
+  evaluated_at timestamp with time zone NOT NULL
+  outcome text NOT NULL
+  rejection_reason text
+  error_message text
+  source text
+  CONSTRAINT recruitment_candidate_error_message_check CHECK (((outcome = 'Error'::text) = (error_message IS NOT NULL)))
+  CONSTRAINT recruitment_candidate_outcome_check CHECK ((outcome = ANY (ARRAY['Invited'::text, 'Rejected'::text, 'Error'::text, 'Deferred'::text, 'RejectedFromCache'::text])))
+  CONSTRAINT recruitment_candidate_pkey PRIMARY KEY (run_id, player_id)
+  CONSTRAINT recruitment_candidate_player_id_fkey FOREIGN KEY (player_id) REFERENCES player(player_id) ON DELETE RESTRICT
+  CONSTRAINT recruitment_candidate_rejection_reason_check CHECK ( CASE outcome WHEN 'Rejected'::text THEN true WHEN 'RejectedFromCache'::text THEN (rejection_reason IS NOT NULL) ELSE (rejection_reason IS NULL) END)
+  CONSTRAINT recruitment_candidate_run_id_fkey FOREIGN KEY (run_id) REFERENCES recruitment_run(run_id) ON DELETE RESTRICT
+  CREATE INDEX idx_rc_player_outcome_eval ON recruitment_candidate USING btree (player_id, outcome, evaluated_at DESC)
+
+recruitment_criteria
+  criteria_id bigint NOT NULL DEFAULT nextval('recruitment_criteria_criteria_id_seq'::regclass)
+  min_days_since_registration integer
+  days_since_last_invited integer
+  days_since_rejected integer
+  nationality_exclude boolean NOT NULL
+  nationality_countries text[] NOT NULL
+  exclude_clubs bigint[] NOT NULL
+  max_clubs integer
+  exclude_source_admins boolean NOT NULL
+  avoid_admin_min_club_size integer
+  exclude_former_members boolean NOT NULL
+  daily_min_elo integer
+  daily_max_elo integer
+  daily_min_score_rate double precision
+  daily_max_score_rate double precision
+  daily_min_games_finished integer
+  daily_min_tm_games_finished integer
+  daily_max_timeout_percent double precision
+  daily_max_tm_timeout_percent double precision
+  daily_max_hours_per_move integer
+  daily_min_ongoing_games integer
+  daily_max_ongoing_games integer
+  daily_min_ongoing_team_matches integer
+  CONSTRAINT recruitment_criteria_pkey PRIMARY KEY (criteria_id)
+
+recruitment_run
+  run_id bigint NOT NULL DEFAULT nextval('recruitment_run_run_id_seq'::regclass)
+  club_id bigint NOT NULL
+  criteria_id bigint NOT NULL
+  trigger text NOT NULL
+  started_at timestamp with time zone NOT NULL
+  completed_at timestamp with time zone
+  candidates_found integer NOT NULL
+  target integer
+  job_run_id text
+  counted_from timestamp with time zone
+  CONSTRAINT recruitment_run_club_id_fkey FOREIGN KEY (club_id) REFERENCES club(club_id) ON DELETE RESTRICT
+  CONSTRAINT recruitment_run_criteria_id_fkey FOREIGN KEY (criteria_id) REFERENCES recruitment_criteria(criteria_id) ON DELETE RESTRICT
+  CONSTRAINT recruitment_run_pkey PRIMARY KEY (run_id)
+  CREATE INDEX idx_recruitment_run_club_started ON recruitment_run USING btree (club_id, started_at DESC)
+
+schema_version
+  id boolean NOT NULL DEFAULT true
+  version integer NOT NULL
+  CONSTRAINT schema_version_id_check CHECK (id)
+  CONSTRAINT schema_version_pkey PRIMARY KEY (id)
+
+unresolved_board_player
+  match_id bigint NOT NULL
+  board smallint NOT NULL
+  is_team1 boolean NOT NULL
+  username text NOT NULL
+  first_seen timestamp with time zone NOT NULL
+  CONSTRAINT unresolved_board_player_pkey PRIMARY KEY (match_id, board, is_team1)
+
+unresolved_match_club
+  match_id bigint NOT NULL
+  is_team1 boolean NOT NULL
+  slug text NOT NULL
+  first_seen timestamp with time zone NOT NULL
+  CONSTRAINT unresolved_match_club_pkey PRIMARY KEY (match_id, is_team1)

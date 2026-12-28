@@ -9,6 +9,7 @@ import java.time.Instant
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
 
+import com.augustnagro.magnum.sql
 import com.typesafe.config.ConfigFactory
 import org.postgresql.ds.PGSimpleDataSource
 import zio.*
@@ -16,7 +17,7 @@ import zio.http.{Client, Server}
 import zio.stream.ZStream
 import zio.test.{assertTrue, Live, Spec, TestAspect, TestClock, ZIOSpecDefault, ZTestLogger}
 
-import ccas.analysis.tables.RunTrigger
+import ccas.analysis.tables.{RunTrigger, SchemaVersion}
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.ClubId
 import ccas.cli.CcasApiClient
@@ -28,12 +29,14 @@ import ccas.utils.{JobLogSink, ProgressDisplay}
 import ccas.utils.client.{ApiResponseCache, BodyStore, BodyUpload, FsBodyStore, TestChessComClientSupport}
 import ccas.utils.config.Settings
 import ccas.utils.sql.{DatabaseAddress, FreshSchemaLayer, PostgresClient, TestDatabases, TestDbCleanup}
+import ccas.utils.sql.PostgresClient.connectZIO
 
 /** What `CcasServer` does at boot: the pid file a detached server owns, what it says and asks about its database
-  * (#320), what it refuses to do on a port it can't listen on (#446), the order it shuts down in and what it logs as
-  * it does (#316), and the logger its services and HTTP server inherit (#334, #337). The boot line's client never
-  * connects: the line has to come out before the first connection, so a boot that fails to connect still names where
-  * it tried. The terminal conversation itself is not reachable from a test; [[BootGuard]]'s decisions are.
+  * (#320), what it refuses to do on a port it can't listen on (#446) or a database at another schema (#747), the order
+  * it shuts down in and what it logs as it does (#316), and the logger its services and HTTP server inherit (#334,
+  * #337). The boot line's client never connects: the line has to come out before the first connection, so a boot that
+  * fails to connect still names where it tried. The terminal conversation itself is not reachable from a test;
+  * [[BootGuard]]'s decisions are.
   */
 object TestServerBoot extends ZIOSpecDefault {
 
@@ -46,10 +49,12 @@ object TestServerBoot extends ZIOSpecDefault {
 
   private val loggedMessages = ZTestLogger.logOutput.map(_.map(_.message()))
 
+  /** What was logged to `log`, as plain lines. */
+  private def logLines(log: ByteArrayOutputStream): List[String] =
+    JobLogSink.stripAnsi(log.toString(StandardCharsets.UTF_8)).linesIterator.toList
+
   private def bootLines(log: ByteArrayOutputStream): UIO[Vector[String]] =
-    ZIO.succeed(JobLogSink.stripAnsi(log.toString(StandardCharsets.UTF_8)).linesIterator.toVector.collect {
-      case BootLine(line) => line
-    })
+    ZIO.succeed(logLines(log).toVector.collect { case BootLine(line) => line })
 
   private def bootHasStarted(log: ByteArrayOutputStream): UIO[Vector[String]] =
     bootLines(log).repeatUntil(_.lastOption.exists(_.startsWith("Started in ")))
@@ -380,7 +385,7 @@ object TestServerBoot extends ZIOSpecDefault {
         exit <- JobLogSink.currentSink.locally(capturing(log)) {
           serving(pidFileOption = None, services = unreachablePool >>> rest, server = unbuiltServer).exit
         }
-        lines = JobLogSink.stripAnsi(log.toString(StandardCharsets.UTF_8)).linesIterator.toList
+        lines = logLines(log)
       } yield assertTrue(
         exit.isFailure,
         lines.exists(_.matches("""\[INFO \d{2}:\d{2}:\d{2}\] Database: 127\.0\.0\.1:1/nowhere"""))
@@ -400,7 +405,7 @@ object TestServerBoot extends ZIOSpecDefault {
         _ <- JobLogSink.currentSink.locally(capturing(log)) {
           CcasServer.withServerEnv(Right(file))(ZIO.logInfo("Starting the server..."))
         }
-        lines = JobLogSink.stripAnsi(log.toString(StandardCharsets.UTF_8)).linesIterator.toList
+        lines = logLines(log)
       } yield assertTrue(
         lines.size == 2,
         lines.head.matches("""\[WARN \d{2}:\d{2}:\d{2}\] could not read server config .+"""),
@@ -416,7 +421,7 @@ object TestServerBoot extends ZIOSpecDefault {
         _ <- JobLogSink.currentSink.locally(capturing(log)) {
           CcasServer.withServerEnv(Left("no directory for ccas.env"))(ZIO.logInfo("Starting the server..."))
         }
-        lines = JobLogSink.stripAnsi(log.toString(StandardCharsets.UTF_8)).linesIterator.toList
+        lines = logLines(log)
       } yield assertTrue(
         lines.size == 2,
         lines.head.matches("""\[WARN \d{2}:\d{2}:\d{2}\] no directory for ccas\.env"""),
@@ -430,8 +435,13 @@ object TestServerBoot extends ZIOSpecDefault {
             port   <- takenPort
             before <- seedBootTargets
             env    <- ZIO.environment[PostgresClient & BodyStore]
-            exit   <- startingOn(new ByteArrayOutputStream(), port, None, realServices(env)).exit
-            after  <- bootTargets
+            exit <- startingOn(
+              new ByteArrayOutputStream(),
+              port,
+              None,
+              realServices(ZLayer.succeedEnvironment(env))
+            ).exit
+            after <- bootTargets
           } yield assertTrue(exit == Exit.fail(BootGuard.Refused), after == before)
         }
       }.provide(FreshSchemaLayer(schema = "test_boot_taken_port", onInit = ServerTables.ensureTables)),
@@ -442,7 +452,7 @@ object TestServerBoot extends ZIOSpecDefault {
           before <- seedBootTargets
           env    <- ZIO.environment[PostgresClient & BodyStore]
           // Port 0 passes the check and binds whatever is free.
-          fiber <- startingOn(new ByteArrayOutputStream(), 0, None, realServices(env)).fork
+          fiber <- startingOn(new ByteArrayOutputStream(), 0, None, realServices(ZLayer.succeedEnvironment(env))).fork
           after <- bootTargets.delay(50.millis).repeatUntil(_.allMovedFrom(before))
           exit  <- fiber.interrupt
         } yield assertTrue(
@@ -474,7 +484,7 @@ object TestServerBoot extends ZIOSpecDefault {
             port <- takenPort
             log  <- ZIO.succeed(new ByteArrayOutputStream())
             _    <- startingOn(log, port, None, noServices).exit
-            lines = JobLogSink.stripAnsi(log.toString(StandardCharsets.UTF_8)).linesIterator.toList
+            lines = logLines(log)
           } yield assertTrue(
             lines.size == 1,
             lines.head.matches(
@@ -557,6 +567,34 @@ object TestServerBoot extends ZIOSpecDefault {
         }
       }
     ),
+    suite("a database at another schema version")(
+      test("a boot on an older schema is refused, and leaves job_run rows, schedules and cache rows untouched") {
+        for {
+          before <- seedBootTargets
+          _      <- recordSchemaVersion(SchemaVersion.Current - 1)
+          env    <- ZIO.environment[PostgresClient & BodyStore]
+          exit   <- startingOn(new ByteArrayOutputStream(), 0, None, realServices(afterPoolInit(env))).exit
+          after  <- bootTargets
+          // As `ccas server up` reads it: layers built side by side can leave more in the cause than the failure.
+          failureOption = exit.causeOption.flatMap(_.failureOption)
+        } yield assertTrue(failureOption.contains(BootGuard.Refused), after == before)
+      }.provide(FreshSchemaLayer(schema = "test_boot_older_schema", onInit = ServerTables.ensureTables)),
+      test("a boot refused over its schema names both versions and says nothing was started") {
+        for {
+          log <- ZIO.succeed(new ByteArrayOutputStream())
+          _   <- recordSchemaVersion(SchemaVersion.Current + 1)
+          env <- ZIO.environment[PostgresClient & BodyStore]
+          _   <- startingOn(log, 0, None, realServices(afterPoolInit(env))).exit
+          errors = logLines(log).filter(_.startsWith("[ERROR"))
+        } yield assertTrue(
+          errors.size == 1,
+          errors.head.contains(s"[boot] This build expects database schema ${SchemaVersion.Current}, "),
+          errors.head.contains(s"this database is at ${SchemaVersion.Current + 1}"),
+          errors.head.endsWith("Nothing was started and the database wasn't changed.")
+        )
+      }.provide(FreshSchemaLayer(schema = "test_boot_newer_schema", onInit = SchemaVersion.ensureCurrent))
+      // A boot that isn't refused never ends, so without a timeout a broken check would hang these.
+    ) @@ TestAspect.withLiveClock @@ TestAspect.timeout(30.seconds),
     suite("BootGuard")(
       test("a loopback database boots without asking") {
         assertTrue(BootGuard.question(resolved = Right(local), detachedChild = false).isEmpty)
@@ -688,15 +726,24 @@ object TestServerBoot extends ZIOSpecDefault {
 
   // The real layers that write at boot, over the test's schema, with a client that answers every request with a 404.
   private def realServices(
-    env: ZEnvironment[PostgresClient & BodyStore]
+    stores: RLayer[Settings, PostgresClient & BodyStore]
   ): ZLayer[ProgressDisplay, Throwable, CcasServer.Served] =
     ZLayer.makeSome[ProgressDisplay, CcasServer.Served](
-      ZLayer.succeedEnvironment(env),
+      stores,
       TestChessComClientSupport.dummyLayer,
       JobRunner.live,
       Settings.live,
       JobScheduler.live
     )
+
+  /** `env`, once the pool's init has run on it, as a boot builds its pool. */
+  private def afterPoolInit(
+    env: ZEnvironment[PostgresClient & BodyStore]
+  ): RLayer[Settings, PostgresClient & BodyStore] =
+    ZLayer.fromZIOEnvironment(CcasServer.poolInit.provideSomeEnvironment[Settings](env ++ _).as(env))
+
+  private def recordSchemaVersion(version: Int): RIO[PostgresClient, Int] =
+    connectZIO(sql"UPDATE schema_version SET version = $version".update.run())
 
   private val orphanJobId = JobRunId("job-left-running")
   private val staleUrl    = "https://api.chess.com/pub/club/stale-test"
@@ -722,7 +769,7 @@ object TestServerBoot extends ZIOSpecDefault {
       cache     <- ApiResponseCache.lookupMeta(staleUrl)
     } yield BootTargets(job, schedules, cache)
 
-  // The schedule replaces the seeded ones: the test config seeds every default one disabled, and so never due.
+  // The schedule replaces the seeded ones, which would be due too unless the shell's settings had disabled them.
   private val seedBootTargets: RIO[PostgresClient & BodyStore, BootTargets] = {
     val job =
       JobRun(orphanJobId, JobKind.ClubData, None, RunTrigger.Cli, JobRunStatus.Running, None, longAgo, None, None)

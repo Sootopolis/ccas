@@ -7,7 +7,7 @@ import zio.*
 import zio.http.{Routes, Server}
 import zio.http.netty.NettyConfig
 
-import ccas.analysis.tables.{AppSetting, Tables}
+import ccas.analysis.tables.{AppSetting, SchemaVersion, Tables}
 import ccas.server.config.{ServerConfig, ServerEnvOverlay, ServerEnvPaths}
 import ccas.server.jobs.JobRunner
 import ccas.server.routes.{
@@ -102,11 +102,10 @@ object CcasServer extends ZIOAppDefault {
       )
 
   private def refuseUnlessListenable(host: String, port: Int): IO[BootGuard.Refused.type, Unit] =
-    listenProblem(host, port).flatMap { problemOption =>
-      ZIO.foreachDiscard(problemOption) { problem =>
-        ProgressDisplay.sourced("boot")(ZIO.logError(problem)) *> ZIO.fail(BootGuard.Refused)
-      }
-    }
+    listenProblem(host, port).flatMap(ZIO.foreachDiscard(_)(refuse))
+
+  private def refuse(reason: String): IO[BootGuard.Refused.type, Nothing] =
+    ProgressDisplay.sourced("boot")(ZIO.logError(reason)) *> ZIO.fail(BootGuard.Refused)
 
   /** Why a server couldn't listen on `host:port`, if it couldn't, as the operator should read it. Binds and releases at
     * once: holding the socket until the real bind would leave clients hanging on it until their timeouts through every
@@ -188,14 +187,16 @@ object CcasServer extends ZIOAppDefault {
     } yield ()
   }
 
-  /** The pool's `onInit`: names the database, then applies the tables. The pool is lazy by default
-    * (`initializationFailTimeout = -1`), so naming it first means even a boot that then fails to connect says where it
-    * tried (#320).
+  /** The pool's `onInit`: names the database, then applies the tables, refusing the boot if they are at another schema.
+    * The pool is lazy by default (`initializationFailTimeout = -1`), so naming it first means even a boot that then
+    * fails to connect says where it tried (#320).
     */
   private[server] val poolInit: RIO[PostgresClient & Settings, Unit] =
     ZIO.serviceWithZIO[PostgresClient] { client =>
       ZIO.logInfo(s"Database: ${client.addressOption.fold("address not readable from the configuration")(_.render)}")
-    } *> ServerTables.ensureTables
+    } *> ServerTables.ensureTables.catchSome { case mismatch: SchemaVersion.Mismatch =>
+      refuse(s"${mismatch.getMessage} Nothing was started and the database wasn't changed.")
+    }
 
   /** One pass of every retention sweep this server runs — the job-log files, then the two API-diagnostics tables —
     * with a check for `app_setting` rows nothing reads (#604) between them. Each step is caught on its own — one bad
