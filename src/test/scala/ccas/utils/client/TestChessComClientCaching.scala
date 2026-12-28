@@ -746,7 +746,7 @@ object TestChessComClientCaching extends ZIOSpecDefault {
         )
       }
     },
-    test("a body that fails to decode is recorded in api_fetch_failure with that body") {
+    test("a body that fails to decode is recorded in api_fetch_failure with that body and the decoder's reason alone") {
       val url     = URL.decode("http://test.example.com/api/cacheable/undecodable-recorded").toOption.get
       val badBody = """{"oops":"undecodable-recorded"}"""
       ZIO.scoped {
@@ -756,8 +756,8 @@ object TestChessComClientCaching extends ZIOSpecDefault {
           rows           <- ApiFetchFailure.selectRecent(Instant.EPOCH)
         } yield assertTrue(
           err.isInstanceOf[JsonDecodingException],
-          rows.filter(_.url == url.encode).map(r => (r.errorType, r.responseBody)) ==
-            List(("JsonDecodingException", Some(badBody)))
+          rows.filter(_.url == url.encode).map(r => (r.errorType, r.errorMessage, r.responseBody)) ==
+            List(("JsonDecodingException", Some(".value(missing)"), Some(badBody)))
         )
       }
     },
@@ -775,8 +775,8 @@ object TestChessComClientCaching extends ZIOSpecDefault {
         } yield assertTrue(
           result.isInstanceOf[FetchResult.IdenticalBody[?]],
           err.isInstanceOf[JsonDecodingException],
-          rows.filter(_.url == url.encode).map(r => (r.errorType, r.responseBody)) ==
-            List(("JsonDecodingException", Some(body)))
+          rows.filter(_.url == url.encode).map(r => (r.errorType, r.errorMessage, r.responseBody)) ==
+            List(("JsonDecodingException", Some(".extra(missing)"), Some(body)))
         )
       }
     }
@@ -794,8 +794,7 @@ object TestChessComClientCaching extends ZIOSpecDefault {
           errors         <- loggedErrors
         } yield assertTrue(
           errors.size == 1,
-          errors.exists(_.contains(url.encode)),
-          errors.exists(_.contains(".value(missing)"))
+          errors.exists(_.startsWith(s"Chess.com sent a response we can't read: ${url.encode}: .value(missing). "))
         )
       }
     },
@@ -812,8 +811,7 @@ object TestChessComClientCaching extends ZIOSpecDefault {
         } yield assertTrue(
           result.isInstanceOf[FetchResult.IdenticalBody[?]],
           errors.size == 1,
-          errors.exists(_.contains(url.encode)),
-          errors.exists(_.contains(".extra(missing)"))
+          errors.exists(_.startsWith(s"Chess.com sent a response we can't read: ${url.encode}: .extra(missing). "))
         )
       }
     },

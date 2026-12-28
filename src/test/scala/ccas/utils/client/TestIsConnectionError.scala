@@ -47,7 +47,7 @@ object TestIsConnectionError extends ZIOSpecDefault {
       assertTrue(!ConnectionError.isConnectionError(new ReportedNotFound(url, "\"x\" not found.")))
     },
     test("JsonDecodingException is NOT a connection error even if its message looks network-y (type excluded first)") {
-      assertTrue(!ConnectionError.isConnectionError(new JsonDecodingException("Connection reset", None)))
+      assertTrue(!ConnectionError.isConnectionError(new JsonDecodingException(url, "Connection reset", None)))
     },
     test("generic RuntimeException with unrelated message is NOT a connection error") {
       assertTrue(!ConnectionError.isConnectionError(new RuntimeException("something went wrong")))

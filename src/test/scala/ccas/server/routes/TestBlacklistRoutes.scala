@@ -201,7 +201,8 @@ object TestBlacklistRoutes extends ZIOSpecDefault {
     testPostAddMultipleUsernames,
     testPostAddWithMonthsSetsExpiresAt,
     testPostMonthsBelowOneRefused,
-    testPostUnknownKeyRefused
+    testPostUnknownKeyRefused,
+    testPostUnreadableProfile
   )
 
   private def bySlug(slug: ClubSlug): String = s"""{"kind":"by_slug","slug":"$slug"}"""
@@ -217,6 +218,21 @@ object TestBlacklistRoutes extends ZIOSpecDefault {
       entries <- RecruitmentBlacklist.selectActiveByClub(testClubId, now)
     } yield assertTrue(resp.status == Status.BadRequest, entries.isEmpty)
   }
+
+  private def testPostUnreadableProfile =
+    test("POST for a player whose profile can't be read answers 502 naming the page, and blacklists nobody") {
+      val body = s"""{"club":${bySlug(testClubSlug)},"usernames":["unreadable"]}"""
+      for {
+        _        <- ensureClub
+        response <- runReq(Method.POST, "/api/blacklist", body, Map("player/unreadable" -> """{"not":"a player"}"""))
+        error    <- response.body.asString
+        entries  <- RecruitmentBlacklist.selectByClub(testClubId)
+      } yield assertTrue(
+        response.status == Status.BadGateway,
+        error.contains("unreadable answer from https://api.chess.com/pub/player/unreadable: "),
+        entries.isEmpty
+      )
+    }
 
   private def testPostBadJson = test("POST with malformed JSON returns 400") {
     for {

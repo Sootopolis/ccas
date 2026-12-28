@@ -138,6 +138,26 @@ object TestMain extends ZIOSpecDefault {
           )
         }
     },
+    test("an empty job id or setting key exits 2 and sends nothing") {
+      val refusals = List(
+        List("logs", "")                 -> "job id",
+        List("cancel", "")               -> "job id",
+        List("settings", "set", "", "5") -> "setting key",
+        List("settings", "unset", "")    -> "setting key"
+      )
+      ZIO.foreach(refusals)((words, what) => runWords(words).map(_ -> what)).map { rans =>
+        assertTrue(
+          rans.forall { (ran, what) =>
+            ran.code == ExitCode(2) && ran.asked.isEmpty && ran.err.endsWith(s"error: $what must not be blank\n")
+          }
+        )
+      }
+    },
+    test("settings unset sends a key of only spaces, which a stored row can have") {
+      runWords(List("settings", "unset", " ")).map { ran =>
+        assertTrue(ran.asked.headOption.exists(_.endsWith("/api/settings/%20")))
+      }
+    },
     test("an address of the wrong kind of page exits 2 and sends nothing") {
       val player  = "https://www.chess.com/member/alice"
       val club    = "https://www.chess.com/club/team-beta"

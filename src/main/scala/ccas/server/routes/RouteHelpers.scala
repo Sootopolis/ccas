@@ -6,6 +6,7 @@ import zio.json.{JsonDecoder, JsonEncoder}
 
 import ccas.utils.client.{ChessComUnavailableException, HttpStatusException}
 import ccas.utils.errors.{BadRequestException, ErrorResponse, UserFacingError}
+import ccas.utils.json.JsonDecodingException
 
 object RouteHelpers {
 
@@ -37,8 +38,9 @@ object RouteHelpers {
           .as(jsonResponse(Status.ServiceUnavailable, ErrorResponse(outage.getMessage)))
       case None =>
         cause.failureOption match {
-          case Some(e: UserFacingError)     => ZIO.succeed(Response.json(e.renderBody).status(e.status))
-          case Some(e: HttpStatusException) => ZIO.succeed(jsonResponse(Status.BadGateway, ErrorResponse(e.getMessage)))
+          case Some(e: UserFacingError) => ZIO.succeed(Response.json(e.renderBody).status(e.status))
+          case Some(e @ (_: HttpStatusException | _: JsonDecodingException)) =>
+            ZIO.succeed(jsonResponse(Status.BadGateway, ErrorResponse(e.getMessage)))
           case _ =>
             ZIO.logErrorCause(s"Unhandled error in route ${request.method.name} ${request.path.encode}", cause)
               .as(jsonResponse(Status.InternalServerError, ErrorResponse("Internal server error")))
