@@ -298,19 +298,26 @@ private[history] object HistorySeeding {
   private def insertPendingMatches(items: Iterable[HistoryPendingMatch]): RIO[PostgresClient, Unit] =
     ZIO.foreachDiscard(items.grouped(1000).toList)(HistoryPendingMatch.insertBatch)
 
+  /** What [[seedStaleMatches]] queued: `undated` counts the finished matches queued only to date a result. */
+  final case class StaleSeed(stale: Int, undated: Int) {
+    def total: Int = stale + undated
+  }
+
   /** Re-queues stale matches as pending for reprocessing. In include-finished mode this is the full stale set
     * (unfinished or recently completed, via [[ClubMatch.selectStaleForClub]]); in active-only mode it is the
     * actively-changing set only (Registration + InProgress, via [[ClubMatch.selectActiveForClub]]) so already-stored
-    * recently-Finished matches aren't re-fetched.
+    * recently-Finished matches aren't re-fetched. Either mode adds the finished matches with an undated game, of any
+    * age, so that each run tries again to date it (#704).
     */
   def seedStaleMatches(
     clubId: ClubId,
     includeFinished: Boolean
-  ): RIO[PostgresClient, Int] =
+  ): RIO[PostgresClient, StaleSeed] =
     for {
-      ids <-
+      stale <-
         if (includeFinished) { ClubMatch.selectStaleForClub(clubId) }
         else { ClubMatch.selectActiveForClub(clubId) }
-      _ <- insertPendingMatches(ids.map(id => HistoryPendingMatch(clubId = clubId, matchId = id)))
-    } yield ids.size
+      undated <- ClubMatch.selectFinishedWithUndatedGame(clubId).map(_.diff(stale))
+      _       <- insertPendingMatches((stale ++ undated).map(id => HistoryPendingMatch(clubId = clubId, matchId = id)))
+    } yield StaleSeed(stale = stale.size, undated = undated.size)
 }

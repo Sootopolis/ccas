@@ -37,6 +37,7 @@ object TestStatsCommand extends ZIOSpecDefault {
       windowEndOption = None,
       lastRunStartedAtOption = Some(lastRun),
       unreadMatches = Nil,
+      undatedMatches = Nil,
       runningJobIdOption = None
     )
 
@@ -228,6 +229,21 @@ object TestStatsCommand extends ZIOSpecDefault {
             """warning: these figures may leave out the latest games of 7 matches History has still to read: 101, 102, 103, 104, 105 and 2 more. Add --update to run it first.
               |warning: these figures leave out 2 boards whose player we can't identify, in: 9. Each 'ccas history' run tries to.
               |""".stripMargin
+        )
+      },
+      test("undated matches are named, the first five and then a count, and --update runs History to date them") {
+        val undated = answer("before", period(upToDate).copy(undatedMatches = matches(7)))
+        val still   = answer("after", period(upToDate).copy(undatedMatches = matches(1)))
+        for {
+          plain   <- server(undated).flatMap(run(_, november))
+          updated <- server(undated, still).flatMap(run(_, november.copy(update = true)))
+        } yield assertTrue(
+          plain.err == "warning: these figures may count games of 7 matches in the wrong period, as History has no " +
+            "end date for them: 101, 102, 103, 104, 105 and 2 more. Add --update to run it first.\n",
+          updated.requests == Vector("GET stats", HistoryPosted, "follow own", "GET stats"),
+          updated.out.contains("after"),
+          updated.err == "warning: these figures may count games of 1 match in the wrong period, as History has no " +
+            "end date for them: 101. The next History run tries again.\n"
         )
       },
       test("a club History has never completed a run for is told so") {

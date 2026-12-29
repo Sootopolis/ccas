@@ -79,6 +79,7 @@ object HistoryApp {
 
   /** Orchestrates the 4-phase discover workflow for a club's match history. `includeFinished = false` is the
     * active-only fast path (Registration + InProgress); `true` also re-queues already-stored recently-Finished matches.
+    * Both re-queue finished matches with a result to date ([[HistorySeeding.seedStaleMatches]]).
     *
     * A run that can't read the club's own match list does the rest of its work, then fails, since a completed run is
     * taken to have read that list (`StatsCoverage`).
@@ -161,9 +162,12 @@ object HistoryApp {
             s"  Member match lists: ${memberSeed.seeded} new IDs (queried: ${memberSeed.queried}, skipped: ${memberSeed.skipped}, failed: ${memberSeed.failed})"
           )
 
-          seedStale <- HistorySeeding.seedStaleMatches(ctx.clubId, includeFinished)
-          _         <- seedStaleRef.set(seedStale)
-          _         <- ZIO.logInfo(s"  Stale match re-queue: $seedStale matches queued")
+          staleSeed <- HistorySeeding.seedStaleMatches(ctx.clubId, includeFinished)
+          _         <- seedStaleRef.set(staleSeed.total)
+          _         <- ZIO.logInfo(s"  Stale match re-queue: ${staleSeed.stale} matches queued")
+          _ <- ZIO.whenDiscard(staleSeed.undated > 0) {
+            ZIO.logInfo(s"  Finished matches with an undated result: ${staleSeed.undated} queued, to date them")
+          }
 
           // Phase 3: Process matches (BFS waves). `excludeMatchIds` is the pre-Phase-2 snapshot — matches stored
           // mid-run aren't in it, so a later wave's discovered-player listing may re-queue one. That costs only a
@@ -176,7 +180,7 @@ object HistoryApp {
           refreshed <- refreshMinHours match {
             case Some(hours) =>
               ZIO.logInfo("Phase 3.5: Refreshing settled matches...") *>
-                HistoryProcessing.refreshSettledMatches(ctx, hours)
+                HistoryProcessing.refreshSettledMatches(ctx, hours, runStartedAt = init.startedAt)
             case None => ZIO.succeed(0)
           }
           _ <- refreshedRef.set(refreshed)
@@ -186,7 +190,7 @@ object HistoryApp {
           totals <- HistoryProcessing.readStats(ctx)
           stats = totals
             .copy(matchesRefreshed = refreshed, pendingRemaining = ws.pendingRemaining)
-            .withSeeding(memberSeed, seedClub, seedStale)
+            .withSeeding(memberSeed, seedClub, staleSeed.total)
           // Complete + summary + flag commit atomically: an interrupt can't split them (leaving the run marked complete
           // but unlogged, or finalisedRef unset). logSummary lands the completion summary in the per-job log for HTTP-
           // and scheduler-submitted jobs too — the silent-tail gap membership #130 closed for reconcile.

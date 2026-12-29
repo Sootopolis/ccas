@@ -28,6 +28,8 @@ final case class StatsAnswer(
   *   when the last History job to complete for the club started.
   * @param unreadMatches
   *   matches with something left for History to read that the figures should have.
+  * @param undatedMatches
+  *   finished matches with a result that may be counted in the wrong period, as History has no end date for it.
   * @param runningJobIdOption
   *   the club's History job in progress.
   */
@@ -35,6 +37,7 @@ final case class StatsCoverage(
   @jsonField("windowEnd") windowEndOption: Option[Instant],
   @jsonField("lastRunStartedAt") lastRunStartedAtOption: Option[Instant],
   unreadMatches: List[ClubMatchId],
+  undatedMatches: List[ClubMatchId],
   @jsonField("runningJobId") runningJobIdOption: Option[String]
 ) derives JsonCodec {
 
@@ -47,5 +50,5 @@ final case class StatsCoverage(
     completeToOption.exists(completeTo => windowEndOption.forall(!completeTo.isBefore(_)))
 
   /** Whether History has nothing left to do for these figures. */
-  def covered: Boolean = reachesEnd && unreadMatches.isEmpty
+  def covered: Boolean = reachesEnd && unreadMatches.isEmpty && undatedMatches.isEmpty
 }

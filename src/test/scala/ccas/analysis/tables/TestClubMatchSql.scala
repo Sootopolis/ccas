@@ -16,6 +16,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
     testCreateTables,
     testClubMatchUpsert,
     testClubMatchUpsertUpdate,
+    testClubMatchUpsertKeepsClubs,
     testClubMatchSelectMatchIdsForClub,
     testClubMatchSelectLatestStart,
     testClubMatchSelectStaleForClub,
@@ -136,6 +137,21 @@ object TestClubMatchSql extends ZIOSpecDefault {
       result.get.fetchedAt == Times.t3
     )
   }
+
+  private def testClubMatchUpsertKeepsClubs =
+    test("a match read again keeps its stored clubs where they could not be looked up, and takes those that could") {
+      def readAgain(team1: Option[ClubId], team2: Option[ClubId]) =
+        ClubMatch.upsert(matchFinished.copy(team1ClubIdOption = team1, team2ClubIdOption = team2)) *>
+          ClubMatch.selectId(matchFinished.matchId).map(_.map(row => (row.team1ClubIdOption, row.team2ClubIdOption)))
+      val (a, b) = (Some(clubA.clubId), Some(clubB.clubId))
+      for {
+        _        <- ZIO.foreachDiscard(List(clubA, clubB))(Club.upsert)
+        _        <- readAgain(a, b)
+        notFound <- readAgain(None, None)
+        swapped  <- readAgain(b, a)
+        _        <- ClubMatch.upsert(matchFinished)
+      } yield assertTrue(notFound.contains((a, b)), swapped.contains((b, a)))
+    }
 
   private def testClubMatchSelectMatchIdsForClub = test("selectMatchIdsForClub") {
     for {

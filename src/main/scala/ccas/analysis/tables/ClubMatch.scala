@@ -77,15 +77,30 @@ object ClubMatch {
 
   /** Returns only the actively-changing matches for the club — Registration and InProgress, excluding all Finished
     * (and Aborted) rows. This is the active-only (fast-path) counterpart to [[selectStaleForClub]]: it never re-queues
-    * a match we already have stored as Finished, since Finished data is effectively immutable. Newly-finished matches
-    * absent from `club_match` are still discovered via the listing-seed paths, and an InProgress row that has since
-    * finished is re-fetched here (it is stored as InProgress) so the terminal state is captured exactly once.
+    * a match we already have stored as Finished, since Finished data is effectively immutable; those stored with an
+    * undated game are [[selectFinishedWithUndatedGame]]'s. Newly-finished matches absent from `club_match` are still
+    * discovered via the listing-seed paths, and an InProgress row that has since finished is re-fetched here (it is
+    * stored as InProgress) so the terminal state is captured exactly once.
     */
   def selectActiveForClub(clubId: ClubId): ZIO[PostgresClient, SQLException, List[ClubMatchId]] =
     connectZIO {
       sql"""SELECT match_id FROM club_match
             WHERE (team1_club_id = $clubId OR team2_club_id = $clubId)
             AND status NOT IN ('Aborted', 'Finished')"""
+        .query[ClubMatchId].run().toList
+    }
+
+  /** The club's finished matches holding a game that [[ClubMatchGame.isUndated]], however long ago they finished: its
+    * board could not be read when the match last was.
+    */
+  def selectFinishedWithUndatedGame(clubId: ClubId): ZIO[PostgresClient, SQLException, List[ClubMatchId]] =
+    connectZIO {
+      sql"""SELECT cm.match_id FROM club_match cm
+            WHERE (cm.team1_club_id = $clubId OR cm.team2_club_id = $clubId)
+            AND cm.status = 'Finished'
+            AND EXISTS (
+              SELECT 1 FROM club_match_game g
+              WHERE g.match_id = cm.match_id AND ${ClubMatchGame.isUndatedSql})"""
         .query[ClubMatchId].run().toList
     }
 
@@ -147,8 +162,10 @@ object ClubMatch {
               name = EXCLUDED.name, status = EXCLUDED.status,
               time_class = EXCLUDED.time_class, start_time = EXCLUDED.start_time, end_time = EXCLUDED.end_time,
               boards = EXCLUDED.boards,
-              team1_club_id = EXCLUDED.team1_club_id, team1_score_x2 = EXCLUDED.team1_score_x2,
-              team2_club_id = EXCLUDED.team2_club_id, team2_score_x2 = EXCLUDED.team2_score_x2,
+              team1_club_id = COALESCE(EXCLUDED.team1_club_id, club_match.team1_club_id),
+              team1_score_x2 = EXCLUDED.team1_score_x2,
+              team2_club_id = COALESCE(EXCLUDED.team2_club_id, club_match.team2_club_id),
+              team2_score_x2 = EXCLUDED.team2_score_x2,
               fetched_at = EXCLUDED.fetched_at, processed_body_hash = EXCLUDED.processed_body_hash""".update.run()
     }
 
@@ -211,10 +228,15 @@ object ClubMatch {
   def selectProcessedBodyHash(matchId: ClubMatchId): ZIO[PostgresClient, SQLException, Option[String]] =
     selectId(matchId).map(_.flatMap(_.processedBodyHash))
 
-  // Terminal state for matches that 404 with Chess.com's permanent "not found" body. Returns rows affected so
-  // callers can detect orphan match IDs not in club_match (rowsAffected = 0).
+  /** Marks a match Chess.com reports missing as Aborted, which takes it out of the figures and of what runs re-queue. A
+    * finished match with a result stored is left as it is, since it was played. Returns 0 then, and for a match not
+    * stored.
+    */
   def markAborted(matchId: ClubMatchId, at: Instant): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
-      sql"UPDATE club_match SET status = 'Aborted', fetched_at = $at WHERE match_id = $matchId".update.run()
+      sql"""UPDATE club_match cm SET status = 'Aborted', fetched_at = $at
+            WHERE cm.match_id = $matchId
+            AND NOT (cm.status = 'Finished' AND EXISTS (
+              SELECT 1 FROM club_match_game g WHERE g.match_id = cm.match_id AND g.winner IS NOT NULL))""".update.run()
     }
 }

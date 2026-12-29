@@ -133,7 +133,7 @@ private[cli] object StatsCommand {
   private def allTimeSpan(coverage: StatsCoverage): String =
     coverage.completeToOption.fold("all time")(completeTo => s"all time, complete to ${completeTo.displayUtc}")
 
-  /** What the figures may leave out, a line for each reason. Once `updated`, none suggests `--update`. */
+  /** What the figures may leave out or misplace, a line for each reason. Once `updated`, none suggests `--update`. */
   private def warnings(answer: StatsAnswer, updated: Boolean): List[String] = {
     val coverage = answer.coverage
     val remedy =
@@ -153,11 +153,15 @@ private[cli] object StatsCommand {
       s"these figures may leave out the latest games of ${StatsTable.counted(coverage.unreadMatches.size, "match", "matches")} " +
         s"History has still to read: ${named(coverage.unreadMatches)}. $remedy"
     }
+    val undated = Option.when(coverage.undatedMatches.nonEmpty) {
+      s"these figures may count games of ${StatsTable.counted(coverage.undatedMatches.size, "match", "matches")} in the " +
+        s"wrong period, as History has no end date for them: ${named(coverage.undatedMatches)}. $remedy"
+    }
     val unidentified = Option.when(answer.unidentifiedBoards.nonEmpty) {
       s"these figures leave out ${StatsTable.counted(answer.unidentifiedBoards.size, "board", "boards")} whose player we can't " +
         s"identify, in: ${named(answer.unidentifiedBoards.distinct)}. Each 'ccas history' run tries to."
     }
-    List(behind, unread, unidentified).flatten
+    List(behind, unread, undated, unidentified).flatten
   }
 
   private def named(matches: List[ClubMatchId]): String = {

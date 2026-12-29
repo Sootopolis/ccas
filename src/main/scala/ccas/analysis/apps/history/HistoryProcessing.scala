@@ -11,6 +11,7 @@ import ccas.analysis.apps.{ClubSlugRenameResolver, PlayerUpdater}
 import ccas.analysis.tables.*
 import ccas.api.clubmatch.{ApiDailyMatch, ApiMatchBoard}
 import ccas.api.clubmatch.ApiDailyMatch.*
+import ccas.api.misc.enums.ClubMatchStatus
 import ccas.api.misc.subtypes.*
 import ccas.api.player.ApiPlayer
 import ccas.utils.{ApiConcurrency, OncePerKey, ProgressBar, ProgressDisplay}
@@ -127,18 +128,10 @@ private[history] object HistoryProcessing {
       for {
         _ <- processMatch(ctx, pm.matchId).catchAll {
           case _: ReportedNotFound =>
-            for {
-              _         <- ctx.matchesAborted.update(_ + 1)
-              abortedAt <- Clock.instant
-              // markAborted=0 → no club_match row (orphan ref from a /matches list); just drop the pending entry.
-              // A list that still names it queues it again next run. Orphan-skip-table handling is out of scope
-              // (covered by #3 option 2).
-              _ <- withTransaction {
-                ClubMatch.markAborted(pm.matchId, abortedAt) *>
-                  HistoryPendingMatch.delete(ctx.clubId, pm.matchId)
-              }
-              _ <- ZIO.logWarning(s"    Match ${pm.matchId}: aborted (reported not found)")
-            } yield ()
+            // One not stored (an orphan ref from a /matches list) only loses its pending entry, and a list that still
+            // names it queues it again next run. Orphan-skip-table handling is out of scope (covered by #3 option 2).
+            withTransaction(markMissing(pm.matchId) <* HistoryPendingMatch.delete(ctx.clubId, pm.matchId))
+              .flatMap(reportMissing(ctx, s"Match ${pm.matchId}", _))
           case error =>
             for {
               _ <- ctx.matchesFailed.update(_ + 1)
@@ -150,6 +143,22 @@ private[history] object HistoryProcessing {
         _ <- bar.print(n, waveTotal.toInt, s"    Processing matches: $n/$waveTotal")
       } yield ()
     }.withParallelism(ApiConcurrency.fiberCap(ctx.client))
+
+  /** Marks a match Chess.com reports missing as aborted, or returns true if it is kept for the results stored. It then
+    * counts as read now, so that a refresh doesn't ask for it again each time.
+    */
+  private def markMissing(matchId: ClubMatchId): RIO[PostgresClient, Boolean] =
+    for {
+      at        <- Clock.instant
+      _         <- ClubMatch.markAborted(matchId, at)
+      rowOption <- ClubMatch.selectId(matchId)
+      kept = rowOption.exists(_.status != ClubMatchStatus.Aborted)
+      _ <- ZIO.whenDiscard(kept)(ClubMatch.updateFetchedAt(matchId, at))
+    } yield kept
+
+  private def reportMissing(ctx: ProcessingContext, subject: String, kept: Boolean): UIO[Unit] =
+    if (kept) { ZIO.logWarning(s"    $subject: reported not found; kept as finished, with the results stored") }
+    else { ctx.matchesAborted.update(_ + 1) *> ZIO.logWarning(s"    $subject: aborted (reported not found)") }
 
   private def processMatch(
     ctx: ProcessingContext,
@@ -392,19 +401,21 @@ private[history] object HistoryProcessing {
 
   /** Refreshes settled matches by re-fetching from the API — no pending table involvement. A match is settled when it is
     * finished and its `fetchedAt` is at least `StaleWindowDays` (90) past `endTime`; non-finished and recently finished
-    * matches are always handled by stale seeding in Phase 2 instead. Uses cursor-based pagination (`ORDER BY match_id`)
+    * matches are always handled by stale seeding in Phase 2 instead. One this run has already read, such as one queued
+    * to date a result, is left out by `runStartedAt`. Uses cursor-based pagination (`ORDER BY match_id`)
     * so each match is attempted at most once per run; failed matches keep their old `fetchedAt` and are retried on the
     * next `--refresh` invocation.
     */
   def refreshSettledMatches(
     ctx: ProcessingContext,
-    minAgeHours: Int
+    minAgeHours: Int,
+    runStartedAt: Instant
   ): RIO[ProgressDisplay & PostgresClient, Int] =
     for {
       now <- Clock.instant
       cutoffTime =
-        if (minAgeHours <= 0) { now }
-        else { now.minus(JDuration.ofHours(minAgeHours.toLong)) }
+        if (minAgeHours <= 0) { runStartedAt }
+        else { List(runStartedAt, now.minus(JDuration.ofHours(minAgeHours.toLong))).min }
       total <- ClubMatch.countSettledForRefresh(ctx.clubId, cutoffTime)
       refreshed <-
         if (total == 0) { ZIO.logInfo("  No settled matches to refresh").as(0) }
@@ -438,19 +449,9 @@ private[history] object HistoryProcessing {
         ZIO.foreachParDiscard(batch) { matchId =>
           for {
             _ <- refreshSingleMatch(ctx, matchId).catchAll {
-              // No transaction needed here: the refresh path has no pending-table row to delete, and
-              // `markAborted` is the only write. `selectSettledForRefreshBatch` selected this row so
-              // rows-affected is virtually always 1; rows == 0 indicates a concurrent delete.
+              // No transaction needed here, as the refresh path has no pending-table row to delete.
               case _: ReportedNotFound =>
-                for {
-                  _         <- ctx.matchesAborted.update(_ + 1)
-                  abortedAt <- Clock.instant
-                  rows      <- ClubMatch.markAborted(matchId, abortedAt)
-                  msg =
-                    if (rows == 0) s"    Refresh $matchId: reported not found but row vanished (no Aborted write)"
-                    else s"    Refresh $matchId: aborted (reported not found)"
-                  _ <- ZIO.logWarning(msg)
-                } yield ()
+                markMissing(matchId).flatMap(reportMissing(ctx, s"Refresh $matchId", _))
               case error =>
                 for {
                   _ <- failed.update(_ + 1)
