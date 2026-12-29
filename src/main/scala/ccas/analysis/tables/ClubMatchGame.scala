@@ -46,6 +46,9 @@ final case class ClubMatchGame(
 
 object ClubMatchGame {
 
+  /** [[ClubMatchGame.isUndated]] in SQL, for a query that calls this table `g`. */
+  private[analysis] val isUndatedSql = SqlLiteral("g.detail IS NOT NULL AND g.end_time IS NULL")
+
   def createTable: ZIO[PostgresClient, SQLException, Int] =
     transactZIO {
       sql"""CREATE TABLE IF NOT EXISTS club_match_game (

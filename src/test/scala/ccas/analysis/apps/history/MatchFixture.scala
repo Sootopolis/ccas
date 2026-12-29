@@ -57,6 +57,13 @@ private[history] final case class MatchFixture(matchId: ClubMatchId, boards: Int
     processedBodyHash = None
   )
 
+  /** [[row]] once the match has finished and was last read past the stale window. */
+  val settled: ClubMatch = row.copy(
+    status = ClubMatchStatus.Finished,
+    endTime = Some(matchEnd),
+    fetchedAt = matchEnd.plus(Duration.ofDays(100))
+  )
+
   def board(number: Int): ClubMatchBoard = ClubMatchBoard(
     matchId = matchId,
     board = number.toShort,
@@ -126,6 +133,10 @@ private[history] final case class MatchFixture(matchId: ClubMatchId, boards: Int
     } yield ()
   }
 
+  /** The match as stored once [[settled]], in nobody's queue. */
+  def seedSettled(games: Set[ClubMatchGame]): ZIO[PostgresClient, Throwable, Unit] =
+    seed(games) *> ClubMatch.upsert(settled) *> HistoryPendingMatch.delete(clubId, matchId).unit
+
   def storedBoard(number: Int): ZIO[PostgresClient, Throwable, Option[ClubMatchBoard]] =
     ClubMatchBoard.selectMatch(matchId).map(_.find(_.board == number.toShort))
 
@@ -160,12 +171,26 @@ private[history] final case class MatchFixture(matchId: ClubMatchId, boards: Int
   def page(wonOn: Set[Int], removed: List[Username]): Response =
     pageListing(ourBoards = numbers, theirBoards = numbers, wonOn, removed)
 
+  /** The match's own page once it has finished, with every game won by us. */
+  def finishedPage: Response =
+    listing(numbers, numbers, wonOn = numbers.toSet, removed = Nil, endOption = Some(matchEnd))
+
   /** [[page]], listing each team's players only on the boards given for it. */
   def pageListing(
     ourBoards: List[Int],
     theirBoards: List[Int],
     wonOn: Set[Int],
     removed: List[Username]
+  ): Response =
+    listing(ourBoards, theirBoards, wonOn, removed, endOption = None)
+
+  /** The match's page, of a match finished at `endOption` or, without it, still running. */
+  private def listing(
+    ourBoards: List[Int],
+    theirBoards: List[Int],
+    wonOn: Set[Int],
+    removed: List[Username],
+    endOption: Option[Instant]
   ): Response = {
     def team(slug: ClubSlug, score: Int, listed: List[Int], name: Int => Username, result: String) = {
       val names    = listed.map(name)
@@ -178,14 +203,13 @@ private[history] final case class MatchFixture(matchId: ClubMatchId, boards: Int
       s"""{"@id": "https://api.chess.com/pub/club/$slug", "name": "$slug", "url": "https://www.chess.com/club/$slug",
          "score": $score, "players": [${players.mkString(",")}], "fair_play_removals": [${removals.mkString(",")}]}"""
     }
-    Response.json(
-      s"""{"@id": "https://api.chess.com/pub/match/$matchId", "name": "Match $matchId",
+    val status = endOption.fold(""""in_progress"""")(end => s""""finished", "end_time": ${end.getEpochSecond}""")
+    Response.json(s"""{"@id": "https://api.chess.com/pub/match/$matchId", "name": "Match $matchId",
          "url": "https://www.chess.com/club/matches/$matchId", "start_time": ${t0.getEpochSecond},
-         "status": "in_progress", "boards": ${ourBoards.size},
+         "status": $status, "boards": ${ourBoards.size},
          "settings": {"rules": "chess", "time_class": "daily", "time_control": "1/259200", "min_required_games": 0},
          "teams": {"team1": ${team(clubSlug, wonOn.size * 2, ourBoards, ours, "win")},
-                   "team2": ${team(opponentSlug, 0, theirBoards, theirs, "resigned")}}}"""
-    )
+                   "team2": ${team(opponentSlug, 0, theirBoards, theirs, "resigned")}}}""")
   }
 
   /** The profile that answers to one of the match's names, as they were when the match was seeded. */
@@ -211,6 +235,8 @@ private[history] object MatchFixture {
   val fetchedAt: Instant = t0.plus(Duration.ofDays(1))
   val end1: Long         = t0.plus(Duration.ofDays(2)).getEpochSecond
   val end2: Long         = t0.plus(Duration.ofDays(3)).getEpochSecond
+
+  val matchEnd: Instant = t0.plus(Duration.ofDays(4))
 
   def brokenPage: Response =
     Response.json(TestChessComClientSupport.internalErrorBody).status(Status.NotFound)

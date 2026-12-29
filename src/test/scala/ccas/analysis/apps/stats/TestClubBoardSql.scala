@@ -21,6 +21,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
     testPeriodGoesByGameEnd,
     testPeriodCountsOneGameOfBoard,
     testPeriodUndatedGame,
+    testFinishedWithUndatedResult,
     testPeriodExcludesAborted,
     testSelectClubBoardsBothSides
   ).provideShared(
@@ -104,7 +105,7 @@ object TestClubBoardSql extends ZIOSpecDefault {
       startTime = None,
       endTime = endTime.map(_.getEpochSecond),
       winner = winner,
-      detail = None,
+      detail = winner.map(_ => GameResultDetail.Resigned),
       team1Rating = None,
       team2Rating = None
     )
@@ -326,6 +327,50 @@ object TestClubBoardSql extends ZIOSpecDefault {
         _      <- insertBoardWithGames(matchId3, 1, Some(player1), Some(player2))
         boards <- ClubBoard.selectClubBoardsInPeriod(ourClubId, Times.t1, Times.t2)
       } yield assertTrue(boards.map(_.matchId) == List(matchId1))
+    }
+
+  private def testFinishedWithUndatedResult =
+    test("a finished match with an undated result is listed if it ran across either end of the period") {
+      val second = Duration.ofSeconds(1)
+      def listed(
+        start: Option[Instant],
+        end: Instant,
+        status: ClubMatchStatus = ClubMatchStatus.Finished,
+        winner: Option[BoardGameWinner] = Some(BoardGameWinner.Team1),
+        gameEnd: Option[Instant] = None
+      ) =
+        for {
+          _ <- seedAll
+          _ <- ClubMatch.upsert(
+            matchRow(matchId1, oppClubId, ourClubId, status = status, endTime = Some(end)).copy(startTime = start)
+          )
+          _       <- ClubMatchBoard.insertBatch(List(boardRow(matchId1, 1, Some(player1), Some(player2))))
+          _       <- ClubMatchGame.insertBatch(List(gameRow(matchId1, 1, team1IsWhite = true, winner, gameEnd)))
+          matches <- ClubBoard.selectFinishedWithUndatedResult(ourClubId, since = Times.t1, until = Times.t2)
+        } yield matches == List(matchId1)
+      for {
+        acrossStart <- listed(Some(Times.t1.minus(second)), Times.t1)
+        acrossEnd   <- listed(Some(Times.t2.minus(second)), Times.t2)
+        acrossBoth  <- listed(Some(Times.t0), Times.t3)
+        noStart     <- listed(None, Times.t1)
+        inside      <- listed(Some(Times.t1), Times.t2.minus(second))
+        before      <- listed(Some(Times.t0), Times.t1.minus(second))
+        after       <- listed(Some(Times.t2), Times.t3)
+        dated       <- listed(Some(Times.t0), Times.t3, gameEnd = Some(Times.t1))
+        noResult    <- listed(Some(Times.t0), Times.t3, winner = None)
+        aborted     <- listed(Some(Times.t0), Times.t3, status = ClubMatchStatus.Aborted)
+      } yield assertTrue(
+        acrossStart,
+        acrossEnd,
+        acrossBoth,
+        noStart,
+        !inside,
+        !before,
+        !after,
+        !dated,
+        !noResult,
+        !aborted
+      )
     }
 
   private def testPeriodExcludesAborted = test("a window leaves out an aborted match's games") {

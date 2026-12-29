@@ -77,8 +77,11 @@ object StatsApp {
       unread <- ZIO.foreach(lastRunStartedAtOption) { startedAt =>
         HistoryPendingMatch.selectUnreadSince(clubId, readSince(startedAt, periodOption), periodOption.map(_.until))
       }
-      // All-time counts such a result, which needs no date.
-      undated <- ZIO.foreach(periodOption)(period => ClubBoard.selectRunningWithUndatedResult(clubId, period.until))
+      // All-time counts a result without an end date, which it doesn't need.
+      leftOut <- ZIO.foreach(periodOption)(period => ClubBoard.selectRunningWithUndatedResult(clubId, period.until))
+      undated <- ZIO.foreach(periodOption) { period =>
+        ClubBoard.selectFinishedWithUndatedResult(clubId, period.since, period.until)
+      }
       boards <- periodOption match {
         case Some(period) => ClubBoard.selectClubBoardsInPeriod(clubId, period.since, period.until)
         case None         => ClubBoard.selectClubBoards(clubId)
@@ -90,7 +93,8 @@ object StatsApp {
       coverage = StatsCoverage(
         windowEndOption = periodOption.map(_.until),
         lastRunStartedAtOption = lastRunStartedAtOption,
-        unreadMatches = (unread ++ undated).flatten.toList.distinct.sortBy(ClubMatchId.unwrap),
+        unreadMatches = (unread ++ leftOut).flatten.toList.distinct.sortBy(ClubMatchId.unwrap),
+        undatedMatches = undated.getOrElse(Nil),
         runningJobIdOption = runningJobIdOption.map(JobRunId.unwrap)
       )
     )

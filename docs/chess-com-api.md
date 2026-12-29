@@ -156,6 +156,12 @@ The list includes finished matches where the player was on the team but got no b
 
 *In the 30 days to 2026-12-22, 57 match pages failed this way, one of them 7 times between 3 and 21 December. That day all 24 boards of two failing matches, 5008482 and 5003638, answered ([#682](https://github.com/Sootopolis/ccas/issues/682)).*
 
+### Old matches still answer, boards included
+
+`/pub/match/{id}` and `/pub/match/{id}/{board}` still answer for matches finished many years ago, the board with each game's id, times and ratings. So a result stored without its end date can be dated later.
+
+*Observed 2026-12-29 ([#704](https://github.com/Sootopolis/ccas/issues/704)): 80 boards of 78 matches finished from 2009 to 2026 all gave both games' end dates. For 70 of the matches the page was read too, and its clubs, scores and player names agreed with those stored in May 2026.*
+
 ### A board shows its players' current names
 
 A finished board names its players as they are called now, not as they were when they played, a closed account's `x-` name included. That is what makes it a way to find a renamed player. Our copy can be behind: we cache a finished board for the hour its headers allow, so one that still shows the old name cannot say there is no new one.

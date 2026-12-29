@@ -133,6 +133,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
         windowEndOption = until.map(_ => Instant.parse("2026-12-01T06:00:00Z")),
         lastRunStartedAtOption = Some(Instant.parse("2026-12-02T08:30:00Z")),
         unreadMatches = Nil,
+        undatedMatches = Nil,
         runningJobIdOption = None
       )
       val figures = StatsAnswer(players, unidentifiedBoards = Nil, coverage)

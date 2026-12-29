@@ -261,7 +261,7 @@ object TestRefreshSingleMatch extends ZIOSpecDefault {
         )
         client <- TestChessComClientSupport.fakeClient(routes)
         ctx    <- ProcessingContext.make(client, isolatedClubId, isolatedClubSlug, Map.empty, Set.empty)
-        refreshed <- HistoryProcessing.refreshSettledMatches(ctx, minAgeHours = 0)
+        refreshed <- HistoryProcessing.refreshSettledMatches(ctx, minAgeHours = 0, runStartedAt = Instant.now())
           .provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](ProgressDisplay.make(enabled = false)))
         rowAfter <- ClubMatch.selectId(matchId)
         aborted  <- ctx.matchesAborted.get

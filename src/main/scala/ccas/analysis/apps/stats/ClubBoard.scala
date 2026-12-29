@@ -6,6 +6,7 @@ import java.time.Instant
 import com.augustnagro.magnum.*
 import zio.ZIO
 
+import ccas.analysis.tables.ClubMatchGame
 import ccas.api.misc.enums.BoardGameWinner
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, PlayerId}
 import ccas.utils.sql.PostgresClient
@@ -76,7 +77,29 @@ object ClubBoard {
               AND cm.status = 'InProgress' AND COALESCE(cm.start_time < $until, true)
               AND EXISTS (
                 SELECT 1 FROM club_match_game g
-                WHERE g.match_id = cm.match_id AND g.winner IS NOT NULL AND g.end_time IS NULL)"""
+                WHERE g.match_id = cm.match_id AND g.winner IS NOT NULL AND ${ClubMatchGame.isUndatedSql})"""
+        .query[ClubMatchId].run().toList
+    }
+
+  /** The club's finished matches with a result stored without its end date that [[selectClubBoardsInPeriod]] may count
+    * in the wrong period: those that ran across `since` or `until`, as one wholly inside the period, or outside it, has
+    * its games counted rightly whenever they ended. Each History run reads them again.
+    */
+  def selectFinishedWithUndatedResult(
+    clubId: ClubId,
+    since: Instant,
+    until: Instant
+  ): ZIO[PostgresClient, SQLException, List[ClubMatchId]] =
+    connectZIO {
+      sql"""SELECT cm.match_id FROM club_match cm
+            WHERE (cm.team1_club_id = $clubId OR cm.team2_club_id = $clubId)
+              AND cm.status = 'Finished'
+              AND ((COALESCE(cm.start_time < $since, true) AND cm.end_time >= $since)
+                OR (COALESCE(cm.start_time < $until, true) AND cm.end_time >= $until))
+              AND EXISTS (
+                SELECT 1 FROM club_match_game g
+                WHERE g.match_id = cm.match_id AND g.winner IS NOT NULL AND ${ClubMatchGame.isUndatedSql})
+            ORDER BY cm.match_id"""
         .query[ClubMatchId].run().toList
     }
 

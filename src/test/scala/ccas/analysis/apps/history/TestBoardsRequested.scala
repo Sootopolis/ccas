@@ -1,10 +1,9 @@
 package ccas.analysis.apps.history
 
 import java.sql.SQLException
-import java.time.Duration
 
 import com.augustnagro.magnum.*
-import zio.{Ref, ZIO}
+import zio.{Clock, Ref, RIO, ZIO}
 import zio.http.Response
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
@@ -14,8 +13,9 @@ import ccas.analysis.apps.TestTimes.t0
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiPlayerJson
 import ccas.analysis.tables.*
 import ccas.api.misc.enums.ClubMatchStatus
-import ccas.api.misc.subtypes.{ClubMatchId, PlayerId, Username}
-import ccas.utils.client.BodyStore
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, PlayerId, Username}
+import ccas.utils.ProgressDisplay
+import ccas.utils.client.{BodyStore, ChessComClient}
 import ccas.utils.sql.{ForcedOverlap, FreshSchemaLayer, PostgresClient}
 import ccas.utils.sql.PostgresClient.connectZIO
 
@@ -35,6 +35,10 @@ object TestBoardsRequested extends ZIOSpecDefault {
       _ <- ClubMatchGame.deleteBoard(fixture.matchId, n.toShort)
       _ <- ClubMatchGame.insertBatch(fixture.wonBoth(n))
     } yield ()
+
+  /** Both games of board `n`, won by us and stored without their end dates. */
+  private def undatedOn(fixture: MatchFixture, n: Int): Set[ClubMatchGame] =
+    Set(true, false).map(fixture.won(n, _, endTime = None))
 
   override def spec: Spec[Any, Throwable] = (suite("the boards History requests for a match")(
     test("a new match has every board requested and every player looked up") {
@@ -265,7 +269,7 @@ object TestBoardsRequested extends ZIOSpecDefault {
     },
     test("a refresh requests only the boards with an undated result, and then records its marker") {
       val fixture = MatchFixture(ClubMatchId(6859), boards = 2)
-      val undated = Set(true, false).map(fixture.won(2, _, endTime = None))
+      val undated = undatedOn(fixture, 2)
       for {
         _ <- fixture.seed(fixture.wonBoth(1) ++ undated)
         run <- serving(fixture.page(wonOn = Set(1, 2), removed = Nil), fixture.profile) { n =>
@@ -281,15 +285,9 @@ object TestBoardsRequested extends ZIOSpecDefault {
     },
     test("a run's summary counts the boards its refresh requested") {
       val fixture = MatchFixture(ClubMatchId(6863), boards = 2)
-      val undated = Set(true, false).map(fixture.won(2, _, endTime = None))
-      val settled = fixture.row.copy(
-        status = ClubMatchStatus.Finished,
-        endTime = Some(t0.plus(Duration.ofDays(4))),
-        fetchedAt = t0.plus(Duration.ofDays(100))
-      )
       for {
-        _ <- fixture.seed(fixture.wonBoth(1) ++ undated)
-        _ <- ClubMatch.upsert(settled) *> HistoryPendingMatch.delete(clubId, fixture.matchId)
+        // Board 2's games are stored as running, not as undated results, which the run would queue before its refresh.
+        _ <- fixture.seedSettled(fixture.wonBoth(1))
         run <- runHistory(fixture.page(wonOn = Set(1, 2), removed = Nil), HistoryTestSupport.refreshRun(clubSlug)) { n =>
           ZIO.succeed(fixture.bothWon(n))
         }
@@ -299,6 +297,126 @@ object TestBoardsRequested extends ZIOSpecDefault {
         logged.contains("Boards requested: 1"),
         logged.exists(m => m.contains("boards updated: 1 |") && m.contains("| refreshed: 1"))
       )
+    },
+    test("an ordinary run dates a finished match's undated results, requesting only their board") {
+      val fixture = MatchFixture(ClubMatchId(6871), boards = 2)
+      for {
+        _ <- fixture.seedSettled(fixture.wonBoth(1) ++ undatedOn(fixture, 2))
+        run <- runHistory(fixture.finishedPage, HistoryTestSupport.plainRun(clubSlug)) { n =>
+          ZIO.succeed(fixture.bothWon(n))
+        }
+        results <- fixture.storedGames(2)
+        row     <- ClubMatch.selectId(fixture.matchId)
+        status  <- fixture.pendingStatus
+        logged  <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        run.boardsRequested == List(2),
+        results == fixture.wonBoth(2),
+        row.exists(_.status == ClubMatchStatus.Finished),
+        status.isEmpty,
+        logged.contains("  Finished matches with an undated result: 1 queued, to date them")
+      )
+    },
+    test("a refresh leaves out a match its own run has just tried to date, its board unread or its page missing") {
+      val fixture = MatchFixture(ClubMatchId(6876), boards = 1)
+      def requestsOf(page: Response, history: RIO[ProgressDisplay & ChessComClient & PostgresClient, Unit]) =
+        MatchFixture.clearMatches *> fixture.seedSettled(undatedOn(fixture, 1)) *>
+          runHistory(page, history)(_ => ZIO.succeed(brokenPage)).map(_.boardsRequested)
+      for {
+        ordinary  <- requestsOf(fixture.finishedPage, HistoryTestSupport.plainRun(clubSlug))
+        refreshed <- requestsOf(fixture.finishedPage, HistoryTestSupport.refreshRun(clubSlug))
+        _         <- requestsOf(missingPage, HistoryTestSupport.refreshRun(clubSlug))
+        missing   <- ZTestLogger.logOutput.map(_.map(_.message()).filter(_.contains("6876: reported not found")))
+      } yield assertTrue(
+        ordinary.nonEmpty,
+        refreshed == ordinary,
+        missing.toList == List("    Match 6876: reported not found; kept as finished, with the results stored")
+      )
+    },
+    test("a finished match whose undated result's board can't be read is tried again by the next run") {
+      val fixture = MatchFixture(ClubMatchId(6872), boards = 1)
+      val undated = undatedOn(fixture, 1)
+      def run(board: Response) =
+        runHistory(fixture.finishedPage, HistoryTestSupport.plainRun(clubSlug))(_ => ZIO.succeed(board))
+      for {
+        _      <- fixture.seedSettled(undated)
+        failed <- run(brokenPage)
+        kept   <- fixture.storedGames(1)
+        read   <- run(fixture.bothWon(1))
+        dated  <- fixture.storedGames(1)
+      } yield assertTrue(
+        failed.boardsRequested.distinct == List(1),
+        kept.map(game => (game.team1IsWhite, game.winner, game.endTime)) ==
+          undated.map(game => (game.team1IsWhite, game.winner, None)),
+        read.boardsRequested == List(1),
+        dated == fixture.wonBoth(1)
+      )
+    },
+    test("of finished matches, only the club's own with an undated result are queued again, however old") {
+      val fixture = MatchFixture(ClubMatchId(6873), boards = 1)
+      // What a run queues, in the default mode and with --include-finished.
+      def queuedFor(club: ClubId) =
+        ZIO.foreach(List(false, true))(HistorySeeding.seedStaleMatches(club, _))
+      def queuedWith(games: Set[ClubMatchGame], row: ClubMatch) =
+        MatchFixture.clearMatches *> fixture.seedSettled(games) *> ClubMatch.upsert(row) *> queuedFor(clubId)
+      val undated = undatedOn(fixture, 1)
+      val none    = List.fill(2)(HistorySeeding.StaleSeed(stale = 0, undated = 0))
+      for {
+        toDate   <- queuedWith(undated, fixture.settled)
+        status   <- fixture.pendingStatus
+        others   <- queuedFor(ClubId(684))
+        dated    <- queuedWith(fixture.wonBoth(1), fixture.settled)
+        noResult <- queuedWith(Set.empty, fixture.settled)
+        aborted  <- queuedWith(undated, fixture.settled.copy(status = ClubMatchStatus.Aborted))
+        // Queued as stale in the second mode, so not counted twice.
+        recent <- queuedWith(undated, fixture.settled.copy(fetchedAt = matchEnd))
+      } yield assertTrue(
+        toDate == List.fill(2)(HistorySeeding.StaleSeed(stale = 0, undated = 1)),
+        status.contains(PendingMatchStatus.New),
+        List(others, dated, noResult, aborted).forall(_ == none),
+        recent == List(HistorySeeding.StaleSeed(0, undated = 1), HistorySeeding.StaleSeed(stale = 1, undated = 0))
+      )
+    },
+    test("a finished match with results that is reported not found is kept, and counts as read, queued or refreshed") {
+      val fixture = MatchFixture(ClubMatchId(6874), boards = 1)
+      val undated = undatedOn(fixture, 1)
+      val state =
+        ClubMatch.selectId(fixture.matchId).someOrFailException <*> fixture.storedGames(1) <*> fixture.pendingStatus
+      for {
+        _          <- fixture.seedSettled(undated) *> fixture.queue
+        queued     <- process(fixture, missingPage)
+        afterQueue <- state
+        refreshed <- serving(missingPage, fixture.profile)(_ => ZIO.succeed(missingPage)) { ctx =>
+          Clock.instant.flatMap(HistoryProcessing.refreshSettledMatches(ctx, minAgeHours = 0, _))
+        }
+        afterwards <- state
+        aborted    <- ZIO.foreach(List(queued, refreshed))(_.ctx.matchesAborted.get)
+        logged     <- ZTestLogger.logOutput.map(_.map(_.message()))
+      } yield assertTrue(
+        List(afterQueue, afterwards).forall { (row, games, status) =>
+          row.copy(fetchedAt = fixture.settled.fetchedAt) == fixture.settled && games == undated && status.isEmpty
+        },
+        afterQueue._1.fetchedAt.isAfter(fixture.settled.fetchedAt),
+        afterwards._1.fetchedAt.isAfter(afterQueue._1.fetchedAt),
+        aborted == List(0, 0),
+        List("Match", "Refresh").forall { subject =>
+          logged.contains(s"    $subject 6874: reported not found; kept as finished, with the results stored")
+        }
+      )
+    },
+    test("a match reported not found is still aborted while it runs, or if it finished with no result stored") {
+      val fixture = MatchFixture(ClubMatchId(6875), boards = 1)
+      def statusAfter(row: ClubMatch, games: Set[ClubMatchGame]) =
+        for {
+          _       <- MatchFixture.clearMatches *> fixture.seed(games) *> ClubMatch.upsert(row)
+          run     <- process(fixture, missingPage)
+          after   <- ClubMatch.selectId(fixture.matchId)
+          aborted <- run.ctx.matchesAborted.get
+        } yield (after.map(_.status), aborted)
+      for {
+        running  <- statusAfter(fixture.row, fixture.wonBoth(1))
+        noResult <- statusAfter(fixture.settled, Set.empty)
+      } yield assertTrue(List(running, noResult).forall(_ == (Some(ClubMatchStatus.Aborted), 1)))
     },
     test("a board the page no longer lists is removed, and the others are not requested") {
       val fixture = MatchFixture(ClubMatchId(6860), boards = 2)

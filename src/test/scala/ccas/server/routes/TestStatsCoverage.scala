@@ -9,7 +9,7 @@ import ccas.analysis.apps.{ClubQuery, NamedClub}
 import ccas.analysis.apps.stats.StatsCoverage
 import ccas.analysis.tables.*
 import ccas.analysis.tables.subtypes.JobRunId
-import ccas.api.misc.enums.{BoardGameWinner, ClubMatchStatus, TimeClass}
+import ccas.api.misc.enums.{BoardGameWinner, ClubMatchStatus, GameResultDetail, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug}
 import ccas.server.ServerTables
 import ccas.server.jobs.{JobKind, JobRun, JobRunStatus}
@@ -75,6 +75,23 @@ object TestStatsCoverage extends ZIOSpecDefault {
   private def queue(clubId: ClubId, status: PendingMatchStatus): RIO[PostgresClient, Unit] =
     HistoryPendingMatch.insertBatch(List(HistoryPendingMatch(clubId, matchId))) *>
       HistoryPendingMatch.updateStatus(clubId, matchId, status).unit
+
+  private val board: ClubMatchBoard = ClubMatchBoard(matchId, 1, None, false, None, false, 2, 0)
+
+  /** A game of `board` we won, stored without its end date. */
+  private val undatedWin: ClubMatchGame =
+    ClubMatchGame(
+      matchId = matchId,
+      board = 1,
+      team1IsWhite = true,
+      gameIdOption = None,
+      startTime = None,
+      endTime = None,
+      winner = Some(BoardGameWinner.Team1),
+      detail = Some(GameResultDetail.Resigned),
+      team1Rating = None,
+      team2Rating = None
+    )
 
   private def ask(
     sinceOption: Option[Instant],
@@ -206,34 +223,40 @@ object TestStatsCoverage extends ZIOSpecDefault {
       )
     },
     test("a running match with a result but no end date for it is unread for a period it could be in, not all-time") {
-      val board = ClubMatchBoard(matchId, 1, None, false, None, false, 2, 0)
-      def game(endTime: Option[Instant]) =
-        ClubMatchGame(
-          matchId = matchId,
-          board = 1,
-          team1IsWhite = true,
-          gameIdOption = None,
-          startTime = None,
-          endTime = endTime.map(_.getEpochSecond),
-          winner = Some(BoardGameWinner.Team1),
-          detail = None,
-          team1Rating = None,
-          team2Rating = None
-        )
       for {
         _       <- JobRun.insert(completed(dayAfter))
         _       <- ClubMatch.upsert(stored(dayAfter))
         _       <- ClubMatchBoard.insertBatch(List(board))
-        _       <- ClubMatchGame.insertBatch(List(game(None)))
+        _       <- ClubMatchGame.insertBatch(List(undatedWin))
         undated <- askPeriod
         allTime <- askAllTime
         _       <- ClubMatch.upsert(stored(dayAfter).copy(startTime = Some(until)))
         tooLate <- askPeriod
         _       <- TestDbCleanup.clearMatches *> ClubMatch.upsert(stored(dayAfter))
         _       <- ClubMatchBoard.insertBatch(List(board))
-        _       <- ClubMatchGame.insertBatch(List(game(Some(since))))
+        _       <- ClubMatchGame.insertBatch(List(undatedWin.copy(endTime = Some(since.getEpochSecond))))
         dated   <- askPeriod
       } yield assertTrue(undated.unreadMatches == List(matchId), allTime.covered, tooLate.covered, dated.covered)
+    },
+    test("a finished match with an undated result leaves a period it ran across uncovered, not all-time") {
+      val finished = stored(dayAfter).copy(status = ClubMatchStatus.Finished, endTime = Some(until))
+      for {
+        _       <- JobRun.insert(completed(dayAfter))
+        _       <- ClubMatch.upsert(finished)
+        _       <- ClubMatchBoard.insertBatch(List(board))
+        _       <- ClubMatchGame.insertBatch(List(undatedWin))
+        across  <- askPeriod
+        allTime <- askAllTime
+        _       <- ClubMatch.upsert(finished.copy(endTime = Some(until.minusSeconds(1))))
+        inside  <- askPeriod
+      } yield assertTrue(
+        across.undatedMatches == List(matchId),
+        across.unreadMatches.isEmpty,
+        across.reachesEnd,
+        !across.covered,
+        allTime.covered,
+        inside.covered
+      )
     },
     test("a match only another club has queued is never unread") {
       for {
