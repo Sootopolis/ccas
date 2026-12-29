@@ -13,7 +13,7 @@ import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass, Ti
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
-import ccas.utils.sql.{FreshSchemaLayer, PostgresClient, TestDbCleanup}
+import ccas.utils.sql.{ForcedOverlap, FreshSchemaLayer, PostgresClient, TestDbCleanup}
 import ccas.utils.sql.PostgresClient.connectZIO
 
 object TestHistorySeeding extends ZIOSpecDefault {
@@ -320,6 +320,53 @@ object TestHistorySeeding extends ZIOSpecDefault {
         snaps == 1,
         player.exists(_.title.isEmpty)
       )
+    },
+    test("a player found while another run writes their board back without one is linked once it has") {
+      for {
+        _       <- clearTables *> seedClubMatch *> seedPlayer(oppPlayerId, oppUsername)
+        _       <- seedBoardRow(team1Pid = None, team2Pid = Some(oppPlayerId)) *> seedUnresolved(newUsername)
+        client  <- fakeClient(responses = Map(s"player/${newUsername.value}" -> newPlayerJson))
+        display <- ZIO.service[ProgressDisplay]
+        _ <- ForcedOverlap.run(
+          first = ClubMatch.selectFetchedAtForUpdate(matchId) *> ClubMatchBoard.deleteBoards(matchId, List(boardNum)) *>
+            seedBoardRow(team1Pid = None, team2Pid = Some(oppPlayerId)).orDie,
+          second = runRetry(client).provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](display)).orDie
+        )
+        team1Pid   <- boardTeam1Pid
+        unresolved <- unresolvedCount
+      } yield assertTrue(team1Pid.contains(ourPlayerId), unresolved == 0)
+    },
+    test("a retry doesn't deadlock with a run saving the same player on the same match") {
+      for {
+        _       <- clearTables *> seedClubMatch *> seedPlayer(ourPlayerId, oldUsername)
+        _       <- seedBoardRow(team1Pid = None, team2Pid = None) *> seedUnresolved(newUsername)
+        client  <- fakeClient(responses = Map(s"player/${newUsername.value}" -> newPlayerJson))
+        display <- ZIO.service[ProgressDisplay]
+        _ <- ForcedOverlap.runOn(
+          first = ClubMatch.selectFetchedAtForUpdate(matchId),
+          second = runRetry(client).provideSomeEnvironment[PostgresClient](_.add[ProgressDisplay](display)).orDie,
+          // Needs the player's row, which the retry has just updated.
+          firstGoesOn = ClubMatchBoard.deleteBoards(matchId, List(boardNum)) *>
+            seedBoardRow(team1Pid = Some(ourPlayerId), team2Pid = None).orDie
+        )
+        team1Pid   <- boardTeam1Pid
+        player     <- playerRow(ourPlayerId)
+        unresolved <- unresolvedCount
+      } yield assertTrue(
+        team1Pid.contains(ourPlayerId),
+        player.exists(_.username == newUsername),
+        unresolved == 0
+      )
+    },
+    test("an entry whose board has gained a player since is dropped, keeping that player and counting nothing") {
+      for {
+        _          <- clearTables *> seedClubMatch *> seedPlayer(oppPlayerId, oppUsername)
+        _          <- seedBoardRow(team1Pid = Some(oppPlayerId), team2Pid = None) *> seedUnresolved(newUsername)
+        client     <- fakeClient(responses = Map(s"player/${newUsername.value}" -> newPlayerJson))
+        resolved   <- runRetry(client)
+        team1Pid   <- boardTeam1Pid
+        unresolved <- unresolvedCount
+      } yield assertTrue(resolved == 0, team1Pid.contains(oppPlayerId), unresolved == 0)
     }
   )
 

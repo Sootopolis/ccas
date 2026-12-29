@@ -64,21 +64,26 @@ private[history] object HistoryProcessing {
               // Seed matches for newly discovered players
               newPlayers <- ctx.newPlayers.get
               _ <- ZIO.whenDiscard(newPlayers.nonEmpty) {
-                ZIO.logInfo(s"  Querying match lists for ${newPlayers.size} discovered players...") *>
-                  ZIO.foreachParDiscard(newPlayers) { dp =>
-                    HistorySeeding
-                      .seedMatchesForPlayer(
-                        client = ctx.client,
-                        clubId = ctx.clubId,
-                        clubSlug = ctx.clubSlug,
-                        playerId = dp.playerId,
-                        username = dp.username,
-                        excludeMatchIds = excludeMatchIds
-                      )
-                      .catchAll { error =>
-                        ZIO.logWarning(s"  ${dp.username}: failed to seed — ${error.safeMessage}")
-                      }
-                  }.withParallelism(ApiConcurrency.fiberCap(ctx.client))
+                for {
+                  _ <- ZIO.logInfo(s"  Querying match lists for ${newPlayers.size} discovered players...")
+                  // By the names they hold now: the one on a match page can have passed to someone else.
+                  names    <- PlayerName.selectCurrentNames(newPlayers)
+                  progress <- Ref.make(MemberSeedResult.empty)
+                  seed <- HistorySeeding.seedFromMemberMatches(
+                    client = ctx.client,
+                    clubId = ctx.clubId,
+                    clubSlug = ctx.clubSlug,
+                    memberIds = newPlayers,
+                    queriedIds = Set.empty,
+                    memberNames = names,
+                    excludeMatchIds = excludeMatchIds,
+                    progress = progress
+                  )
+                  _ <- ZIO.logInfo(
+                    s"  Their match lists: ${seed.seeded} new IDs (queried: ${seed.queried}, " +
+                      s"no current name: ${seed.skipped}, failed: ${seed.failed})"
+                  )
+                } yield ()
               }
 
               newPendingNew <- HistoryPendingMatch.countNew(ctx.clubId)
@@ -159,14 +164,37 @@ private[history] object HistoryProcessing {
       dailyMatch => processDailyMatch(ctx, matchId, dailyMatch) *> ctx.matchesProcessed.update(_ + 1)
     )
 
-  /** Resolves a fetched daily match's team clubs, then builds and persists its board rows. Marks the match
-    * Unidentified if the target club is not found in either team (data saved, BFS skipped).
+  /** Saves a fetched daily match and takes it off the queue, or marks it Unidentified there if the target club is in
+    * neither team (data saved, BFS skipped).
     */
   private def processDailyMatch(
     ctx: ProcessingContext,
     matchId: ClubMatchId,
     dailyMatch: ApiDailyMatch
   ): RIO[ProgressDisplay & PostgresClient, Unit] =
+    for {
+      identified <- saveMatchPage(ctx, matchId, dailyMatch, bodyHashOption = None) { identified =>
+        if (identified) { HistoryPendingMatch.delete(ctx.clubId, matchId) }
+        else { HistoryPendingMatch.updateStatus(ctx.clubId, matchId, PendingMatchStatus.Unidentified) }
+      }
+      _ <- ZIO.whenDiscard(!identified) {
+        ctx.matchesUnidentified.update(_ + 1) *>
+          ZIO.logWarning(s"    Match $matchId: club ${ctx.clubId} not found in either team (data saved, BFS skipped)")
+      }
+    } yield ()
+
+  /** Stores a match from its page, requesting only the boards whose own page has something to add. Returns whether the
+    * target club is one of its teams, which `alsoSave` is told too, to write in the same transaction.
+    *
+    * `bodyHashOption` becomes the match's `processedBodyHash`, unless a board still has something to add: then none is
+    * stored, so that the next refresh asks for that board again though the match page hasn't changed.
+    */
+  private def saveMatchPage(
+    ctx: ProcessingContext,
+    matchId: ClubMatchId,
+    dailyMatch: ApiDailyMatch,
+    bodyHashOption: Option[String]
+  )(alsoSave: Boolean => RIO[PostgresClient, Any]): RIO[ProgressDisplay & PostgresClient, Boolean] =
     for {
       // Resolve both team club IDs symmetrically
       (team1ClubIdOption, team2ClubIdOption) <-
@@ -187,77 +215,76 @@ private[history] object HistoryProcessing {
         )
 
       fetchedAt <- Clock.instant
-      clubMatch = HistoryBoardBuilder.buildClubMatchRow(
-        matchId,
-        dailyMatch,
-        team1ClubIdOption,
-        team2ClubIdOption,
-        fetchedAt
-      )
+      clubMatch =
+        HistoryBoardBuilder.buildClubMatchRow(matchId, dailyMatch, team1ClubIdOption, team2ClubIdOption, fetchedAt)
 
       // Determine our team position from resolved IDs
-      weAreTeam1: Option[Boolean] =
+      weAreTeam1Option =
         if (team1ClubIdOption.contains(ctx.clubId)) { Some(true) }
-        else if (team2ClubIdOption.contains(ctx.clubId)) { Some(false) }
-        else { None }
+        else { Option.when(team2ClubIdOption.contains(ctx.clubId))(false) }
 
-      // Skip the board API calls and row rebuild if the stored rows are up to date
-      expectedBoards = HistoryBoardBuilder.computeExpectedBoards(dailyMatch)
-      _              <- warnAbortedGames(matchId, dailyMatch)
-      existingBoards <- ClubMatchBoard.selectMatch(matchId)
-      existingGames  <- ClubMatchGame.selectMatch(matchId)
-      _              <- warnLostResults(matchId, HistoryBoardBuilder.boardsLosingAResult(expectedBoards, existingGames))
-      boardSkip = HistoryBoardBuilder.boardsUpToDate(expectedBoards, existingBoards, existingGames)
+      expected <- ZIO.fromEither(HistoryBoardBuilder.computeExpectedBoards(dailyMatch))
+        .mapError(boards => Exception(s"the match page has only one team's player on ${boardList(boards)}"))
+      _      <- warnAbortedGames(matchId, dailyMatch)
+      stored <- selectRows(matchId)
+      _      <- warnKeptResults(matchId, expected.filter(_.lags(stored.games)).map(_.number))
+      fromPage  = HistoryBoardBuilder.mergeMatchPage(matchId, expected, stored, reads = Map.empty)
+      toRequest = fromPage.boardsToRequest
+      upToDate  = fromPage == stored && toRequest.isEmpty
+      reads <-
+        if (upToDate) { ZIO.succeed(Map.empty) }
+        else { readBoards(ctx, matchId, expected, stored, toRequest, weAreTeam1Option) }
 
-      _ <-
-        if (boardSkip) {
-          withTransaction {
-            for {
-              _ <- ClubMatch.upsert(clubMatch)
-              _ <-
-                if (weAreTeam1.isDefined) {
-                  HistoryPendingMatch.delete(ctx.clubId, matchId)
-                } else {
-                  HistoryPendingMatch.updateStatus(ctx.clubId, matchId, PendingMatchStatus.Unidentified)
-                }
-            } yield ()
+      changed <- withTransaction {
+        for {
+          // First, as it locks the match: another run saving its boards has then finished, or waits for this one.
+          _ <- ClubMatch.upsert(clubMatch.copy(processedBodyHash = bodyHashOption.filter(_ => upToDate)))
+          // A stored board lacking a player is read again too: a retry may have found them since.
+          current <-
+            if (upToDate && !stored.lacksAPlayer) { ZIO.succeed(stored) }
+            else { selectRows(matchId) }
+          rows = HistoryBoardBuilder.mergeMatchPage(matchId, expected, current, reads)
+          _ <- saveRows(matchId, current, rows)
+          _ <- recordUnresolvedPlayers(expected, rows, fetchedAt)
+          _ <- ZIO.whenDiscard(!upToDate && bodyHashOption.isDefined && rows.boardsToRequest.isEmpty) {
+            ClubMatch.upsert(clubMatch.copy(processedBodyHash = bodyHashOption))
           }
-        } else {
-          for {
-            boardAndGames <- buildBoardAndGameRows(ctx, matchId, dailyMatch, weAreTeam1, existingBoards, existingGames)
-            (boardRows, gameRowLists) = boardAndGames.unzip
-            gameRows                  = gameRowLists.flatten
-            _ <- withTransaction {
-              for {
-                _ <- ClubMatch.upsert(clubMatch)
-                _ <- ClubMatchBoard.deleteMatch(matchId)
-                _ <- ClubMatchBoard.insertBatch(boardRows)
-                _ <- ClubMatchGame.insertBatch(gameRows)
-                _ <-
-                  if (weAreTeam1.isDefined) {
-                    HistoryPendingMatch.delete(ctx.clubId, matchId)
-                  } else {
-                    HistoryPendingMatch.updateStatus(ctx.clubId, matchId, PendingMatchStatus.Unidentified)
-                  }
-              } yield ()
-            }
-            _ <- ctx.matchesBoardsUpdated.update(_ + 1)
-          } yield ()
-        }
-      _ <- ZIO.whenDiscard(weAreTeam1.isEmpty) {
-        ctx.matchesUnidentified.update(_ + 1) *>
-          ZIO.logWarning(s"    Match $matchId: club ${ctx.clubId} not found in either team (data saved, BFS skipped)")
+          _ <- alsoSave(weAreTeam1Option.isDefined)
+        } yield rows != current
       }
-    } yield ()
+      _ <- ZIO.whenDiscard(changed)(ctx.matchesBoardsUpdated.update(_ + 1))
+    } yield weAreTeam1Option.isDefined
 
-  /** Warns of results the rebuild is about to drop. Seen only if a match page lags its boards, whose results are stored
-    * while it fails; whether it can is unknown (#685).
+  private def selectRows(matchId: ClubMatchId): RIO[PostgresClient, HistoryBoardBuilder.MatchRows] =
+    for {
+      boards <- ClubMatchBoard.selectMatch(matchId)
+      games  <- ClubMatchGame.selectMatch(matchId)
+    } yield HistoryBoardBuilder.MatchRows(boards.toSet, games.toSet)
+
+  /** Turns the match's `current` rows into `merged`, writing only the boards that differ. */
+  private def saveRows(
+    matchId: ClubMatchId,
+    current: HistoryBoardBuilder.MatchRows,
+    merged: HistoryBoardBuilder.MatchRows
+  ): RIO[PostgresClient, Unit] = {
+    val differing = merged.boardsDifferingFrom(current)
+    ZIO.whenDiscard(differing.nonEmpty) {
+      for {
+        _ <- ClubMatchBoard.deleteBoards(matchId, differing)
+        _ <- ClubMatchBoard.insertBatch(merged.boards.filter(row => differing(row.board)))
+        _ <- ClubMatchGame.insertBatch(merged.games.filter(row => differing(row.board)))
+      } yield ()
+    }
+  }
+
+  /** Warns of stored results the match page doesn't show: the page lags its boards, whose results are stored while it
+    * fails, or another run has stored a newer page since this one was read. Whether a page can lag is unknown (#685).
     */
-  private def warnLostResults(matchId: ClubMatchId, boards: List[Short]): UIO[Unit] =
+  private def warnKeptResults(matchId: ClubMatchId, boards: List[Short]): UIO[Unit] =
     ZIO.whenDiscard(boards.nonEmpty) {
       ZIO.logWarning(
-        s"    Match $matchId: its page shows no result for a game stored as finished on ${boardList(boards)}; the " +
-          "result is dropped until the page has it"
+        s"    Match $matchId: its page shows no result for a game stored as finished on ${boardList(boards)}; kept " +
+          "the stored result"
       )
     }
 
@@ -297,7 +324,8 @@ private[history] object HistoryProcessing {
       outcome =
         if (incomplete.isEmpty) { "every game's result is already stored" }
         else if (pages.isEmpty) { "read none of its boards" }
-        else { s"read ${boardList(pages.map(_.board))} instead" }
+        else if (pages.size == 1) { "read 1 board instead" }
+        else { s"read ${pages.size} boards instead" }
       _ <- ZIO.whenDiscard(unread.nonEmpty) {
         ZIO.fail(Exception(s"${pageError.safeMessage}; $outcome, but could not read ${unread.mkString(", ")}"))
       }
@@ -313,7 +341,7 @@ private[history] object HistoryProcessing {
     names: List[PlayerName]
   ): IO[String, BoardPage] =
     for {
-      page <- ctx.client.get[ApiMatchBoard](ApiMatchBoard.dailyUrl(stored.matchId, stored.board))
+      page <- requestBoard(ctx, stored.matchId, stored.board)
         .mapError(error => s"board ${stored.board} (${error.safeMessage})")
       sides <- ZIO.fromOption(HistoryBoardBuilder.sidesOf(stored, names, page))
         .orElseFail(s"board ${stored.board} (can't tell its players ${page.usernames.mkString(" and ")} apart)")
@@ -440,14 +468,16 @@ private[history] object HistoryProcessing {
   /** A settled match can't change on Chess.com's side, but "the client reports the body unchanged" is not on its
     * own proof that *we* successfully applied it last time — a prior attempt's write can fail after the client's
     * cache already committed the body (see #257). So `Unchanged` only short-circuits when the fetch's content hash
-    * matches `club_match.processedBodyHash`, the marker `refreshSingleMatchWithBody` sets in the same transaction
+    * matches `club_match.processedBodyHash`, the marker `saveMatchPage` sets in the same transaction
     * as the write it guards; any mismatch (including no marker at all) forces a real reprocess. A hash rather than
     * the client cache's `body_id`: application data should stay meaningful even if every cache row is gone.
     */
   private[history] def refreshSingleMatch(
     ctx: ProcessingContext,
     matchId: ClubMatchId
-  ): RIO[ProgressDisplay & PostgresClient, Unit] =
+  ): RIO[ProgressDisplay & PostgresClient, Unit] = {
+    def save(dailyMatch: ApiDailyMatch, bodyHashOption: Option[String]) =
+      saveMatchPage(ctx, matchId, dailyMatch, bodyHashOption)(_ => ZIO.unit).unit
     ctx.client.getResult[ApiDailyMatch](ApiDailyMatch.getUrl(matchId)).flatMap {
       _.foldPresentZIO(
         unchanged =>
@@ -456,90 +486,24 @@ private[history] object HistoryProcessing {
               ctx.refreshMatchUnchanged.update(_ + 1) *>
                 Clock.instant.flatMap(ClubMatch.updateFetchedAt(matchId, _)).unit
             case (_, hash) =>
-              unchanged.getValue.flatMap(refreshSingleMatchWithBody(ctx, matchId, _, hash))
+              unchanged.getValue.flatMap(save(_, hash))
           },
         changed =>
           changed.bodyIdOption
             .fold[RIO[PostgresClient, Option[String]]](ZIO.none)(ApiResponseBody.hashById)
-            .flatMap(hash => refreshSingleMatchWithBody(ctx, matchId, changed.value, hash))
+            .flatMap(hash => save(changed.value, hash))
       )
     }
+  }
 
-  private def refreshSingleMatchWithBody(
-    ctx: ProcessingContext,
-    matchId: ClubMatchId,
-    dailyMatch: ApiDailyMatch,
-    newBodyHash: Option[String]
-  ): RIO[ProgressDisplay & PostgresClient, Unit] =
-    for {
-      (team1ClubIdOption, team2ClubIdOption) <-
-        resolveClubIdFromTeamUrl(ctx, dailyMatch.teams.team1.`@id`) <&>
-          resolveClubIdFromTeamUrl(ctx, dailyMatch.teams.team2.`@id`)
-
-      _ <- trackUnresolvedClub(
-        matchId = matchId,
-        isTeam1 = true,
-        teamUrl = dailyMatch.teams.team1.`@id`,
-        resolvedIdOption = team1ClubIdOption
-      ) <&>
-        trackUnresolvedClub(
-          matchId = matchId,
-          isTeam1 = false,
-          teamUrl = dailyMatch.teams.team2.`@id`,
-          resolvedIdOption = team2ClubIdOption
-        )
-
-      fetchedAt <- Clock.instant
-      clubMatch =
-        HistoryBoardBuilder.buildClubMatchRow(matchId, dailyMatch, team1ClubIdOption, team2ClubIdOption, fetchedAt)
-          .copy(processedBodyHash = newBodyHash)
-
-      weAreTeam1: Option[Boolean] =
-        if (team1ClubIdOption.contains(ctx.clubId)) { Some(true) }
-        else if (team2ClubIdOption.contains(ctx.clubId)) { Some(false) }
-        else { None }
-
-      expectedBoards = HistoryBoardBuilder.computeExpectedBoards(dailyMatch)
-      _              <- warnAbortedGames(matchId, dailyMatch)
-      existingBoards <- ClubMatchBoard.selectMatch(matchId)
-      existingGames  <- ClubMatchGame.selectMatch(matchId)
-      boardSkip = HistoryBoardBuilder.boardsUpToDate(expectedBoards, existingBoards, existingGames)
-
-      _ <-
-        if (boardSkip) {
-          ClubMatch.upsert(clubMatch)
-        } else {
-          for {
-            boardAndGames <- buildBoardAndGameRows(ctx, matchId, dailyMatch, weAreTeam1, existingBoards, existingGames)
-            (boardRows, gameRowLists) = boardAndGames.unzip
-            gameRows                  = gameRowLists.flatten
-            // No marker while a finished game lacks its end date, so the next refresh asks for its board again.
-            markerOption = newBodyHash.filterNot(_ => gameRows.exists(_.isUndated))
-            _ <- withTransaction {
-              for {
-                _ <- ClubMatch.upsert(clubMatch.copy(processedBodyHash = markerOption))
-                _ <- ClubMatchBoard.deleteMatch(matchId)
-                _ <- ClubMatchBoard.insertBatch(boardRows)
-                _ <- ClubMatchGame.insertBatch(gameRows)
-              } yield ()
-            }
-            _ <- ctx.matchesBoardsUpdated.update(_ + 1)
-          } yield ()
-        }
-    } yield ()
-
-  /** Warns of the boards where a game reads aborted, whether or not their rows are rebuilt. Seen only in live
+  /** Warns of the boards where a game reads aborted, whether or not their rows change. Seen only in live
     * tournaments so far, so a first one in a match is worth checking against Chess.com (docs/chess-com-api.md).
     */
   private def warnAbortedGames(matchId: ClubMatchId, dailyMatch: ApiDailyMatch): UIO[Unit] = {
-    val boards = dailyMatch match {
-      case _: ApiDailyMatchRegistered => Nil
-      case _ =>
-        (dailyMatch.teams.team1.players ++ dailyMatch.teams.team2.players).collect {
-          case p: MatchPlayerStarted if List(p.playedAsWhite, p.playedAsBlack).exists(_.exists(!_.scored)) =>
-            p.board.path.segments.last.toShort
-        }.distinct.sorted.toList
-    }
+    val boards = (dailyMatch.teams.team1.players ++ dailyMatch.teams.team2.players).collect {
+      case p: MatchPlayerStarted if List(p.playedAsWhite, p.playedAsBlack).exists(_.exists(!_.scored)) =>
+        p.board.path.segments.last.toShort
+    }.distinct.sorted.toList
     ZIO.whenDiscard(boards.nonEmpty) {
       ZIO.logWarning(
         s"Match $matchId: a game on ${boardList(boards)} reads aborted, so it scores 0-0 as a double forfeit; " +
@@ -548,111 +512,34 @@ private[history] object HistoryProcessing {
     }
   }
 
-  // === Board Row Construction ===
+  // === Boards ===
 
-  /** Constructs ClubMatchBoard and ClubMatchGame rows by resolving player IDs, normalising game outcomes, and
-    * optionally fetching board-level API data for game IDs, times, and ratings. Players that can't be resolved are
-    * recorded in `unresolved_board_player` and the board row gets a None player ID. What this run can't learn is
-    * kept from the stored rows: a player's ID from `existingBoards`, a finished game's details from `existingGames`.
+  /** What the match page and the `stored` rows lack: the players no row names, and the pages of the boards in
+    * `toRequest`. A board that can't be read is left as the page and the stored rows have it.
     */
-  private def buildBoardAndGameRows(
+  private def readBoards(
     ctx: ProcessingContext,
     matchId: ClubMatchId,
-    dailyMatch: ApiDailyMatch,
-    weAreTeam1: Option[Boolean],
-    existingBoards: List[ClubMatchBoard],
-    existingGames: List[ClubMatchGame]
-  ): RIO[ProgressDisplay & PostgresClient, List[(ClubMatchBoard, List[ClubMatchGame])]] =
-    dailyMatch match {
-      case _: ApiDailyMatchRegistered => ZIO.succeed(Nil)
-      case _ =>
-        val teams   = dailyMatch.teams
-        val team1Fp = teams.team1.fairPlayRemovals.map(_.value)
-        val team2Fp = teams.team2.fairPlayRemovals.map(_.value)
+    expected: List[HistoryBoardBuilder.ExpectedBoard],
+    stored: HistoryBoardBuilder.MatchRows,
+    toRequest: Set[Short],
+    weAreTeam1Option: Option[Boolean]
+  ): RIO[ProgressDisplay & PostgresClient, Map[Short, HistoryBoardBuilder.BoardRead]] =
+    ZIO.foreachPar(expected) { board =>
+      val storedOption = stored.boards.find(_.board == board.number)
+      def playerId(isTeam1: Boolean, username: Username, storedIdOption: Option[PlayerId]) =
+        resolvePlayerId(ctx, storedIdOption, username, isOurTeam = weAreTeam1Option.contains(isTeam1))
+      for {
+        team1IdOption <- playerId(isTeam1 = true, board.sides.team1, storedOption.flatMap(_.team1PlayerIdOption))
+        team2IdOption <- playerId(isTeam1 = false, board.sides.team2, storedOption.flatMap(_.team2PlayerIdOption))
+        pageOption <-
+          if (toRequest(board.number)) { requestBoard(ctx, matchId, board.number).option }
+          else { ZIO.none }
+      } yield board.number -> HistoryBoardBuilder.BoardRead(team1IdOption, team2IdOption, pageOption)
+    }.map(_.toMap)
 
-        val team1ByBoard: Map[Short, MatchPlayerStarted] = teams.team1.players.collect { case p: MatchPlayerStarted =>
-          p.board.path.segments.last.toShort -> p
-        }.toMap
-        val team2ByBoard: Map[Short, MatchPlayerStarted] = teams.team2.players.collect { case p: MatchPlayerStarted =>
-          p.board.path.segments.last.toShort -> p
-        }.toMap
-
-        val allBoards = (team1ByBoard.keySet ++ team2ByBoard.keySet).toList.sorted
-
-        ZIO.foreachPar(allBoards) { boardNum =>
-          for {
-            t1Player <- ZIO.fromOption(team1ByBoard.get(boardNum))
-              .orElseFail(Exception(s"Match $matchId board $boardNum: missing team1 player"))
-            t2Player <- ZIO.fromOption(team2ByBoard.get(boardNum))
-              .orElseFail(Exception(s"Match $matchId board $boardNum: missing team2 player"))
-
-            t1Username = t1Player.username
-            t2Username = t2Player.username
-            t1FairPlay = team1Fp.contains(t1Username.value)
-            t2FairPlay = team2Fp.contains(t2Username.value)
-
-            // The page can still hold a renamed player's old name, which an earlier run's retry has traced to them.
-            stored = existingBoards.find(_.board == boardNum)
-            t1PidOption <- resolvePlayerId(ctx, t1Username, isOurTeam = weAreTeam1.contains(true))
-              .map(_.orElse(stored.flatMap(_.team1PlayerIdOption)))
-            t2PidOption <- resolvePlayerId(ctx, t2Username, isOurTeam = weAreTeam1.contains(false))
-              .map(_.orElse(stored.flatMap(_.team2PlayerIdOption)))
-            _ <- trackUnresolvedBoardPlayer(matchId, boardNum, isTeam1 = true, t1Username, t1PidOption)
-            _ <- trackUnresolvedBoardPlayer(matchId, boardNum, isTeam1 = false, t2Username, t2PidOption)
-
-            // A board that can't be fetched keeps only the details stored for it earlier.
-            boardData <- ctx.client.get[ApiMatchBoard](ApiMatchBoard.dailyUrl(matchId, boardNum))
-              .option
-          } yield {
-            val g1 = HistoryBoardBuilder.normaliseGameOutcome(
-              whiteResult = t1Player.playedAsWhite,
-              blackResult = t2Player.playedAsBlack,
-              whiteTeamIsTeam1 = true
-            )
-            val g2 = HistoryBoardBuilder.normaliseGameOutcome(
-              whiteResult = t2Player.playedAsWhite,
-              blackResult = t1Player.playedAsBlack,
-              whiteTeamIsTeam1 = false
-            )
-            val score = HistoryBoardBuilder.computeScoreX2(g1.winner, g2.winner, t1FairPlay, t2FairPlay)
-
-            val board = ClubMatchBoard(
-              matchId = matchId,
-              board = boardNum,
-              team1PlayerIdOption = t1PidOption,
-              team1FairPlay = t1FairPlay,
-              team2PlayerIdOption = t2PidOption,
-              team2FairPlay = t2FairPlay,
-              team1ScoreX2 = score.team1,
-              team2ScoreX2 = score.team2
-            )
-
-            val game1Data = boardData.flatMap(_.gameBetween(white = t1Username, black = t2Username))
-            val game2Data = boardData.flatMap(_.gameBetween(white = t2Username, black = t1Username))
-
-            val games = List(
-              HistoryBoardBuilder.buildGameRow(
-                matchId = matchId,
-                board = boardNum,
-                team1IsWhite = true,
-                winner = g1.winner,
-                detail = g1.detail,
-                boardGame = game1Data
-              ),
-              HistoryBoardBuilder.buildGameRow(
-                matchId = matchId,
-                board = boardNum,
-                team1IsWhite = false,
-                winner = g2.winner,
-                detail = g2.detail,
-                boardGame = game2Data
-              )
-            ).flatten.map(_.orStoredDetails(existingGames))
-
-            (board, games)
-          }
-        }
-    }
+  private def requestBoard(ctx: ProcessingContext, matchId: ClubMatchId, board: Short): Task[ApiMatchBoard] =
+    ctx.boardsRequested.update(_ + 1) *> ctx.client.get[ApiMatchBoard](ApiMatchBoard.dailyUrl(matchId, board))
 
   private def boardList(boards: List[Short]): String =
     if (boards.size == 1) { s"board ${boards.mkString}" }
@@ -660,33 +547,34 @@ private[history] object HistoryProcessing {
 
   // === Player Resolution ===
 
-  /** Resolves a username to a PlayerId, checking the in-memory cache first and otherwise discovering the player via the
-    * API. A player on our team was a member, so one the run did not start from has their match list crawled, once,
-    * whichever team they were first met on. Returns None for a player it cannot resolve, such as one renamed away,
-    * whom the next run's retry looks for on a daily match's board.
+  /** Who plays one side of a board: the player stored there or, with none stored, whoever answers to `username`, by the
+    * in-memory cache or else the API. A player on our team was a member, so one the run did not start from has their
+    * match list crawled, once, whichever team they were first met on. Returns None for a player it cannot resolve, such
+    * as one renamed away, whom the next run's retry looks for on a daily match's board.
     */
   private[history] def resolvePlayerId(
     ctx: ProcessingContext,
+    storedIdOption: Option[PlayerId],
     username: Username,
     isOurTeam: Boolean
   ): RIO[ProgressDisplay & PostgresClient, Option[PlayerId]] = {
     val key = username.value
     for {
-      knownOption <- ctx.knownPlayers.get.map(_.get(key))
-      playerOption <- knownOption match {
-        case Some(playerId) => ctx.playersKnown.update(_ + 1).as(Some(DiscoveredPlayer(playerId, username)))
-        case None           => discoverPlayer(ctx, username, key)
+      knownOption <- ctx.knownPlayers.get.map(known => storedIdOption.orElse(known.get(key)))
+      playerIdOption <- knownOption match {
+        case Some(_) => ctx.playersKnown.update(_ + 1).as(knownOption)
+        case None    => discoverPlayer(ctx, username, key)
       }
-      _ <- ZIO.whenDiscard(isOurTeam)(ZIO.foreachDiscard(playerOption)(crawlOnce(ctx, _)))
-    } yield playerOption.map(_.playerId)
+      _ <- ZIO.whenDiscard(isOurTeam)(ZIO.foreachDiscard(playerIdOption)(crawlOnce(ctx, _)))
+    } yield playerIdOption
   }
 
-  /** Queues `player`'s match list to be crawled after this wave, unless the run started from them, an earlier run
+  /** Queues the player's match list to be crawled after this wave, unless the run started from them, an earlier run
     * queried it, or it is queued already.
     */
-  private def crawlOnce(ctx: ProcessingContext, player: DiscoveredPlayer): UIO[Unit] =
-    ZIO.whenZIODiscard(ctx.crawledPlayers.modify(crawled => (!crawled(player.playerId), crawled + player.playerId))) {
-      ctx.newPlayers.update(_ + player)
+  private def crawlOnce(ctx: ProcessingContext, playerId: PlayerId): UIO[Unit] =
+    ZIO.whenZIODiscard(ctx.crawledPlayers.modify(crawled => (!crawled(playerId), crawled + playerId))) {
+      ctx.newPlayers.update(_ + playerId)
     }
 
   /** Gates the full discovery flow (API fetch + DB insert) behind a Promise so that concurrent fibers resolving the
@@ -696,14 +584,14 @@ private[history] object HistoryProcessing {
     ctx: ProcessingContext,
     username: Username,
     key: String
-  ): RIO[ProgressDisplay & PostgresClient, Option[DiscoveredPlayer]] =
+  ): RIO[ProgressDisplay & PostgresClient, Option[PlayerId]] =
     OncePerKey(ctx.discoveryCache, key)(doDiscoverPlayer(ctx, username, key))
 
   private def doDiscoverPlayer(
     ctx: ProcessingContext,
     username: Username,
     key: String
-  ): RIO[ProgressDisplay & PostgresClient, Option[DiscoveredPlayer]] = {
+  ): RIO[ProgressDisplay & PostgresClient, Option[PlayerId]] = {
     val work = for {
       // No rename recovery: a daily board whose name is reported missing is left to the next run's retry, which reads
       // who played it from the board rather than guessing from our records (#634).
@@ -711,7 +599,7 @@ private[history] object HistoryProcessing {
       isNew     <- withTransaction(PlayerUpdater.reconcile(apiPlayer))
       _         <- ctx.knownPlayers.update(_ + (key -> apiPlayer.playerId))
       _         <- ZIO.whenDiscard(isNew)(ctx.playersDiscovered.update(_ + 1))
-    } yield Some(DiscoveredPlayer(apiPlayer.playerId, apiPlayer.username))
+    } yield Some(apiPlayer.playerId)
 
     // On a failure: log once, count once, and answer None, so fibers awaiting the same player get None rather than
     // an exception. Log uses the input `username` since a failure here means we couldn't even authenticate it.
@@ -735,17 +623,25 @@ private[history] object HistoryProcessing {
 
   // === Helpers ===
 
-  /** Records a board player in `unresolved_board_player` when their username resolved to no player. */
-  private def trackUnresolvedBoardPlayer(
-    matchId: ClubMatchId,
-    board: Short,
-    isTeam1: Boolean,
-    username: Username,
-    resolvedIdOption: Option[PlayerId]
-  ): RIO[PostgresClient, Unit] =
-    ZIO.whenDiscard(resolvedIdOption.isEmpty) {
-      Clock.instant.flatMap(UnresolvedBoardPlayer.insert(matchId, board, isTeam1, username, _)).ignore
+  /** Records in `unresolved_board_player` each side of a match's `rows` that holds no player, by its name on the match
+    * page. It goes with the rows' transaction, since the retry drops an entry even if its board isn't stored yet.
+    */
+  private def recordUnresolvedPlayers(
+    expected: List[HistoryBoardBuilder.ExpectedBoard],
+    rows: HistoryBoardBuilder.MatchRows,
+    at: Instant
+  ): RIO[PostgresClient, Unit] = {
+    val sidesByBoard = expected.map(board => board.number -> board.sides).toMap
+    ZIO.foreachDiscard(rows.boards) { row =>
+      ZIO.foreachDiscard(sidesByBoard.get(row.board)) { sides =>
+        ZIO.whenDiscard(row.team1PlayerIdOption.isEmpty) {
+          UnresolvedBoardPlayer.insert(row.matchId, row.board, isTeam1 = true, sides.team1, at)
+        } *> ZIO.whenDiscard(row.team2PlayerIdOption.isEmpty) {
+          UnresolvedBoardPlayer.insert(row.matchId, row.board, isTeam1 = false, sides.team2, at)
+        }
+      }
     }
+  }
 
   /** Records a club slug in `unresolved_match_club` when team club URL resolution fails. */
   private def trackUnresolvedClub(
@@ -779,6 +675,7 @@ private[history] object HistoryProcessing {
       matchesAborted        <- ctx.matchesAborted.get
       matchesUnidentified   <- ctx.matchesUnidentified.get
       matchesBoardsUpdated  <- ctx.matchesBoardsUpdated.get
+      boardsRequested       <- ctx.boardsRequested.get
       playersDiscovered     <- ctx.playersDiscovered.get
       playersKnown          <- ctx.playersKnown.get
       playersFailed         <- ctx.playersFailed.get
@@ -791,6 +688,7 @@ private[history] object HistoryProcessing {
       matchesAborted = matchesAborted,
       matchesUnidentified = matchesUnidentified,
       matchesBoardsUpdated = matchesBoardsUpdated,
+      boardsRequested = boardsRequested,
       playersDiscovered = playersDiscovered,
       playersKnown = playersKnown,
       playersFailed = playersFailed,

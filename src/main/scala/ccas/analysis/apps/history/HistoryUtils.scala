@@ -3,12 +3,10 @@ package ccas.analysis.apps.history
 import zio.{Promise, Ref, ZIO}
 
 import ccas.api.clubmatch.ApiDailyMatch
-import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
+import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId}
 import ccas.utils.client.ChessComClient
 
 private[history] object HistoryUtils {
-
-  final case class DiscoveredPlayer(playerId: PlayerId, username: Username)
 
   /** `skipped`: members queried by an earlier run, or holding no name to query under. */
   final case class MemberSeedResult(seeded: Int, queried: Int, failed: Int, skipped: Int)
@@ -28,6 +26,7 @@ private[history] object HistoryUtils {
     matchesAborted: Int,
     matchesUnidentified: Int,
     matchesBoardsUpdated: Int,
+    boardsRequested: Int,
     matchesRefreshed: Int = 0,
     playersDiscovered: Int,
     playersKnown: Int,
@@ -56,11 +55,11 @@ private[history] object HistoryUtils {
     val clubId: ClubId,
     val clubSlug: ClubSlug,
     val matchCache: Ref[Map[ClubMatchId, Promise[Throwable, ApiDailyMatch]]],
-    val discoveryCache: Ref[Map[String, Promise[Throwable, Option[DiscoveredPlayer]]]],
+    val discoveryCache: Ref[Map[String, Promise[Throwable, Option[PlayerId]]]],
     val clubCache: Ref[Map[String, Promise[Throwable, Option[ClubId]]]],
     val knownPlayers: Ref[Map[String, PlayerId]],
     val crawledPlayers: Ref[Set[PlayerId]],
-    val newPlayers: Ref[Set[DiscoveredPlayer]],
+    val newPlayers: Ref[Set[PlayerId]],
     val wavesStarted: Ref[Int],
     val matchesProcessed: Ref[Int],
     val matchesFailed: Ref[Int],
@@ -71,6 +70,7 @@ private[history] object HistoryUtils {
     val playersKnown: Ref[Int],
     val playersFailed: Ref[Int],
     val matchesBoardsUpdated: Ref[Int],
+    val boardsRequested: Ref[Int],
     val refreshMatchUnchanged: Ref[Int]
   )
 
@@ -84,11 +84,11 @@ private[history] object HistoryUtils {
     ): ZIO[Any, Nothing, ProcessingContext] =
       for {
         matchCache            <- Ref.make(Map.empty[ClubMatchId, Promise[Throwable, ApiDailyMatch]])
-        discoveryCache        <- Ref.make(Map.empty[String, Promise[Throwable, Option[DiscoveredPlayer]]])
+        discoveryCache        <- Ref.make(Map.empty[String, Promise[Throwable, Option[PlayerId]]])
         clubCache             <- Ref.make(Map.empty[String, Promise[Throwable, Option[ClubId]]])
         knownPlayers          <- Ref.make(initialKnownPlayers)
         crawledPlayers        <- Ref.make(initialCrawledPlayers)
-        newPlayers            <- Ref.make(Set.empty[DiscoveredPlayer])
+        newPlayers            <- Ref.make(Set.empty[PlayerId])
         wavesStarted          <- Ref.make(0)
         matchesProcessed      <- Ref.make(0)
         matchesFailed         <- Ref.make(0)
@@ -99,6 +99,7 @@ private[history] object HistoryUtils {
         playersKnown          <- Ref.make(0)
         playersFailed         <- Ref.make(0)
         matchesBoardsUpdated  <- Ref.make(0)
+        boardsRequested       <- Ref.make(0)
         refreshMatchUnchanged <- Ref.make(0)
       } yield new ProcessingContext(
         client,
@@ -120,6 +121,7 @@ private[history] object HistoryUtils {
         playersKnown,
         playersFailed,
         matchesBoardsUpdated,
+        boardsRequested,
         refreshMatchUnchanged
       )
   }

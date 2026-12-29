@@ -8,6 +8,7 @@ import zio.ZIO
 
 import ccas.api.misc.enums.{ClubMatchStatus, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, Elo, PlayerId}
+import ccas.utils.sql.DbCodecs.given
 import ccas.utils.sql.PostgresClient
 import ccas.utils.sql.PostgresClient.{connectZIO, transactZIO}
 
@@ -141,6 +142,9 @@ object ClubMatchBoard {
       }
     }
 
+  /** Names the player on one side of a board that has none stored there. A stored one stays, whoever the name on a page
+    * leads to now: a started match can't change its players (#685).
+    */
   def updatePlayerId(
     matchId: ClubMatchId,
     board: Short,
@@ -149,11 +153,11 @@ object ClubMatchBoard {
   ): ZIO[PostgresClient, SQLException, Int] =
     connectZIO {
       if (isTeam1) {
-        sql"UPDATE club_match_board SET team1_player_id = $playerId WHERE match_id = $matchId AND board = $board"
-          .update.run()
+        sql"""UPDATE club_match_board SET team1_player_id = $playerId
+              WHERE match_id = $matchId AND board = $board AND team1_player_id IS NULL""".update.run()
       } else {
-        sql"UPDATE club_match_board SET team2_player_id = $playerId WHERE match_id = $matchId AND board = $board"
-          .update.run()
+        sql"""UPDATE club_match_board SET team2_player_id = $playerId
+              WHERE match_id = $matchId AND board = $board AND team2_player_id IS NULL""".update.run()
       }
     }
 
@@ -166,8 +170,13 @@ object ClubMatchBoard {
             WHERE match_id = ${item.matchId} AND board = ${item.board}""".update.run()
     }
 
-  def deleteMatch(matchId: ClubMatchId): ZIO[PostgresClient, SQLException, Int] =
-    connectZIO {
-      sql"DELETE FROM club_match_board WHERE match_id = $matchId".update.run()
+  /** Deletes `boards` of the match, their games with them. */
+  def deleteBoards(matchId: ClubMatchId, boards: Iterable[Short]): ZIO[PostgresClient, SQLException, Int] =
+    if (boards.isEmpty) { ZIO.succeed(0) }
+    else {
+      connectZIO {
+        val numbers = boards.map(_.toInt).toList
+        sql"DELETE FROM club_match_board WHERE match_id = $matchId AND board = ANY($numbers)".update.run()
+      }
     }
 }

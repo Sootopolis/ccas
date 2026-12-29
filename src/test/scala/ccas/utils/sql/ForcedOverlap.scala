@@ -24,11 +24,20 @@ object ForcedOverlap {
   def run(
     first: ZIO[PostgresClient, SQLException, Any],
     second: ZIO[PostgresClient, SQLException, Any]
+  ): ZIO[PostgresClient, SQLException, Overlap] = runOn(first, second, firstGoesOn = ZIO.unit)
+
+  /** As [[run]], but once `second` waits, `first`'s transaction goes on with `firstGoesOn`: if that needs a lock `second`
+    * holds, the two deadlock.
+    */
+  def runOn(
+    first: ZIO[PostgresClient, SQLException, Any],
+    second: ZIO[PostgresClient, SQLException, Any],
+    firstGoesOn: ZIO[PostgresClient, SQLException, Any]
   ): ZIO[PostgresClient, SQLException, Overlap] =
     for {
       holding     <- Promise.make[Nothing, Unit]
       release     <- Promise.make[Nothing, Unit]
-      firstFiber  <- withTransaction(first *> holding.succeed(()) *> release.await *> clock).fork
+      firstFiber  <- withTransaction(first *> holding.succeed(()) *> release.await *> firstGoesOn *> clock).fork
       _           <- holding.await.raceFirst(firstFiber.join.unit)
       secondFiber <- second.fork
       waitedOn <- awaitLockWaiter.raceFirst(

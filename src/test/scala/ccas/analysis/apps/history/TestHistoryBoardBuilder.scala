@@ -5,9 +5,9 @@ import java.time.Instant
 import zio.Chunk
 import zio.http.URL
 import zio.json.readJsonLinesAs
-import zio.test.{assertTrue, Spec, ZIOSpecDefault}
+import zio.test.{assertNever, assertTrue, Spec, ZIOSpecDefault}
 
-import ccas.analysis.apps.history.HistoryBoardBuilder.{BoardSides, ExpectedBoard, FairPlayFlags, GameOutcome, ScoreX2}
+import ccas.analysis.apps.history.HistoryBoardBuilder.{BoardSides, ExpectedBoard, FairPlayFlags, GameOutcome, MatchRows}
 import ccas.analysis.tables.{ClubMatchBoard, ClubMatchGame, PlayerName}
 import ccas.api.clubmatch.{ApiDailyMatch, ApiMatchBoard}
 import ccas.api.clubmatch.ApiMatchBoard.{ApiBoardGame, ApiBoardPlayer}
@@ -19,9 +19,9 @@ object TestHistoryBoardBuilder extends ZIOSpecDefault {
   override def spec: Spec[Any, Throwable] = suite("TestHistoryBoardBuilder")(
     suiteFinishedRating,
     suiteBuildGameRow,
-    suiteBoardsMatch,
     suiteComputeExpectedBoards,
-    testBoardsLosingAResult,
+    testLags,
+    suiteMergeMatchPage,
     suiteMergeBoardPage
   )
 
@@ -175,62 +175,6 @@ object TestHistoryBoardBuilder extends ZIOSpecDefault {
   )
 
   // ==========================================================================
-  // Suite: boardsMatch
-  // ==========================================================================
-
-  private def boardRow(boardNum: Short, t1: Short, t2: Short): ClubMatchBoard =
-    ClubMatchBoard(
-      matchId = matchId,
-      board = boardNum,
-      team1PlayerIdOption = Some(PlayerId(1)),
-      team1FairPlay = false,
-      team2PlayerIdOption = Some(PlayerId(2)),
-      team2FairPlay = false,
-      team1ScoreX2 = t1,
-      team2ScoreX2 = t2
-    )
-
-  private def unflagged(team1: Short, team2: Short) =
-    expectedBoard(ScoreX2(team1, team2), FairPlayFlags(team1 = false, team2 = false))
-
-  private val noResult = GameOutcome(None, None)
-
-  private def expectedBoard(score: ScoreX2, flags: FairPlayFlags) = ExpectedBoard(noResult, noResult, score, flags)
-
-  private def suiteBoardsMatch = suite("boardsMatch")(
-    test("returns true for empty expected and empty existing") {
-      assertTrue(HistoryBoardBuilder.boardsMatch(Map.empty, Nil))
-    },
-    test("returns true when expected and existing align board-by-board") {
-      val expected =
-        Map[Short, ExpectedBoard](1.toShort -> unflagged(4, 0), 2.toShort -> unflagged(2, 2))
-      val existing = List(boardRow(1, 4, 0), boardRow(2, 2, 2))
-      assertTrue(HistoryBoardBuilder.boardsMatch(expected, existing))
-    },
-    test("returns false when sizes differ") {
-      val expected = Map[Short, ExpectedBoard](1.toShort -> unflagged(4, 0))
-      val existing = List(boardRow(1, 4, 0), boardRow(2, 2, 2))
-      assertTrue(!HistoryBoardBuilder.boardsMatch(expected, existing))
-    },
-    test("returns false when a board's score differs") {
-      val expected = Map[Short, ExpectedBoard](1.toShort -> unflagged(4, 0))
-      val existing = List(boardRow(1, 3, 1))
-      assertTrue(!HistoryBoardBuilder.boardsMatch(expected, existing))
-    },
-    test("returns false when only a fair-play flag differs") {
-      val expected = Map[Short, ExpectedBoard](
-        1.toShort -> expectedBoard(ScoreX2(4, 0), FairPlayFlags(team1 = false, team2 = true))
-      )
-      assertTrue(!HistoryBoardBuilder.boardsMatch(expected, List(boardRow(1, 4, 0))))
-    },
-    test("returns false when a board number is missing from expected") {
-      val expected = Map[Short, ExpectedBoard](1.toShort -> unflagged(4, 0))
-      val existing = List(boardRow(2, 4, 0))
-      assertTrue(!HistoryBoardBuilder.boardsMatch(expected, existing))
-    }
-  )
-
-  // ==========================================================================
   // Suite: computeExpectedBoards (against the matchFinished.json fixture)
   // ==========================================================================
 
@@ -238,20 +182,31 @@ object TestHistoryBoardBuilder extends ZIOSpecDefault {
     readJsonLinesAs[ApiDailyMatch]("data/test/api/matchFinished.json").runHead.someOrFailException
 
   private def suiteComputeExpectedBoards = suite("computeExpectedBoards")(
-    test("Registered match returns empty map") {
+    test("a match in registration has no boards") {
       readJsonLinesAs[ApiDailyMatch]("data/test/api/matchRegistered.json").runHead.someOrFailException.map { m =>
-        assertTrue(HistoryBoardBuilder.computeExpectedBoards(m).isEmpty)
+        assertTrue(HistoryBoardBuilder.computeExpectedBoards(m) == Right(Nil))
       }
     },
-    test("Finished match returns one entry per board with totals summing to 4") {
+    test("a finished match has each of its boards once, in order, with a result for both games") {
       matchFinishedFixture.map { m =>
-        val scores           = HistoryBoardBuilder.computeExpectedBoards(m)
-        val allTotalsAreFour = scores.values.forall(b => (b.score.team1 + b.score.team2) == 4)
+        val boards = HistoryBoardBuilder.computeExpectedBoards(m).toOption.toList.flatten
         // matchFinished.json has 13 boards
         assertTrue(
-          scores.size == 13,
-          allTotalsAreFour
+          boards.map(_.number.toInt) == (1 to 13).toList,
+          boards.forall(b => b.asWhite.winner.isDefined && b.asBlack.winner.isDefined)
         )
+      }
+    },
+    test("a match with a player from one team only on a board has no boards, and names that one") {
+      matchFinishedFixture.map {
+        case m: ApiDailyMatch.ApiDailyMatchFinished =>
+          val teams   = m.teams
+          val without = teams.copy(team2 = teams.team2.copy(players = teams.team2.players.drop(1)))
+          val missing = teams.team2.players.head.board.path.segments.last.toShort
+          assertTrue(
+            HistoryBoardBuilder.computeExpectedBoards(m.copy(teams = without)) == Left(List(missing))
+          )
+        case other => assertNever(s"the fixture is a finished match, not ${other.status}")
       }
     }
   )
@@ -316,23 +271,119 @@ object TestHistoryBoardBuilder extends ZIOSpecDefault {
     team2Rating = None
   )
 
-  private def testBoardsLosingAResult =
-    test("a board loses a result when the page lists it without one the stored game has, an abort aside") {
-      val won     = storedGame(team1IsWhite = false, 12).copy(winner = Some(BoardGameWinner.Team1))
-      val aborted = storedGame(team1IsWhite = false, 12).copy(detail = Some(GameResultDetail.Aborted))
-      val none    = unflagged(0, 0)
-      val has     = none.copy(asBlack = GameOutcome(Some(BoardGameWinner.Team1), Some(GameResultDetail.Resigned)))
-      val hasOnlyTheOther = none.copy(asWhite = has.asBlack)
-      def lost(page: ExpectedBoard, game: ClubMatchGame) =
-        HistoryBoardBuilder.boardsLosingAResult(Map(game.board -> page), List(game))
+  private val noResult = GameOutcome(None, None)
+  private val aliceWon = GameOutcome(Some(BoardGameWinner.Team1), Some(GameResultDetail.Resigned))
+
+  /** What the match page says of the board: `asWhite` is the game Alice has White in. */
+  private def expected(asWhite: GameOutcome, asBlack: GameOutcome): ExpectedBoard = ExpectedBoard(
+    number = storedBoard.board,
+    sides = BoardSides(team1 = alice, team2 = bob),
+    asWhite = asWhite,
+    asBlack = asBlack,
+    flags = FairPlayFlags(team1 = false, team2 = false)
+  )
+
+  private def testLags =
+    test("the page lags a board where it has no result for a game stored as finished, an abort included") {
+      val won     = storedGame(team1IsWhite = false, 12).copy(winner = aliceWon.winner, detail = aliceWon.detail)
+      val aborted = won.copy(winner = None, detail = Some(GameResultDetail.Aborted))
       assertTrue(
-        lost(none, won) == List(won.board),
-        lost(hasOnlyTheOther, won) == List(won.board),
-        lost(has, won).isEmpty,
-        lost(none, aborted).isEmpty,
-        HistoryBoardBuilder.boardsLosingAResult(Map.empty, List(won)).isEmpty
+        expected(noResult, noResult).lags(List(won)),
+        expected(asWhite = aliceWon, asBlack = noResult).lags(List(won)),
+        expected(noResult, noResult).lags(List(aborted)),
+        !expected(asWhite = noResult, asBlack = aliceWon).lags(List(won)),
+        !expected(noResult, noResult).lags(List(storedGame(team1IsWhite = false, 12))),
+        !expected(noResult, noResult).lags(List(won.copy(board = (won.board + 1).toShort)))
       )
     }
+
+  private def mergePage(board: ExpectedBoard, stored: MatchRows): MatchRows =
+    HistoryBoardBuilder.mergeMatchPage(storedBoard.matchId, List(board), stored, reads = Map.empty)
+
+  private def suiteMergeMatchPage = {
+    val runningWhite = storedGame(team1IsWhite = true, 11)
+    val runningBlack = storedGame(team1IsWhite = false, 12)
+    def won(game: ClubMatchGame, endTime: Option[Long]) =
+      game.copy(winner = aliceWon.winner, detail = aliceWon.detail, endTime = endTime)
+    val wonWhite                                           = won(runningWhite, Some(2000L))
+    val wonBlack                                           = won(runningBlack, Some(3000L))
+    val bothWon                                            = expected(asWhite = aliceWon, asBlack = aliceWon)
+    def rows(games: ClubMatchGame*)                        = MatchRows(Set(storedBoard), games.toSet)
+    def requested(board: ExpectedBoard, stored: MatchRows) = mergePage(board, stored).boardsToRequest
+    suite("mergeMatchPage")(
+      test("a board is requested if no game is stored for it, or the page has a result stored without an end date") {
+        val aborted     = GameOutcome(None, Some(GameResultDetail.Aborted))
+        val stillUnseen = expected(noResult, noResult)
+        val board       = Set(storedBoard.board)
+        assertTrue(
+          requested(stillUnseen, MatchRows(Set.empty, Set.empty)) == board,
+          requested(stillUnseen, rows()) == board,
+          requested(bothWon, rows(wonWhite)) == board,
+          requested(bothWon, rows(wonWhite, runningBlack)) == board,
+          requested(bothWon, rows(wonWhite, won(runningBlack, None))) == board,
+          requested(expected(asWhite = aliceWon, asBlack = aborted), rows(wonWhite, runningBlack)) == board,
+          // The page lags this one, but its board can still give the end date.
+          requested(expected(asWhite = aliceWon, asBlack = noResult), rows(wonWhite, won(runningBlack, None))) == board
+        )
+      },
+      test("a board whose results are all stored with end dates is not requested, though its score or flags differ") {
+        val removed = bothWon.copy(flags = FairPlayFlags(team1 = true, team2 = false))
+        val stored  = rows(wonWhite, wonBlack)
+        val merged  = mergePage(removed, stored)
+        assertTrue(
+          requested(bothWon, stored).isEmpty,
+          merged.boardsToRequest.isEmpty,
+          merged.games == stored.games,
+          merged.boards == Set(storedBoard.copy(team1FairPlay = true, team1ScoreX2 = 0, team2ScoreX2 = 4))
+        )
+      },
+      test(
+        "a board with one game over and the other running is not requested, and keeps the running game's id and start"
+      ) {
+        val merged = mergePage(expected(asWhite = aliceWon, asBlack = noResult), rows(wonWhite, runningBlack))
+        assertTrue(
+          merged.boardsToRequest.isEmpty,
+          merged.games == Set(wonWhite, runningBlack),
+          merged.boards == Set(storedBoard.copy(team1ScoreX2 = 2))
+        )
+      },
+      test("a result stored from the board's own page before the match page had it needs no second request") {
+        // As stored when the board's page shows the game over and the match page doesn't yet.
+        val ended  = runningBlack.copy(endTime = Some(3000L))
+        val merged = mergePage(bothWon, rows(wonWhite, ended))
+        assertTrue(merged.boardsToRequest.isEmpty, merged.games == Set(wonWhite, wonBlack))
+      },
+      test("a stored result the page lacks is kept and counted in the board's score") {
+        val merged = mergePage(expected(noResult, noResult), rows(wonWhite, runningBlack))
+        assertTrue(
+          merged.games == Set(wonWhite, runningBlack),
+          merged.boards == Set(storedBoard.copy(team1ScoreX2 = 2))
+        )
+      },
+      test(
+        "a stored removal stays while the page lacks a result stored beside it, and goes once the page has them all"
+      ) {
+        val removed = MatchRows(Set(storedBoard.copy(team1FairPlay = true)), Set(wonWhite, wonBlack))
+        def flagAndScores(page: ExpectedBoard) =
+          mergePage(page, removed).boards.map(b => (b.team1FairPlay, b.team1ScoreX2.toInt, b.team2ScoreX2.toInt))
+        assertTrue(
+          flagAndScores(expected(noResult, noResult)) == Set((true, 0, 4)),
+          flagAndScores(expected(asWhite = aliceWon, asBlack = noResult)) == Set((true, 0, 4)),
+          flagAndScores(bothWon) == Set((false, 4, 0))
+        )
+      },
+      test("a result the page has corrected replaces the stored one, dated or not") {
+        val drawn = GameOutcome(Some(BoardGameWinner.Draw), Some(GameResultDetail.Agreed))
+        def winners(stored: MatchRows) =
+          mergePage(expected(asWhite = drawn, asBlack = noResult), stored).games.map(g => g.team1IsWhite -> g.winner)
+        val corrected = Set(true -> drawn.winner, false -> None)
+        assertTrue(
+          winners(rows(wonWhite, runningBlack)) == corrected,
+          winners(rows(won(runningWhite, None), runningBlack)) == corrected
+        )
+      }
+    )
+  }
 
   private def flagsAndScore(merged: HistoryBoardBuilder.MergedBoard) =
     (merged.board.team1FairPlay, merged.board.team2FairPlay, merged.board.team1ScoreX2, merged.board.team2ScoreX2)
