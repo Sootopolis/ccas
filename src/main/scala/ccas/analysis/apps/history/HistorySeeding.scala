@@ -69,7 +69,7 @@ private[history] object HistorySeeding {
     * recovery: reads the current username from the board endpoint (cross-referenced with the opposing side's known
     * identity) and retries with the rediscovered name. On success, ensures the player row is up to date (archiving
     * prior state to `player_snapshot` when a rename is detected), patches `club_match_board`, and deletes the entry.
-    * Returns total count of resolved entries.
+    * Returns the number of boards given a player.
     */
   def retryUnresolvedPlayers(client: ChessComClient): RIO[ProgressDisplay & PostgresClient, Int] =
     for {
@@ -105,8 +105,9 @@ private[history] object HistorySeeding {
 
   /** Fetches a player by `username` and reconciles the result against our `player` table via
     * [[PlayerUpdater.reconcile]] (archive-to-snapshot on drift, insert on absence), then links every passed `entries`
-    * row via [[ClubMatchBoard.updatePlayerId]] before deleting from `unresolved_board_player`. Errors from the HTTP
-    * fetch propagate so callers can catch 404s for rename recovery. Returns the number of entries fully resolved.
+    * row, each in a transaction of its own ([[linkPlayer]]). Errors from the HTTP fetch propagate so callers can catch
+    * 404s for rename recovery. Returns the number of boards given a player: one that has gained a player since keeps
+    * them.
     */
   private def resolveByUsername(
     client: ChessComClient,
@@ -115,19 +116,26 @@ private[history] object HistorySeeding {
   ): RIO[ProgressDisplay & PostgresClient, Int] =
     for {
       apiPlayer <- client.getUncached[ApiPlayer](ApiPlayer.getUrl(username))
-      playerId = apiPlayer.playerId
-      _ <- withTransaction {
-        PlayerUpdater.reconcile(apiPlayer) *>
-          ZIO.foreachDiscard(entries) { entry =>
-            ClubMatchBoard.updatePlayerId(entry.matchId, entry.board, entry.isTeam1, playerId) *>
-              UnresolvedBoardPlayer.delete(entry.matchId, entry.board, entry.isTeam1)
-          }
-      }
-    } yield entries.size
+      _         <- withTransaction(PlayerUpdater.reconcile(apiPlayer))
+      linked    <- ZIO.foreach(entries.toList)(linkPlayer(_, apiPlayer.playerId))
+    } yield linked.sum
+
+  /** Puts a player on the side of the board `entry` names, unless it has one, and drops the entry. Returns the number of
+    * boards changed. The match is locked first, since a run saving it may be about to write the board back without a
+    * player, and no other lock is held by then, as that run goes on from the match to its players.
+    */
+  private def linkPlayer(entry: UnresolvedBoardPlayer, playerId: PlayerId): RIO[PostgresClient, Int] =
+    withTransaction {
+      for {
+        _       <- ClubMatch.selectFetchedAtForUpdate(entry.matchId)
+        changed <- ClubMatchBoard.updatePlayerId(entry.matchId, entry.board, entry.isTeam1, playerId)
+        _       <- UnresolvedBoardPlayer.delete(entry.matchId, entry.board, entry.isTeam1)
+      } yield changed
+    }
 
   /** Per-entry recovery for a 404 from [[resolveByUsername]]. For each entry, tries to rediscover the current username
     * via the board endpoint and retry resolution. Errors within each entry are caught and logged so one bad entry
-    * doesn't abort the rest of the group. Returns the sum of entries resolved across the group.
+    * doesn't abort the rest of the group. Returns the number of boards given a player across the group.
     */
   private def recoverEntriesAfter404(
     client: ChessComClient,
@@ -210,7 +218,7 @@ private[history] object HistorySeeding {
   ): RIO[ProgressDisplay & PostgresClient, MemberSeedResult] =
     for {
       // A member holding no name has nothing to be queried under — its display cache may name whoever took it. It
-      // rejoins the queue once another path (board appearance, roster refresh) records the name it answers to now.
+      // rejoins the queue once another path (a roster refresh, a board with no player stored) records its name of now.
       toQuery = memberIds.toList
         .filterNot(queriedIds.contains)
         .flatMap(playerId => memberNames.get(playerId).map(username => (playerId, username)))

@@ -6,7 +6,7 @@ import zio.{Promise, Ref, RIO, Scope, ZLayer}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.apps.history.HistoryUtils.{DiscoveredPlayer, ProcessingContext}
+import ccas.analysis.apps.history.HistoryUtils.ProcessingContext
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiPlayerJson, fakeChessComClient}
 import ccas.analysis.tables.{Club, ClubMember, Player, Tables}
 import ccas.api.misc.enums.PlayerStatusCategory
@@ -38,8 +38,6 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
 
   /** One club and one player per test, so tests sharing the schema never see each other's rows. */
   private final case class Fixture(clubId: ClubId, clubSlug: ClubSlug, playerId: PlayerId, username: Username) {
-    val discovered: DiscoveredPlayer = DiscoveredPlayer(playerId, username)
-
     def context(client: ChessComClient): RIO[PostgresClient, ProcessingContext] =
       contextKnowing(client, Map.empty, Set.empty)
 
@@ -52,7 +50,7 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
         ProcessingContext.make(client, clubId, clubSlug, knownPlayers, crawled)
 
     def resolve(ctx: ProcessingContext, isOurTeam: Boolean): RIO[ProgressDisplay & PostgresClient, Option[PlayerId]] =
-      HistoryProcessing.resolvePlayerId(ctx, username, isOurTeam)
+      HistoryProcessing.resolvePlayerId(ctx, storedIdOption = None, username, isOurTeam)
   }
 
   /** Serves `f`'s active profile, counting every request made of Chess.com. */
@@ -83,7 +81,7 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
         player.nonEmpty,
         members.isEmpty,
         discovered == 1,
-        newPlayers == Set(f.discovered),
+        newPlayers == Set(f.playerId),
         made == 1
       )
     }
@@ -113,7 +111,7 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
         newPlayers <- ctx.newPlayers.get
         known      <- ctx.playersKnown.get
         made       <- requests.get
-      } yield assertTrue(newPlayers == Set(f.discovered), known == 1, made == 1)
+      } yield assertTrue(newPlayers == Set(f.playerId), known == 1, made == 1)
     }
 
   /** The discovery another board started, on the other team, is still under way when this lookup meets the name. */
@@ -124,14 +122,14 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
         requests   <- Ref.make(0)
         client     <- playerClient(f, requests)
         ctx        <- f.context(client)
-        asOpponent <- Promise.make[Throwable, Option[DiscoveredPlayer]]
+        asOpponent <- Promise.make[Throwable, Option[PlayerId]]
         _          <- ctx.discoveryCache.set(Map(f.username.value -> asOpponent))
         onOurTeam  <- f.resolve(ctx, isOurTeam = true).fork
-        _          <- asOpponent.succeed(Some(f.discovered))
+        _          <- asOpponent.succeed(Some(f.playerId))
         resolved   <- onOurTeam.join
         newPlayers <- ctx.newPlayers.get
         made       <- requests.get
-      } yield assertTrue(resolved.contains(f.playerId), newPlayers == Set(f.discovered), made == 0)
+      } yield assertTrue(resolved.contains(f.playerId), newPlayers == Set(f.playerId), made == 0)
     }
 
   private def testATeammateIsCrawledOnce =

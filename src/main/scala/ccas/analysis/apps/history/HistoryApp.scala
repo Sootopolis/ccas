@@ -180,10 +180,13 @@ object HistoryApp {
             case None => ZIO.succeed(0)
           }
           _ <- refreshedRef.set(refreshed)
-          waveStats = ws.copy(matchesRefreshed = refreshed)
 
           // === Phase 4: Finalise ===
-          stats = waveStats.withSeeding(memberSeed, seedClub, seedStale)
+          // Read again for what the refresh added to the totals.
+          totals <- HistoryProcessing.readStats(ctx)
+          stats = totals
+            .copy(matchesRefreshed = refreshed, pendingRemaining = ws.pendingRemaining)
+            .withSeeding(memberSeed, seedClub, seedStale)
           // Complete + summary + flag commit atomically: an interrupt can't split them (leaving the run marked complete
           // but unlogged, or finalisedRef unset). logSummary lands the completion summary in the per-job log for HTTP-
           // and scheduler-submitted jobs too — the silent-tail gap membership #130 closed for reconcile.
@@ -256,6 +259,7 @@ object HistoryApp {
           (if (stats.matchesRefreshed > 0) { s" | refreshed: ${stats.matchesRefreshed}" }
            else { "" })
       )
+      _ <- ZIO.logInfo(s"Boards requested: ${stats.boardsRequested}")
       _ <- ZIO.logInfo(
         s"Players discovered: ${stats.playersDiscovered} | known: ${stats.playersKnown} | failed: ${stats.playersFailed}"
       )

@@ -13,8 +13,8 @@ import ccas.api.misc.enums.*
 import ccas.api.misc.subtypes.*
 
 /** Pure transformations from API match data to DB rows. No ZIO effects, no shared state — callable from
-  * `HistoryProcessing.processDailyMatch` (first-time ingest), `HistoryProcessing.refreshSingleMatchWithBody`
-  * (settled-match refresh) and `HistoryProcessing.readBoardsInstead` (a match whose page fails).
+  * `HistoryProcessing.saveMatchPage` (a match whose page was read) and `HistoryProcessing.readBoardsInstead` (one whose
+  * page fails).
   */
 private[history] object HistoryBoardBuilder {
 
@@ -118,102 +118,160 @@ private[history] object HistoryBoardBuilder {
   }
 
   /** Which of a board's players were removed for fair play. */
-  private[history] final case class FairPlayFlags(team1: Boolean, team2: Boolean)
+  private[history] final case class FairPlayFlags(team1: Boolean, team2: Boolean) {
+    def or(other: FairPlayFlags): FairPlayFlags = FairPlayFlags(team1 || other.team1, team2 || other.team2)
+  }
+
+  /** A board's two players by team, under the names a page gives them. */
+  private[history] final case class BoardSides(team1: Username, team2: Username) {
+
+    /** The game on a board's page in which team 1 has White, or the one in which it has Black. */
+    def gameOn(page: ApiMatchBoard, team1IsWhite: Boolean): Option[ApiBoardGame] =
+      if (team1IsWhite) { page.gameBetween(white = team1, black = team2) }
+      else { page.gameBetween(white = team2, black = team1) }
+  }
 
   /** What the match page alone says of a board, `asWhite` being the game in which team 1 has White. */
   private[history] final case class ExpectedBoard(
+    number: Short,
+    sides: BoardSides,
     asWhite: GameOutcome,
     asBlack: GameOutcome,
-    score: ScoreX2,
     flags: FairPlayFlags
+  ) {
+    def outcome(team1IsWhite: Boolean): GameOutcome =
+      if (team1IsWhite) { asWhite }
+      else { asBlack }
+
+    /** True if the match page has no result, an abort included, for a game of this board stored as finished. */
+    def lags(storedGames: Iterable[ClubMatchGame]): Boolean =
+      storedGames.exists(g => g.board == number && g.detail.isDefined && outcome(g.team1IsWhite).detail.isEmpty)
+  }
+
+  /** The boards a match page lists, of which it has none until the match starts, or if it was cancelled. Left if
+    * it lists a player from one team only on some board, with the numbers of those boards.
+    */
+  private[history] def computeExpectedBoards(dailyMatch: ApiDailyMatch): Either[List[Short], List[ExpectedBoard]] = {
+    def playersByBoard(team: ApiDailyMatchTeam): Map[Short, MatchPlayerStarted] =
+      team.players.collect { case p: MatchPlayerStarted => p.board.path.segments.last.toShort -> p }.toMap
+
+    val teams        = dailyMatch.teams
+    val team1ByBoard = playersByBoard(teams.team1)
+    val team2ByBoard = playersByBoard(teams.team2)
+    val paired       = team1ByBoard.keySet & team2ByBoard.keySet
+    val unpaired     = (team1ByBoard.keySet | team2ByBoard.keySet) -- paired
+
+    def expectedBoard(number: Short): ExpectedBoard = {
+      val player1 = team1ByBoard(number)
+      val player2 = team2ByBoard(number)
+      ExpectedBoard(
+        number = number,
+        sides = BoardSides(team1 = player1.username, team2 = player2.username),
+        asWhite = normaliseGameOutcome(
+          whiteResult = player1.playedAsWhite,
+          blackResult = player2.playedAsBlack,
+          whiteTeamIsTeam1 = true
+        ),
+        asBlack = normaliseGameOutcome(
+          whiteResult = player2.playedAsWhite,
+          blackResult = player1.playedAsBlack,
+          whiteTeamIsTeam1 = false
+        ),
+        flags = FairPlayFlags(
+          team1 = teams.team1.fairPlayRemovals.contains(player1.username),
+          team2 = teams.team2.fairPlayRemovals.contains(player2.username)
+        )
+      )
+    }
+
+    Either.cond(unpaired.isEmpty, paired.toList.sorted.map(expectedBoard), unpaired.toList.sorted)
+  }
+
+  /** A match's rows in `club_match_board` and `club_match_game`. */
+  private[history] final case class MatchRows(boards: Set[ClubMatchBoard], games: Set[ClubMatchGame]) {
+
+    /** The boards whose own page has something to add: those with no game stored, and those with a finished game that
+      * lacks its end date, which may also hold the board's other game's details (#681).
+      */
+    def boardsToRequest: Set[Short] = {
+      val gamesByBoard = games.groupBy(_.board)
+      boards.map(_.board).filter(number => gamesByBoard.get(number).forall(_.exists(_.isUndated)))
+    }
+
+    def lacksAPlayer: Boolean = boards.exists(b => b.team1PlayerIdOption.isEmpty || b.team2PlayerIdOption.isEmpty)
+
+    /** The boards whose row or games aren't the same in `other`, those only one of the two has included. */
+    def boardsDifferingFrom(other: MatchRows): Set[Short] = {
+      def oneSided[A](these: Set[A], those: Set[A]) = (these diff those) ++ (those diff these)
+      oneSided(boards, other.boards).map(_.board) ++ oneSided(games, other.games).map(_.board)
+    }
+  }
+
+  /** What a run learned of a board beyond the match page: who plays it, where its row doesn't say, and its own page. */
+  private[history] final case class BoardRead(
+    team1PlayerIdOption: Option[PlayerId],
+    team2PlayerIdOption: Option[PlayerId],
+    pageOption: Option[ApiMatchBoard]
   )
 
-  private[history] def computeExpectedBoards(dailyMatch: ApiDailyMatch): Map[Short, ExpectedBoard] =
-    dailyMatch match {
-      case _: ApiDailyMatchRegistered => Map.empty
-      case _ =>
-        val teams   = dailyMatch.teams
-        val team1Fp = teams.team1.fairPlayRemovals.map(_.value)
-        val team2Fp = teams.team2.fairPlayRemovals.map(_.value)
-
-        val team1ByBoard: Map[Short, MatchPlayerStarted] = teams.team1.players.collect { case p: MatchPlayerStarted =>
-          p.board.path.segments.last.toShort -> p
-        }.toMap
-        val team2ByBoard: Map[Short, MatchPlayerStarted] = teams.team2.players.collect { case p: MatchPlayerStarted =>
-          p.board.path.segments.last.toShort -> p
-        }.toMap
-
-        val allBoards = team1ByBoard.keySet ++ team2ByBoard.keySet
-        allBoards.flatMap { boardNum =>
-          for {
-            t1 <- team1ByBoard.get(boardNum)
-            t2 <- team2ByBoard.get(boardNum)
-          } yield {
-            val t1FairPlay = team1Fp.contains(t1.username.value)
-            val t2FairPlay = team2Fp.contains(t2.username.value)
-            val g1 = normaliseGameOutcome(
-              whiteResult = t1.playedAsWhite,
-              blackResult = t2.playedAsBlack,
-              whiteTeamIsTeam1 = true
-            )
-            val g2 = normaliseGameOutcome(
-              whiteResult = t2.playedAsWhite,
-              blackResult = t1.playedAsBlack,
-              whiteTeamIsTeam1 = false
-            )
-            boardNum -> ExpectedBoard(
-              asWhite = g1,
-              asBlack = g2,
-              score = computeScoreX2(g1.winner, g2.winner, t1FairPlay, t2FairPlay),
-              flags = FairPlayFlags(team1 = t1FairPlay, team2 = t2FairPlay)
-            )
-          }
-        }.toMap
-    }
-
-  /** True if a match's stored rows need no rebuild: the scores and fair-play flags are `expected`, and every
-    * finished game has its end date, without which it may also hold the board's other game's details (#681).
+  /** A match's rows once its page, and what was read of its boards, are merged into those `stored`. The match page
+    * gives each game's result and the fair-play flags; the board's own page or, failing that, its stored games give the
+    * rest. A stored result stays though the match page lacks it, with the removals stored beside it, and so do the
+    * stored players: a started match can't change them, while a name on its page can pass to someone else. A board the
+    * match page doesn't list is dropped.
     */
-  private[history] def boardsUpToDate(
-    expected: Map[Short, ExpectedBoard],
-    boards: List[ClubMatchBoard],
-    games: List[ClubMatchGame]
-  ): Boolean =
-    boardsMatch(expected, boards) && !games.exists(_.isUndated)
-
-  /** True if the stored boards are exactly those expected. The flags are compared too, since a removal need not change
-    * the score (docs/chess-com-api.md, "A board's score shows a fair-play removal").
-    */
-  private[history] def boardsMatch(
-    expected: Map[Short, ExpectedBoard],
-    existing: List[ClubMatchBoard]
-  ): Boolean =
-    expected.size == existing.size && existing.forall { b =>
-      expected.get(b.board).exists { board =>
-        board.score == ScoreX2(b.team1ScoreX2, b.team2ScoreX2) && board.flags == storedFlags(b)
-      }
+  private[history] def mergeMatchPage(
+    matchId: ClubMatchId,
+    expected: List[ExpectedBoard],
+    stored: MatchRows,
+    reads: Map[Short, BoardRead]
+  ): MatchRows = {
+    val storedBoards = stored.boards.map(board => board.board -> board).toMap
+    val storedGames  = stored.games.toList.groupBy(_.board)
+    val merged = expected.map { board =>
+      val storedOption = storedBoards.get(board.number)
+      val readOption   = reads.get(board.number)
+      val ownGames     = storedGames.getOrElse(board.number, Nil)
+      val games        = gamesOnMatchPage(matchId, board, ownGames, pageOption = readOption.flatMap(_.pageOption))
+      // A page behind on a board's results may be behind on its removals too, so it can't clear one.
+      val flags = storedOption.filter(_ => board.lags(ownGames)).map(storedFlags).fold(board.flags)(board.flags.or)
+      val score = scoreOf(games, flags)
+      val row = ClubMatchBoard(
+        matchId = matchId,
+        board = board.number,
+        team1PlayerIdOption =
+          storedOption.flatMap(_.team1PlayerIdOption).orElse(readOption.flatMap(_.team1PlayerIdOption)),
+        team1FairPlay = flags.team1,
+        team2PlayerIdOption =
+          storedOption.flatMap(_.team2PlayerIdOption).orElse(readOption.flatMap(_.team2PlayerIdOption)),
+        team2FairPlay = flags.team2,
+        team1ScoreX2 = score.team1,
+        team2ScoreX2 = score.team2
+      )
+      row -> games
     }
+    val (boards, games) = merged.unzip
+    MatchRows(boards.toSet, games.flatten.toSet)
+  }
 
-  /** The boards the page lists where it has no result for a game stored with a winner or as a draw. */
-  private[history] def boardsLosingAResult(
-    expected: Map[Short, ExpectedBoard],
-    games: List[ClubMatchGame]
-  ): List[Short] =
-    games.filter { game =>
-      game.winner.isDefined && expected.get(game.board).exists { board =>
-        val outcome = if (game.team1IsWhite) { board.asWhite }
-        else { board.asBlack }
-        outcome.winner.isEmpty
-      }
-    }.map(_.board).distinct.sorted
+  private def gamesOnMatchPage(
+    matchId: ClubMatchId,
+    board: ExpectedBoard,
+    stored: List[ClubMatchGame],
+    pageOption: Option[ApiMatchBoard]
+  ): List[ClubMatchGame] = {
+    def game(team1IsWhite: Boolean): Option[ClubMatchGame] = {
+      val outcome   = board.outcome(team1IsWhite)
+      val boardGame = pageOption.flatMap(board.sides.gameOn(_, team1IsWhite))
+      buildGameRow(matchId, board.number, team1IsWhite, outcome.winner, outcome.detail, boardGame)
+    }
+    mergeGames(stored, asWhite = game(team1IsWhite = true), asBlack = game(team1IsWhite = false))
+  }
 
   private def storedFlags(board: ClubMatchBoard): FairPlayFlags =
     FairPlayFlags(team1 = board.team1FairPlay, team2 = board.team2FairPlay)
 
   // === One board from its own page ===
-
-  /** A board's two players by team, under the names its page gives them. */
-  private[history] final case class BoardSides(team1: Username, team2: Username)
 
   /** A board's rows once its page is merged into them. `scoreExplained` is false when the page's score doesn't fit
     * its games and the fair-play flags, stored or added.
@@ -285,11 +343,8 @@ private[history] object HistoryBoardBuilder {
     page: ApiMatchBoard,
     sides: BoardSides,
     team1IsWhite: Boolean
-  ): Option[ClubMatchGame] = {
-    val gameOption =
-      if (team1IsWhite) { page.gameBetween(white = sides.team1, black = sides.team2) }
-      else { page.gameBetween(white = sides.team2, black = sides.team1) }
-    gameOption.flatMap { game =>
+  ): Option[ClubMatchGame] =
+    sides.gameOn(page, team1IsWhite).flatMap { game =>
       val outcome = normaliseGameOutcome(
         whiteResult = game.white.toOption.flatMap(_.result),
         blackResult = game.black.toOption.flatMap(_.result),
@@ -297,9 +352,8 @@ private[history] object HistoryBoardBuilder {
       )
       buildGameRow(stored.matchId, stored.board, team1IsWhite, outcome.winner, outcome.detail, Some(game))
     }
-  }
 
-  /** A board's stored games with those its page gives, `asWhite` being the one in which team 1 has White. */
+  /** A board's stored games with those a page gives, `asWhite` being the one in which team 1 has White. */
   private def mergeGames(
     storedGames: List[ClubMatchGame],
     asWhite: Option[ClubMatchGame],
@@ -323,12 +377,13 @@ private[history] object HistoryBoardBuilder {
         Option.when(game.detail.isDefined)(game.withoutBoardDetails)
       } else { Some(game) }
     }
-    pageOption.fold(ownOption) { fromPage =>
+    pageOption.map(_.orDetailsOf(ownOption)).fold(ownOption) { fromPage =>
       ownOption.filter(_.detail.isDefined) match {
-        case Some(finished) if !fromPage.isComplete =>
-          if (finished.isComplete) { Some(finished) }
-          else { Some(fromPage.copy(winner = finished.winner, detail = finished.detail)) }
-        case _ => Some(fromPage)
+        case Some(finished) =>
+          if (finished.isComplete && !fromPage.isComplete) { Some(finished) }
+          else if (fromPage.detail.isEmpty) { Some(fromPage.copy(winner = finished.winner, detail = finished.detail)) }
+          else { Some(fromPage) }
+        case None => Some(fromPage)
       }
     }
   }
@@ -390,8 +445,7 @@ private[history] object HistoryBoardBuilder {
       team2ClubIdOption = team2ClubIdOption,
       team2ScoreX2 = (teams.team2.score * 2).toShort,
       fetchedAt = fetchedAt,
-      // Only the settled-refresh path (HistoryProcessing.refreshSingleMatchWithBody) knows the fetch's content
-      // hash; it overrides this via `.copy` before upserting. Every other caller leaves it unset.
+      // `HistoryProcessing.saveMatchPage` sets it, on a refresh, once no board has anything to add.
       processedBodyHash = None
     )
   }

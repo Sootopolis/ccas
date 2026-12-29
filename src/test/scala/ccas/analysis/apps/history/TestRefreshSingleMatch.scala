@@ -131,10 +131,9 @@ object TestRefreshSingleMatch extends ZIOSpecDefault {
     ) && downstream
   }
 
-  /** Minimal decodable body, read as cancelled: 0 boards, no players on either team, so `computeExpectedBoards`
-    * is empty and `boardsMatch` trivially holds — `refreshSingleMatchWithBody` takes its cheap `boardSkip` branch
-    * (a plain `ClubMatch.upsert`) without exercising board/player resolution. Team `@id`s match `club`/`opponentClub`'s
-    * slugs so `resolveClubIdFromTeamUrl` resolves locally, no network round trip.
+  /** Minimal decodable body, read as cancelled: 0 boards, no players on either team, so the refresh writes only the
+    * `club_match` row, without exercising board/player resolution. Team `@id`s match `club`/`opponentClub`'s slugs so
+    * `resolveClubIdFromTeamUrl` resolves locally, no network round trip.
     */
   private def minimalMatchBodyWithNoPlayers(matchId: Long): String =
     s"""{

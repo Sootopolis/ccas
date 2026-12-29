@@ -29,7 +29,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
     testClubMatchBoardInsertAndSelect,
     testClubMatchBoardNullableGameFields,
     testReplacingOneBoardsResults,
-    testClubMatchBoardDeleteMatch,
+    testClubMatchBoardDeleteBoards,
     testSightingsOfAClubsMatches,
     testOpponentsOfAClubsFinishedMatches,
     testOpponentsMostRecentFirst,
@@ -446,7 +446,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
         deleted <- ClubMatchGame.deleteBoard(replaced.matchId, replaced.board)
         boards  <- ClubMatchBoard.selectMatch(clubMatch.matchId)
         games   <- ClubMatchGame.selectMatch(clubMatch.matchId)
-        _       <- ClubMatchBoard.deleteMatch(clubMatch.matchId)
+        _       <- ClubMatchBoard.deleteBoards(clubMatch.matchId, boards.map(_.board))
         _       <- connectZIO(sql"DELETE FROM club_match WHERE match_id = ${clubMatch.matchId}".update.run())
       } yield assertTrue(
         (updated, deleted) == (1, 2),
@@ -455,12 +455,18 @@ object TestClubMatchSql extends ZIOSpecDefault {
       )
     }
 
-  private def testClubMatchBoardDeleteMatch = test("ClubMatchBoard deleteMatch") {
+  private def testClubMatchBoardDeleteBoards = test("ClubMatchBoard deleteBoards deletes the boards named, no others") {
+    val matchId = matchFinished.matchId
     for {
-      deleted <- ClubMatchBoard.deleteMatch(matchFinished.matchId)
-      results <- ClubMatchBoard.selectMatch(matchFinished.matchId)
+      before  <- ClubMatchBoard.selectMatch(matchId)
+      none    <- ClubMatchBoard.deleteBoards(matchId, Nil)
+      deleted <- ClubMatchBoard.deleteBoards(matchId, before.tail.map(_.board))
+      left    <- ClubMatchBoard.selectMatch(matchId)
+      last    <- ClubMatchBoard.deleteBoards(matchId, before.map(_.board))
+      results <- ClubMatchBoard.selectMatch(matchId)
     } yield assertTrue(
-      deleted == 3,
+      (none, deleted, last) == (0, 2, 1),
+      left == before.take(1),
       results.isEmpty
     )
   }
@@ -997,35 +1003,40 @@ object TestClubMatchSql extends ZIOSpecDefault {
       )
     }
 
-  private def testClubMatchBoardUpdatePlayerId = test("ClubMatchBoard updatePlayerId patches correct team column") {
-    // Re-insert boards since testClubMatchBoardDeleteMatch removed them
-    for {
-      _ <- ClubMatchBoard.insertBatch(List(boardA, boardB))
-      // boardB has team2PlayerIdOption = None — patch it
-      updated <- ClubMatchBoard.updatePlayerId(
-        matchId = boardB.matchId,
-        board = boardB.board,
-        isTeam1 = false,
-        playerId = player0.playerId
+  private def testClubMatchBoardUpdatePlayerId =
+    test("ClubMatchBoard updatePlayerId fills the empty side named, and never replaces a stored player") {
+      // Re-insert boards since testClubMatchBoardDeleteBoards removed them
+      for {
+        _ <- ClubMatchBoard.insertBatch(List(boardA, boardB))
+        // boardB has team2PlayerIdOption = None — patch it
+        updated <- ClubMatchBoard.updatePlayerId(
+          matchId = boardB.matchId,
+          board = boardB.board,
+          isTeam1 = false,
+          playerId = player0.playerId
+        )
+        replaced <- ZIO.foreach(List(true -> player1, false -> player0)) { (isTeam1, other) =>
+          ClubMatchBoard.updatePlayerId(boardA.matchId, boardA.board, isTeam1, other.playerId)
+        }
+        boards <- ClubMatchBoard.selectMatch(matchFinished.matchId)
+        patched  = boards.find(_.board == boardB.board).get
+        original = boards.find(_.board == boardA.board).get
+        // non-existent board returns 0
+        noOp <- ClubMatchBoard.updatePlayerId(
+          matchId = ClubMatchId(9999),
+          board = 1,
+          isTeam1 = true,
+          playerId = player0.playerId
+        )
+      } yield assertTrue(
+        updated == 1,
+        patched.team2PlayerIdOption.contains(player0.playerId),
+        patched.team1PlayerIdOption == boardB.team1PlayerIdOption,
+        replaced == List(0, 0),
+        original == boardA,
+        noOp == 0
       )
-      boards <- ClubMatchBoard.selectMatch(matchFinished.matchId)
-      patched  = boards.find(_.board == boardB.board).get
-      original = boards.find(_.board == boardA.board).get
-      // non-existent board returns 0
-      noOp <- ClubMatchBoard.updatePlayerId(
-        matchId = ClubMatchId(9999),
-        board = 1,
-        isTeam1 = true,
-        playerId = player0.playerId
-      )
-    } yield assertTrue(
-      updated == 1,
-      patched.team2PlayerIdOption.contains(player0.playerId),
-      patched.team1PlayerIdOption == boardB.team1PlayerIdOption,
-      original == boardA,
-      noOp == 0
-    )
-  }
+    }
 
   private def testClubMatchBoardInferPlayerMatchRefIsLive =
     test("inferPlayerMatchRef derives isLive from the parent club_match's time_class") {

@@ -48,6 +48,8 @@ Phases: **Initialise** (reconcile membership, load state, reset pending statuses
 
 A run that can't read the club matches endpoint goes through every other phase and then fails: `StatsCoverage` takes a completed job to have read every match but those it left queued and, over dates, the running ones it stored a result for without its end date. A player's list that can't be read doesn't fail the run, so an old match named only there is missing without a warning ([#694](https://github.com/Sootopolis/ccas/issues/694)).
 
+A match's own page gives its results, scores and fair-play removals. A board's page adds the games' ids, times and ratings, so a run requests it only when no game is stored for the board or a finished one has no end date, and it looks up a player only when the board has none stored on that side.
+
 Entities that cannot be resolved are recorded rather than dropped: an unresolvable team club URL goes to `unresolved_match_club` (and if *neither* team resolves to the target club the match is marked `Unidentified` — data saved, BFS expansion skipped), and an unresolvable board username goes to `unresolved_board_player` with the board row saved under a `None` player ID. Both are retried at the start of each run and patched in place on success.
 
 A daily match whose page fails with an internal-error 404 has its new results read from its stored boards instead ([a match page can fail while its boards answer](chess-com-api.md#a-match-page-can-fail-while-its-boards-answer)). It stays in `history_pending_match` as `BoardsRead`, or as `ApiError` if any of those boards could not be read or another run read the page meanwhile, until a later run reads its page.

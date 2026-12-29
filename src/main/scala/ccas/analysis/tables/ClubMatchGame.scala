@@ -23,8 +23,10 @@ final case class ClubMatchGame(
   team2Rating: Option[Elo]
 ) derives DbCodec {
 
-  /** True for a finished game stored without its end date, as when its board could not be fetched. */
-  def isUndated: Boolean = winner.isDefined && endTime.isEmpty
+  /** True for a finished game, an aborted one included, stored without its end date, as when its board could not be
+    * fetched.
+    */
+  def isUndated: Boolean = detail.isDefined && endTime.isEmpty
 
   /** True once the game's result, an abort included, and its end date are both known: its board has nothing to add. */
   def isComplete: Boolean = detail.isDefined && endTime.isDefined
@@ -33,16 +35,13 @@ final case class ClubMatchGame(
   def withoutBoardDetails: ClubMatchGame =
     copy(gameIdOption = None, startTime = None, endTime = None, team1Rating = None, team2Rating = None)
 
-  /** This game or, if its board gave nothing for it, this game with the id, times and ratings `stored` holds for it.
-    * Details stored without an end date are left, since they may well be the board's other game's (#681).
+  /** This game or, if its board gave nothing for it, this game with the id, times and ratings of `storedOption`, the
+    * row stored for it. Details stored without an end date are left, since they may well be the board's other game's
+    * (#681).
     */
-  def orStoredDetails(stored: List[ClubMatchGame]): ClubMatchGame =
+  def orDetailsOf(storedOption: Option[ClubMatchGame]): ClubMatchGame =
     if (gameIdOption.isDefined) { this }
-    else {
-      stored
-        .find(g => g.board == board && g.team1IsWhite == team1IsWhite && g.endTime.isDefined)
-        .fold(this)(_.copy(winner = winner, detail = detail))
-    }
+    else { storedOption.filter(_.endTime.isDefined).fold(this)(_.copy(winner = winner, detail = detail)) }
 }
 
 object ClubMatchGame {

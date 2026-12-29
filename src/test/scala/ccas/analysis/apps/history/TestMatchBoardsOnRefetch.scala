@@ -358,7 +358,7 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
         )
       )
     },
-    test("a match with a finished game that has no end date is rebuilt though its scores have not changed") {
+    test("a finished game stored without an end date takes its own id and date though its scores have not changed") {
       val requeued  = ClubMatchId(9109)
       val refreshed = ClubMatchId(9110)
       def seed(matchId: ClubMatchId) =
@@ -421,7 +421,7 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
         )
       )
     },
-    test("a rebuild keeps the stored id of a player whose name on the match page no longer resolves") {
+    test("a board keeps the stored id of a player whose name on the match page no longer resolves") {
       val matchId = ClubMatchId(9115)
       val traced  = PlayerId.wrap(9115L)
       for {
@@ -439,7 +439,9 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
         unresolved.map(_.isTeam1) == List(false)
       )
     },
-    test("a match whose finished games all have end dates is not rebuilt when its scores have not changed") {
+    test(
+      "a match whose finished games all have end dates keeps its boards untouched when its scores have not changed"
+    ) {
       val matchId = ClubMatchId(9111)
       for {
         _ <- seedSecondGameFinished(matchId, finishedGameId(matchId), endTime = Some(gameEnd), team1ScoreX2 = 2)
@@ -449,25 +451,32 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
         updated         <- ctx.matchesBoardsUpdated.get
       } yield assertTrue(requested == 0, updated == 0)
     },
-    test("a board that can't be fetched keeps the details stored for its finished games") {
-      val dated   = ClubMatchId(9112)
-      val undated = ClubMatchId(9113)
-      // A stored score the page no longer gives, so the match is rebuilt.
-      def refreshWithoutBoard(matchId: ClubMatchId, gameId: Long, endTime: Option[Long]) =
-        for {
-          _               <- seedSecondGameFinished(matchId, gameId, endTime, team1ScoreX2 = 0)
-          (ctx, requests) <- contextServingBoard(matchId, Response.status(Status.NotFound))
-          _               <- runRefresh(ctx, matchId)
-          requested       <- requests.get
-          gameOption      <- secondGame(matchId)
-        } yield (requested, gameOption)
+    test("a board that can't be fetched keeps its result, but no details stored without an end date") {
+      val matchId = ClubMatchId(9113)
       for {
-        (datedRequests, datedGame) <- refreshWithoutBoard(dated, finishedGameId(dated), Some(gameEnd))
-        (_, undatedGame)           <- refreshWithoutBoard(undated, runningGameId(undated), None)
+        _               <- seedSecondGameFinished(matchId, runningGameId(matchId), endTime = None, team1ScoreX2 = 2)
+        (ctx, requests) <- contextServingBoard(matchId, Response.status(Status.NotFound))
+        _               <- runRefresh(ctx, matchId)
+        requested       <- requests.get
+        game            <- secondGame(matchId)
       } yield assertTrue(
-        datedRequests > 0,
-        datedGame.exists(g => g.gameIdOption.contains(finishedGameId(dated)) && g.endTime.contains(gameEnd)),
-        undatedGame.exists(g => g.gameIdOption.isEmpty && g.winner.contains(BoardGameWinner.Team1))
+        requested > 0,
+        game.exists(g => g.gameIdOption.isEmpty && g.winner.contains(BoardGameWinner.Team1))
+      )
+    },
+    test("a stored score the match page contradicts is corrected without requesting the board of a dated game") {
+      val matchId = ClubMatchId(9112)
+      for {
+        _ <- seedSecondGameFinished(matchId, finishedGameId(matchId), endTime = Some(gameEnd), team1ScoreX2 = 0)
+        (ctx, requests) <- contextServingBoard(matchId, Response.status(Status.NotFound))
+        _               <- runRefresh(ctx, matchId)
+        requested       <- requests.get
+        boards          <- ClubMatchBoard.selectMatch(matchId)
+        game            <- secondGame(matchId)
+      } yield assertTrue(
+        requested == 0,
+        boards.map(_.team1ScoreX2) == List(2),
+        game.exists(g => g.gameIdOption.contains(finishedGameId(matchId)) && g.endTime.contains(gameEnd))
       )
     }
   ).provideShared(
