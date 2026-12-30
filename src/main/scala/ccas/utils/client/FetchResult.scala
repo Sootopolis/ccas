@@ -6,7 +6,7 @@ import zio.{Task, ZIO}
   *
   * [[FetchResult.Missing]] is an answer, not a failure — Chess.com reported that nothing lives at this URL, and
   * only the caller knows whether that is acceptable. Malfunctions (transport, 5xx, a 404 carrying an internal-error
-  * body, decode) stay in the error channel, where the retry schedules and the failure window act on them.
+  * body, decode) stay in the error channel, where the retries act on them.
   *
   * Why absence is a variant rather than an error: `docs/adr/0019-a-reported-404-is-an-answer.md`. Why the other
   * four exist, and why `getValue` is lazy for the three hit variants but eager for [[FetchResult.Changed]]:

@@ -44,12 +44,12 @@ object TestServerEnvDefaults extends ZIOSpecDefault {
         defaults.of("DB_POOL_MAX").contains(resolved.getString("database.pool.maximumPoolSize")),
         defaults.of("DB_POOL_CONNECTION_TEST_QUERY").contains(resolved.getString("database.pool.connectionTestQuery")),
         defaults
-          .of("CHESS_COM_API_FAILURE_THRESHOLD")
-          .contains(resolved.getString("chess-com-client.failure-threshold")),
+          .of("CHESS_COM_API_PACE_HOLD_MINUTES")
+          .contains(resolved.getString("chess-com-client.pace-hold-minutes")),
         defaults.of("SCHEDULER_HISTORY_ENABLED").contains(resolved.getString("scheduler.defaults.history.enabled"))
       )
     },
-    test("a default can be given to ccas config set as printed, lists included") {
+    test("a default can be given to ccas config set as printed") {
       for {
         config <- ShippedConfig.parsed
         defaults = ServerEnvDefaults.from(config)

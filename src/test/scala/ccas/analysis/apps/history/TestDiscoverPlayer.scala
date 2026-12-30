@@ -2,7 +2,7 @@ package ccas.analysis.apps.history
 
 import java.time.Instant
 
-import zio.{Promise, Ref, RIO, Scope, ZLayer}
+import zio.{Promise, Ref, RIO, ZLayer}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
@@ -30,8 +30,7 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
     testAMissingNameIsNotItsFormerHolder
   ).provideShared(
     FreshSchemaLayer(schema = "test_discover_player", onInit = Tables.ensureTables),
-    ZLayer.succeed(ProgressDisplay.make(enabled = false)),
-    Scope.default
+    ZLayer.succeed(ProgressDisplay.make(enabled = false))
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
 
   private val t0 = Instant.parse("2024-01-01T00:00:00Z")

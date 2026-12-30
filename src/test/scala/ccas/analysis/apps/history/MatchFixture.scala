@@ -288,12 +288,11 @@ private[history] object MatchFixture {
             Response.json(emptyClubMatchesJson)
           }
         )
-        // `makeClient`, for its short retries: `fakeClient` backs off for seconds.
+        // `makeClient`, for its short retries: `fakeClient` backs off for seconds. No retry of a 429, which waits 10 s.
         (client, _, _) <- TestChessComClientSupport.makeClient(
           handler = request => ZIO.scoped(routes.runZIO(request)),
-          cooldown = 10.millis,
           retryBase = 1.milli,
-          max429Retries = 1
+          max429Retries = 0
         )
         ctx <- ProcessingContext.make(client, clubId, clubSlug, Map.empty, Set.empty)
         _ <- work(ctx)

@@ -1,6 +1,6 @@
 # Gate-based adaptive throttle for `ChessComClient`
 
-**Status:** Accepted, 2026-04-01, with the recovery ladder following on 2026-04-05. Supersedes [0001](0001-adaptive-rate-limiting.md). Refined by [0006](0006-pacing-ema-measures-the-http-exchange-only.md) (#216). Amended by [0040](0040-refusals-lengthen-the-request-spacing.md) (#670), #420, #579 and #601.
+**Status:** Accepted, 2026-04-01, with the recovery ladder following on 2026-04-05; superseded 2026-12-30 by [0043](0043-a-refusal-measures-the-limit.md), which restates what still holds. Supersedes [0001](0001-adaptive-rate-limiting.md). Refined by [0006](0006-pacing-ema-measures-the-http-exchange-only.md) (#216). Amended by [0040](0040-refusals-lengthen-the-request-spacing.md) (#670), #420, #579 and #601.
 
 ## Context
 

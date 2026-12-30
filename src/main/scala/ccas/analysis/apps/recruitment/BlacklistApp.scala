@@ -7,6 +7,7 @@ import zio.{Clock, IO, RIO, ZIO}
 import ccas.analysis.apps.{NamedClub, PlayerUpdater, ProfileRead, UsernameRenameResolver}
 import ccas.analysis.tables.*
 import ccas.api.misc.subtypes.Username
+import ccas.utils.ApiConcurrency
 import ccas.utils.client.ChessComClient
 import ccas.utils.errors.{BadRequestException, NotFoundException}
 import ccas.utils.sql.PostgresClient
@@ -23,7 +24,8 @@ object BlacklistApp {
       .as(months.map(m => now.atZone(ZoneOffset.UTC).plusMonths(m.toLong).toInstant))
 
   /** Blacklists each player for a club already resolved, answering with the usernames as blacklisted — a renamed
-    * player under their current name.
+    * player under their current name. Called for a web request, so the players are read together under one
+    * [[ChessComClient.promptly]], and before anything is written: a name that can't be read blacklists nobody.
     */
   def addToBlacklist(
     club: NamedClub,
@@ -33,12 +35,16 @@ object BlacklistApp {
   ): RIO[ChessComClient & PostgresClient, List[Username]] =
     for {
       client <- ZIO.service[ChessComClient]
-      blacklisted <- ZIO.foreach(usernames) { username =>
+      // A name no account answers to now is taken as its former holder's: the operator most likely means them, and the
+      // answer names who was blacklisted (#634).
+      reads <- client.promptly {
+        ZIO
+          .foreachPar(usernames)(UsernameRenameResolver.fetchOrRecover(client, _))
+          .withParallelism(ApiConcurrency.fiberCap(client))
+      }
+      blacklisted <- ZIO.foreach(usernames.zip(reads)) { (username, read) =>
+        val apiPlayer = read.apiPlayer
         for {
-          // A name no account answers to now is taken as its former holder's: the operator most likely means them,
-          // and the answer names who was blacklisted (#634).
-          read <- UsernameRenameResolver.fetchOrRecover(client, username)
-          apiPlayer = read.apiPlayer
           now <- Clock.instant
           // Single transaction: reconcile (handles rename archival or fresh insert) + blacklist upsert.
           _ <- withTransaction {

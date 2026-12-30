@@ -1,10 +1,10 @@
 package ccas.analysis.apps.recruitment
 
 import java.nio.file.Files
-import java.time.{Duration, Instant, LocalDate, YearMonth, ZoneOffset}
+import java.time.{Instant, LocalDate, YearMonth, ZoneOffset}
 
 import com.augustnagro.magnum.sql
-import zio.{durationInt, Clock, Fiber, Promise, Ref, RIO, Scope, Semaphore, Task, Trace, UIO, ZEnvironment, ZIO}
+import zio.{Clock, Promise, Ref, RIO, Scope, Task, UIO, ZEnvironment, ZIO}
 import zio.http.*
 
 import ccas.analysis.apps.TestTimes
@@ -15,13 +15,7 @@ import ccas.api.club.ApiClubMatches
 import ccas.api.misc.enums.{ClubMatchStatus, PlayerStatusCategory, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, Elo, PlayerId, Username}
 import ccas.utils.ProgressDisplay
-import ccas.utils.client.{
-  BodyStore,
-  ChessComClient,
-  ClientStatsAccumulator,
-  ServerErrorStreak,
-  TestChessComClientSupport
-}
+import ccas.utils.client.{BodyStore, ChessComClient, TestChessComClientSupport}
 import ccas.utils.sql.{PostgresClient, TestDbCleanup}
 
 object RecruitmentTestSupport {
@@ -501,21 +495,8 @@ object RecruitmentTestSupport {
     gate: Promise[Nothing, Unit]
   ): RIO[PostgresClient & BodyStore, ChessComClient] =
     for {
-      pgClient      <- ZIO.service[PostgresClient]
-      bodyStore     <- ZIO.service[BodyStore]
-      stateRef      <- Ref.make(ChessComClient.ThrottleState(5, 0, Vector.empty))
-      activeRef     <- Ref.make(0)
-      rateLimitGate <- Semaphore.make(1)
-      lastReqRef    <- Ref.make(0L)
-      streakRef     <- Ref.make(ServerErrorStreak.answered)
-      // No scope finaliser for this ref (this factory isn't scoped): the block/JSON route fakes return no 429s, so the
-      // failure window never triggers a throttle-down and no recovery fiber is ever forked. See `fakeClient`.
-      recoveryFiberRef <- Ref.make(Option.empty[Fiber.Runtime[Throwable, Unit]])
-      bar              <- ProgressDisplay.make(enabled = false).addBar
-      stats            <- Ref.make(ClientStatsAccumulator())
-      playerCount      <- Ref.make(0)
-    } yield {
-      val blockingPlayerRoute =
+      playerCount <- Ref.make(0)
+      blockingPlayerRoute =
         Method.GET / "pub" / "player" / string("username") -> handler { (username: String, _: Request) =>
           val resp = responses.get(s"player/$username").fold(notFoundResponse)(Response.json(_))
           playerCount.getAndUpdate(_ + 1).flatMap { count =>
@@ -525,67 +506,9 @@ object RecruitmentTestSupport {
               ZIO.succeed(resp)
           }
         }.sandbox
-      val routes = buildRoutes(responses = responses, playerProfileOverride = Some(blockingPlayerRoute))
-      val driver = new ZClient.Driver[Any, Scope, Throwable] {
-        override def request(
-          version: Version,
-          method: Method,
-          url: URL,
-          headers: Headers,
-          body: Body,
-          sslConfig: Option[ClientSSLConfig],
-          proxy: Option[Proxy]
-        )(implicit trace: Trace): ZIO[Scope, Throwable, Response] =
-          routes.runZIO(Request(method = method, url = url, headers = headers, body = body))
-
-        override def socket[Env1 <: Any](
-          version: Version,
-          url: URL,
-          headers: Headers,
-          app: WebSocketApp[Env1]
-        )(implicit
-          trace: Trace,
-          ev: Scope =:= Scope
-        ): ZIO[Env1 & Scope, Throwable, Response] =
-          ZIO.die(new UnsupportedOperationException)
-      }
-      val refs = ChessComClient.ThrottleRefs(
-        stateRef = stateRef,
-        activeRef = activeRef,
-        rateLimitGate = rateLimitGate,
-        lastRequestRef = lastReqRef,
-        serverErrorStreakRef = streakRef
-      )
-      ChessComClient(
-        client = ZClient.fromDriver(driver),
-        pgClient = pgClient,
-        bodyStore = bodyStore,
-        headers = Headers.empty,
-        throttle = refs,
-        statsRef = stats,
-        progressBar = bar,
-        config = ChessComClient.ThrottleConfig(
-          recoveryTiers = Vector(2, 5),
-          cooldown = 30.seconds,
-          cfCooldown = 5.seconds,
-          retryBase = 1.second,
-          cfRetryDelay = 10.seconds,
-          connectionRetryBase = 1.second,
-          max429Retries = 5,
-          maxCfRetries = 2,
-          maxConnectionRetries = 3,
-          serverErrorRetryBase = 1.second,
-          maxServerErrorRetries = 4,
-          failureWindowSize = 20,
-          failureThreshold = 0.2,
-          minSampleSize = 10,
-          minRequestDelayMs = 0,
-          minTierObservation = Duration.ZERO,
-          emaTauMs = 500L
-        ),
-        recoveryFiberRef = recoveryFiberRef
-      )
-    }
+      routes = buildRoutes(responses = responses, playerProfileOverride = Some(blockingPlayerRoute))
+      client <- TestChessComClientSupport.fakeClient(routes, maxInFlight = 5)
+    } yield client
 
   // --- DB seeders ---
 

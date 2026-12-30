@@ -21,6 +21,7 @@ import ccas.server.jobs.JobOptions.{
   RecruitmentOptions
 }
 import ccas.server.routes.RouteHelpers.*
+import ccas.utils.ApiConcurrency
 import ccas.utils.client.ChessComClient
 import ccas.utils.errors.{BadRequestException, ConflictException, ErrorResponse, NotFoundException}
 import ccas.utils.sql.PostgresClient
@@ -418,14 +419,22 @@ object JobRoutes {
 
   // --- Helpers ---
 
-  /** [[submitClubJob]] for each club of a batch request, each resolving on its own terms. */
+  /** [[submitResolved]] for each club of a batch request, each resolved on its own terms, but side by side: each may
+    * wait on Chess.com, and a request has only so long to answer.
+    */
   private def submitClubJobs(
     runner: JobRunner,
     kind: JobKind,
     queries: NonEmptyChunk[ClubQuery],
     params: Option[String]
   )(effect: ClubJobEffect): RIO[ChessComClient & PostgresClient, List[ClubJobResult]] =
-    ZIO.foreach(queries.toChunk.toList)(submitClubJob(runner, kind, _, params)(effect))
+    for {
+      client <- ZIO.service[ChessComClient]
+      resolved <- ZIO
+        .foreachPar(queries.toChunk.toList)(query => ClubRequest.resolve(query).map(query -> _))
+        .withParallelism(ApiConcurrency.fiberCap(client))
+      results <- ZIO.foreach(resolved)(submitResolved(runner, kind, _, _, params)(effect))
+    } yield results
 
   /** Resolves the club a request names (straight through for an id, by name otherwise, then upstream when that answer
     * comes out of local history) and submits a single job built from the *resolved* club, so a job addressed by a
@@ -437,24 +446,32 @@ object JobRoutes {
     query: ClubQuery,
     params: Option[String]
   )(effect: ClubJobEffect): RIO[ChessComClient & PostgresClient, ClubJobResult] =
-    ClubRequest.resolve(query).flatMap { resolution =>
-      val unsubmitted = ClubJobResult(
-        club = ClubRequest.label(query, resolution),
-        jobIdOption = None,
-        error = None,
-        resolution = resolution
-      )
-      resolution.runnable match {
-        case Left(_) => ZIO.succeed(unsubmitted)
-        case Right(club) =>
-          ClubRequest.unmanagedRefusal(club).flatMap {
-            case Some(refusal) => ZIO.succeed(unsubmitted.copy(error = Some(refusal)))
-            case None =>
-              jobIdOrConflict(runner.submit(kind, Some(club.clubId), params, RunTrigger.Api, effect(club, _)))
-                .map(submitted => unsubmitted.copy(jobIdOption = submitted.toOption, error = submitted.left.toOption))
-          }
-      }
+    ClubRequest.resolve(query).flatMap(submitResolved(runner, kind, query, _, params)(effect))
+
+  private def submitResolved(
+    runner: JobRunner,
+    kind: JobKind,
+    query: ClubQuery,
+    resolution: ClubResolution,
+    params: Option[String]
+  )(effect: ClubJobEffect): RIO[PostgresClient, ClubJobResult] = {
+    val unsubmitted = ClubJobResult(
+      club = ClubRequest.label(query, resolution),
+      jobIdOption = None,
+      error = None,
+      resolution = resolution
+    )
+    resolution.runnable match {
+      case Left(_) => ZIO.succeed(unsubmitted)
+      case Right(club) =>
+        ClubRequest.unmanagedRefusal(club).flatMap {
+          case Some(refusal) => ZIO.succeed(unsubmitted.copy(error = Some(refusal)))
+          case None =>
+            jobIdOrConflict(runner.submit(kind, Some(club.clubId), params, RunTrigger.Api, effect(club, _)))
+              .map(submitted => unsubmitted.copy(jobIdOption = submitted.toOption, error = submitted.left.toOption))
+        }
     }
+  }
 
   private def submitClublessJob(
     kind: JobKind,

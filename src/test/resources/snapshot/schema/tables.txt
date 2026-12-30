@@ -1,4 +1,4 @@
-schema version 1
+schema version 2
 
 api_fetch_failure
   failure_id bigint NOT NULL DEFAULT nextval('api_fetch_failure_failure_id_seq'::regclass)
@@ -41,20 +41,13 @@ app_setting
 client_config
   config_id bigint NOT NULL DEFAULT nextval('client_config_config_id_seq'::regclass)
   config_hash text NOT NULL
-  recovery_tiers integer[] NOT NULL
+  max_in_flight integer NOT NULL
   min_request_delay_ms bigint NOT NULL
-  ema_tau_ms bigint NOT NULL
-  cooldown_secs integer NOT NULL
-  cf_cooldown_secs integer NOT NULL
-  min_tier_observation_secs integer NOT NULL
-  failure_window_size integer NOT NULL
-  failure_threshold double precision NOT NULL
-  min_sample_size integer NOT NULL
-  retry_base_secs integer NOT NULL
-  cf_retry_secs integer NOT NULL
-  connection_retry_base_secs integer NOT NULL
+  pace_hold_mins integer NOT NULL
+  max_block_mins integer NOT NULL
+  serial_after_refusals integer NOT NULL
   max429_retries integer NOT NULL
-  max_cf_retries integer NOT NULL
+  connection_retry_base_secs integer NOT NULL
   max_connection_retries integer NOT NULL
   server_error_retry_base_secs integer NOT NULL
   max_server_error_retries integer NOT NULL
@@ -71,19 +64,20 @@ client_stats
   successes bigint NOT NULL
   failures bigint NOT NULL
   attempts bigint NOT NULL
-  attempts_by_tier text NOT NULL
   errors429 bigint NOT NULL
-  errors429_by_tier text NOT NULL
   errors_cf403 bigint NOT NULL
-  errors_cf403_by_tier text NOT NULL
   errors_other bigint NOT NULL
   connection_errors bigint NOT NULL
   throttle_downs bigint NOT NULL
   throttled_ms bigint NOT NULL
+  one_at_a_time_ms bigint NOT NULL
   peak_concurrent integer NOT NULL
+  allowed_per_minute integer
+  spacing_ms bigint
+  paced_at timestamp with time zone
   active_ms bigint NOT NULL
   gate_wait_ms bigint NOT NULL
-  ema_delay_ms bigint NOT NULL
+  spacing_wait_ms bigint NOT NULL
   latency_min_ms bigint NOT NULL
   latency_max_ms bigint NOT NULL
   latency_mean_ms bigint NOT NULL

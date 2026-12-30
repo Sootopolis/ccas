@@ -9,28 +9,27 @@ object ApiConcurrency {
     */
   private[utils] val PoolReserve: Int = 2
 
-  /** `min(2 * maxPermits, dbPool - PoolReserve)`, taking the reserve only when `dbPool > 2 * PoolReserve` so that a
+  /** `min(2 * maxInFlight, dbPool - PoolReserve)`, taking the reserve only when `dbPool > 2 * PoolReserve` so that a
     * small pool isn't strangled — fan-out always keeps at least half the pool.
     *
     * Pure so the rule is testable without a client; `TestApiConcurrency` holds the worked cases. Why each
     * ceiling exists, and why the guard is worth its non-monotonic boundary:
     * `docs/adr/0004-api-fan-out-concurrency-cap.md` (#91).
     */
-  private[utils] def cappedFor(maxPermits: Int, dbPool: Int): Int = {
+  private[utils] def cappedFor(maxInFlight: Int, dbPool: Int): Int = {
     val dbCeiling = if (dbPool <= 2 * PoolReserve) dbPool else dbPool - PoolReserve
     // Floor at 1: `withParallelism(0)` is invalid. Unreachable — Hikari rejects pool 0 — so purely defensive.
-    math.max(1, math.min(maxPermits * 2, dbCeiling))
+    math.max(1, math.min(maxInFlight * 2, dbCeiling))
   }
 
   /** Recommended cap on concurrent fibers for API-bound `foreachPar` against the given client. A fiber holds a
     * pooled connection only for the span of each `connectZIO` / `transactZIO`, so fibers may safely exceed
     * connections; the cap is what stops one app self-starving the pool during a DB-phase burst.
     *
-    * `maxPermits` is the last `recovery-tiers` entry: the checked-in default `[2, 4, 6, 8]` gives 8, so a default
-    * checkout against a pool of 20 caps at 16 (gate-bound). Deployments that raise the tiers to end at 16 cap at 18
-    * (pool-bound). Both cases are asserted in `TestApiConcurrency`. The pool is the one `client` writes through; one
-    * of unknown size leaves only the gate's ceiling.
+    * Against a pool of 20, a `max-in-flight` of 16 caps at 18 (pool-bound), and one of 8 at 16
+    * (gate-bound). Both cases are asserted in `TestApiConcurrency`. The pool is the one `client` writes through; one of
+    * unknown size leaves only the gate's ceiling.
     */
   def fiberCap(client: ChessComClient): Int =
-    cappedFor(client.maxPermits, client.dbPoolSizeOption.getOrElse(Int.MaxValue))
+    cappedFor(client.maxInFlight, client.dbPoolSizeOption.getOrElse(Int.MaxValue))
 }

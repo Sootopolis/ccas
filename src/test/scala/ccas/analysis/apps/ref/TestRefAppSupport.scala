@@ -138,7 +138,7 @@ object TestRefAppSupport {
     failures: Set[String] = Set.empty,
     notFound: Map[String, String] = Map.empty
   ): RIO[PostgresClient & BodyStore, ChessComClient] =
-    TestChessComClientSupport.fakeClient(routes = refRoutes(responses, failures, notFound), permits = 5)
+    TestChessComClientSupport.fakeClient(routes = refRoutes(responses, failures, notFound), maxInFlight = 5)
 
   /** [[fakeChessComClient]], with the path of every request made, in order. */
   def recordingChessComClient(

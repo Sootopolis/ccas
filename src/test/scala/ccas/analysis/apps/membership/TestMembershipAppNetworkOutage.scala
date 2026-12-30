@@ -1,6 +1,6 @@
 package ccas.analysis.apps.membership
 
-import zio.{Scope, ZLayer}
+import zio.ZLayer
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import TestMembershipAppSupport.*
@@ -26,8 +26,7 @@ object TestMembershipAppNetworkOutage extends ZIOSpecDefault {
     testANewNamesOutageStopsTheRun
   ).provideShared(
     FreshSchemaLayer(schema = "test_membership_app_network_outage", onInit = Tables.ensureTables),
-    ZLayer.succeed(ProgressDisplay.make(enabled = false)),
-    Scope.default
+    ZLayer.succeed(ProgressDisplay.make(enabled = false))
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
 
   private def testClassifyDisappearedOutageStopsTheRun =

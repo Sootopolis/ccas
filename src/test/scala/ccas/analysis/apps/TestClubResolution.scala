@@ -284,9 +284,7 @@ object TestClubResolution extends ZIOSpecDefault {
         _     <- Club.upsert(club771.copy(slug = ClubSlug("old-771")))
         _     <- Club.upsert(club771)
         local <- ClubResolution.resolve(ClubQuery.BySlug(ClubSlug("old-771")))
-        exit <- ZIO.scoped {
-          TestChessComClientSupport.networkDownClient.flatMap(ClubResolution.adjudicate(_, local))
-        }.exit
+        exit  <- TestChessComClientSupport.networkDownClient.flatMap(ClubResolution.adjudicate(_, local)).exit
       } yield assertTrue(TestChessComClientSupport.isOutage(exit))
     },
     test("a route keeps the local answer through an outage, rather than failing the submit") {
@@ -296,9 +294,9 @@ object TestClubResolution extends ZIOSpecDefault {
         _     <- Club.upsert(club772.copy(slug = ClubSlug("old-772")))
         _     <- Club.upsert(club772)
         local <- ClubResolution.resolve(query)
-        routed <- ZIO.scoped(TestChessComClientSupport.networkDownClient.flatMap { client =>
+        routed <- TestChessComClientSupport.networkDownClient.flatMap { client =>
           ClubRequest.resolve(query).provideSomeEnvironment[PostgresClient](_.add(client))
-        })
+        }
       } yield assertTrue(routed == local)
     },
     // #274: the one club that held the name lost its own to another club, so local data can name nobody.

@@ -85,13 +85,13 @@ object ClubRequest {
       .fromEither(fromParams(req.queryParams(ClubIdParam), req.queryParams(SlugParam)))
       .mapError(BadRequestException(_))
 
-  /** [[ClubResolution.resolveAndAdjudicate]], keeping the local answer through an outage too: adjudication only refines
-    * a usable answer, so an unreachable Chess.com must not fail a submit (ADR 0034).
+  /** [[ClubResolution.resolveAndAdjudicate]], keeping the local answer through an outage too, or when Chess.com is slow:
+    * adjudication only refines a usable answer, so neither must fail a submit (ADR 0034).
     */
   def resolve(query: ClubQuery): RIO[ChessComClient & PostgresClient, ClubResolution] =
     ZIO.serviceWithZIO[ChessComClient] { client =>
       ClubResolution.resolve(query).flatMap { local =>
-        throughOutage(query, local)(ClubResolution.adjudicate(client, local))
+        throughOutage(query, local)(client.promptly(ClubResolution.adjudicate(client, local)))
       }
     }
 
@@ -142,8 +142,11 @@ object ClubRequest {
       client <- ZIO.service[ChessComClient]
       local  <- ClubResolution.resolve(query)
       upstreamOption <- local match {
-        case _: ClubResolution.NotLocal => ClubResolution.findUnseen(client, local)
-        case _ => throughOutage(query, Option.empty[UpstreamClub])(ClubResolution.currentHolder(client, query, local))
+        case _: ClubResolution.NotLocal => client.promptly(ClubResolution.findUnseen(client, local))
+        case _ =>
+          throughOutage(query, Option.empty[UpstreamClub]) {
+            client.promptly(ClubResolution.currentHolder(client, query, local))
+          }
       }
       resolution = upstreamOption.fold(local)(_.resolution)
       resultOption <- ZIO.foreach(resolution.runnable.toOption)(action(_, upstreamOption.map(_.apiClub)))

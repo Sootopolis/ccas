@@ -15,8 +15,7 @@ import zio.config.typesafe.TypesafeConfigProvider
   */
 final class Settings private (config: TypesafeConfig) {
 
-  private val provider =
-    TypesafeConfigProvider.fromTypesafeConfig(Settings.withoutNulls(config), enableCommaSeparatedValueAsList = true)
+  private val provider = TypesafeConfigProvider.fromTypesafeConfig(Settings.withoutNulls(config))
 
   /** The section at the dotted `path`, read as an `A`. */
   def section[A](path: String)(using derived: DeriveConfig[A]): IO[Config.Error, A] = read(path, derived.desc)

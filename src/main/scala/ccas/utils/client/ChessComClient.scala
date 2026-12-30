@@ -1,7 +1,9 @@
 package ccas.utils.client
 
 import java.time.{Instant, ZoneOffset}
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{TimeoutException, TimeUnit}
+
+import scala.util.control.NoStackTrace
 
 import zio.*
 import zio.config.derivation.{kebabCase, name}
@@ -19,18 +21,15 @@ import ccas.utils.sql.PostgresClient
 
 /** HTTP client for the Chess.com public API with adaptive rate limiting and response caching.
   *
-  * Wraps a zio-http `Client` from [[HttpClientLayer]] and adds, in layers: a single-permit gate admitting requests
-  * against `currentMax`, so a throttle-down takes effect at once; EMA-based pacing with a `min-request-delay-ms`
-  * floor that refusals raise; a rolling failure window that drops `currentMax` to 1, an immediate hard throttle on a
-  * Cloudflare 403, and a generation-gated ladder walking permits back up; separate retry schedules for 429, Cloudflare
-  * 403, connection errors and gateway 5xx, with non-Cloudflare 403, 404 and other 5xx never retried; a
-  * [[ServerErrorStreak]] that turns 5xx across many URLs into an outage; response caching via [[getResult]], which
-  * returns a [[FetchResult]] and defers body load and decode; and a daemon fiber flushing cumulative `client_stats`
-  * whenever they change, with a final flush in the scope finaliser.
+  * Wraps a zio-http `Client` from [[HttpClientLayer]] and adds, in layers: a single-permit gate that admits requests as
+  * the [[RequestPacer]] allows, which learns the pace from refusals (429s) and pauses every request on one, as on a
+  * Cloudflare challenge; retries for refusals, connection errors and gateway 5xx, with non-Cloudflare 403, 404 and
+  * other 5xx never retried; a [[ServerErrorStreak]] that turns 5xx across many URLs into an outage; response caching
+  * via [[getResult]], which returns a [[FetchResult]] and defers body load and decode; and a daemon fiber flushing
+  * cumulative `client_stats` whenever they change, with a final flush in the scope finaliser.
   *
-  * Rationale: ADRs 0012 (throttle), 0006 (what the EMA measures), 0007 (caching), 0032 (server errors) and 0040
-  * (request spacing), in `docs/adr/`. Configured from the `chess-com-client` section of [[Settings]] by
-  * [[ChessComClient.live]].
+  * Rationale: ADRs 0043 (pacing), 0007 (caching) and 0032 (server errors), in `docs/adr/`. Configured from the
+  * `chess-com-client` section of [[Settings]] by [[ChessComClient.live]].
   */
 final class ChessComClient(
   client: Client,
@@ -40,15 +39,14 @@ final class ChessComClient(
   throttle: ChessComClient.ThrottleRefs,
   statsRef: Ref[ClientStatsAccumulator],
   progressBar: ProgressBar,
-  config: ChessComClient.ThrottleConfig,
-  recoveryFiberRef: Ref[Option[Fiber.Runtime[Throwable, Unit]]]
+  config: ChessComClient.ThrottleConfig
 ) {
   import throttle.*
 
-  /** Top of the gate's recovery ladder — the maximum number of in-flight requests this instance will permit at
-    * steady state. Exposed for callers that size their fiber pools relative to the gate (e.g. `ApiConcurrency`).
+  /** The most requests this client has in flight. Exposed for callers that size their fiber pools relative to the gate
+    * (e.g. `ApiConcurrency`).
     */
-  def maxPermits: Int = config.maxPermits.toInt
+  def maxInFlight: Int = config.maxInFlight
 
   /** The most connections the pool this client writes through opens, when known: `ApiConcurrency` caps fan-out by it. */
   def dbPoolSizeOption: Option[Int] = pgClient.maxPoolSizeOption
@@ -61,25 +59,30 @@ final class ChessComClient(
     else ZIO.fail(Exception(s"Redirect failed: $message"))
   }
 
-  /** One HTTP attempt, paired with the duration of the exchange itself (see [[ChessComClient.TimedFetch]]).
+  /** One HTTP attempt. A successful one records its latency, that of the HTTP exchange alone: the rest is our own
+    * storage I/O, whose slowness is not Chess.com's (#216).
     *
-    * The timed region is `batchedClient(request)` and nothing else. That single call covers the whole network read:
-    * `client.batched` materialises the response into memory before resuming, so `handleResponse`'s
-    * `response.body.asString` is an in-memory operation and everything below the exchange — the cache upsert, the
-    * body-store put, the `tapError` failure row — is our own storage I/O.
+    * So the timed region is `batchedClient(request)` and nothing else. That single call covers the whole network read,
+    * since `client.batched` materialises the response into memory before resuming.
     */
-  private def rawGet[T](url: URL, conditional: Option[ApiResponseCache], cacheWrites: ChessComClient.CacheWrites)(using
-    jsonDecoder: JsonDecoder[T]
-  ): Task[ChessComClient.TimedFetch[T]] = {
+  private def rawGet[T](
+    url: URL,
+    conditional: Option[ApiResponseCache],
+    sentAt: Long,
+    cacheWrites: ChessComClient.CacheWrites
+  )(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] = {
     val request = buildRequest(url, conditional)
     (for {
-      tier <- stateRef.get.map(_.currentMax.toInt)
-      _    <- statsRef.update(_.incAttemptAtTier(tier))
+      _ <- statsRef.update(_.incAttempts)
       (exchange, response) <- batchedClient(request).tapError { e =>
         ZIO.whenDiscard(ConnectionError.isConnectionError(e))(statsRef.update(_.incConnectionErrors))
       }.timed
-      result <- handleResponse[T](url, conditional, response, tier, cacheWrites)
-    } yield ChessComClient.TimedFetch(exchange.toMillis, result)).tapError(recordFetchFailure(url, _))
+      result <- handleResponse[T](url, conditional, response, sentAt, cacheWrites)
+      _      <- statsRef.update(_.recordLatency(exchange.toMillis))
+    } yield result).tapError {
+      case refused: ChessComClient.Refused => recordFetchFailure(url, refused.error)
+      case error                           => recordFetchFailure(url, error)
+    }
   }
 
   /** Record the forensic row for a fetch that yielded no value. Also called for a [[FetchResult.Missing]], which is
@@ -90,7 +93,7 @@ final class ChessComClient(
   private def recordFetchFailure(url: URL, error: Throwable): UIO[Unit] = {
     val (errorType, msg, body, logIt) = error match {
       case e: HttpStatusException =>
-        // A 429's page is 1.3 MB and differs every time, so a body for each filled the store (ADR 0040).
+        // A 429's page is 1.3 MB and differs every time, so a body for each filled the store (ADR 0043).
         val bodyOption = Option.when(e.statusCode != Status.TooManyRequests.code)(e.responseBody)
         (e.getClass.getSimpleName, Some(e.statusCode.toString), bodyOption, ZIO.unit)
       case e: JsonDecodingException =>
@@ -131,49 +134,45 @@ final class ChessComClient(
   }
 
   /** Dispatch on response status. 304 is handled before the generic error path so conditional revalidation bypasses
-    * `HttpStatusException`. 2xx is routed to `handleSuccessBody` for cache upsert and decode. Everything else flows
-    * through the existing error-recording machinery unchanged.
+    * `HttpStatusException`. 2xx is routed to `handleSuccessBody` for cache upsert and decode. A refusal goes to
+    * [[refuse]]; everything else is an answer, and is counted as one before its error is raised.
     */
   private def handleResponse[T](
     url: URL,
     conditional: Option[ApiResponseCache],
     response: Response,
-    tier: Int,
+    sentAt: Long,
     cacheWrites: ChessComClient.CacheWrites
   )(using jsonDecoder: JsonDecoder[T]): Task[FetchResult[T]] = {
     if (response.status == Status.NotModified) {
-      serverErrorStreakRef.set(ServerErrorStreak.answered) *> (conditional match {
+      noteAnswer(sentAt) *> serverErrorStreakRef.set(ServerErrorStreak.answered) *> (conditional match {
         case Some(meta) => handleNotModified[T](url, meta, response, cacheWrites)
         case None       => ZIO.fail(Exception(s"Unexpected 304 Not Modified for non-conditional request: $url"))
       })
     } else {
       response.body.asString.flatMap { string =>
-        val cfChallenge = isCloudflareChallenge(response, string)
-        val errorBody   = if (cfChallenge) ApiResponseBody.CfCanonicalBody else string
-        val outcomeEffect =
-          if (cfChallenge) throttleDown(config.cfCooldown, lengthenSpacing = false)
-          else recordOutcome(response.status != Status.TooManyRequests)
+        def classified(body: String) = HttpStatusException.classify(response.status.code, url, body)
         // A 429 or a challenge may come from in front of Chess.com, so neither shows its servers answering (#579).
-        val answered     = !cfChallenge && response.status != Status.TooManyRequests && !response.status.isServerError
-        val streakEffect = ZIO.whenDiscard(answered)(serverErrorStreakRef.set(ServerErrorStreak.answered))
-        val errorPath =
-          if (response.status.isSuccess) {
-            handleSuccessBody[T](url, conditional, response, string, cacheWrites)
-          } else {
-            HttpStatusException.classify(response.status.code, url, errorBody) match {
-              // Chess.com answered: nothing lives here. The exchange completed, so it counts as one, and what
-              // absence means is the caller's decision (#234).
-              case missing: ReportedNotFound => recordFetchFailure(url, missing).as(FetchResult.Missing(missing))
-              case error =>
-                val errorUpdate = {
-                  if (cfChallenge) statsRef.update(_.incCf403AtTier(tier))
-                  else if (response.status.code == 429) statsRef.update(_.incError429AtTier(tier))
-                  else statsRef.update(_.incErrorOther)
-                }
-                errorUpdate *> ZIO.fail(error)
+        if (isCloudflareChallenge(response, string)) {
+          statsRef.update(_.incCf403) *>
+            refuse(classified(ApiResponseBody.CfCanonicalBody), response, sentAt)(_.challenged(_, _))
+        } else if (response.status == Status.TooManyRequests) {
+          statsRef.update(_.incError429) *> refuse(classified(string), response, sentAt)(_.refused(_, _))
+        } else {
+          val streakEffect =
+            ZIO.whenDiscard(!response.status.isServerError)(serverErrorStreakRef.set(ServerErrorStreak.answered))
+          val resultEffect =
+            if (response.status.isSuccess) { handleSuccessBody[T](url, conditional, response, string, cacheWrites) }
+            else {
+              classified(string) match {
+                // Chess.com answered: nothing lives here. The exchange completed, so it counts as one, and what
+                // absence means is the caller's decision (#234).
+                case missing: ReportedNotFound => recordFetchFailure(url, missing).as(FetchResult.Missing(missing))
+                case error                     => statsRef.update(_.incErrorOther) *> ZIO.fail(error)
+              }
             }
-          }
-        outcomeEffect *> streakEffect *> errorPath
+          noteAnswer(sentAt) *> streakEffect *> resultEffect
+        }
       }
     }
   }
@@ -202,8 +201,7 @@ final class ChessComClient(
 
   /** 304 path: bump `fetched_at` and merge any fresh validators or cache-control value from the response.
     *
-    * A 304 counts as a success for the failure window — the origin is reachable and willing to serve us. The
-    * `maxAgeUpdate` ADT carries the wire-level intent, and the validators merge via COALESCE inside
+    * The `maxAgeUpdate` ADT carries the wire-level intent, and the validators merge via COALESCE inside
     * [[ApiResponseCache.touch]]: `docs/adr/0007-response-caching-in-postgres.md`.
     */
   private def handleNotModified[T](
@@ -242,7 +240,6 @@ final class ChessComClient(
     // `handleSuccessBody`'s post-upsert bumps, which need the upsert's `body_id` for hit-vs-miss discrimination.
     for {
       _ <- logEtagParseMiss(response)
-      _ <- recordOutcome(true)
       _ <- statsRef.update(_.incCacheRevalidation)
       _ <- touchEffect
     } yield FetchResult.Revalidated(meta.bodyId, loadAndDecode[T](url, meta.bodyId, cacheWrites))
@@ -380,31 +377,18 @@ final class ChessComClient(
   private def isFresh(meta: ApiResponseCache, now: Instant): Boolean =
     meta.maxAgeSeconds.exists(maxAge => now.isBefore(meta.fetchedAt.plusSeconds(maxAge)))
 
-  /** Wrap the gate / permit / latency-timing block around `rawGet`. All throttle, retry and error-recording
-    * machinery lives inside here.
-    *
-    * The two durations recorded are deliberately different numbers: `exchangeMs` is the Chess.com HTTP exchange
-    * alone, which paces the next request; `held` is the whole of `rawGet`, which is how long a slot was occupied.
-    * Why they must not be the same, and why a 404 feeds neither:
-    * `docs/adr/0006-pacing-ema-measures-the-http-exchange-only.md` (#216).
+  /** `rawGet` once the gate lets it go, holding a slot throughout. A successful one records how long it held the slot,
+    * which is longer than the latency `rawGet` records.
     */
   private def gatedRawGet[T](url: URL, conditional: Option[ApiResponseCache], cacheWrites: ChessComClient.CacheWrites)(
     using jsonDecoder: JsonDecoder[T]
   ): Task[FetchResult[T]] =
     ZIO.scoped {
       for {
-        _ <- rateLimitGate.withPermit {
-          for {
-            (gateWait, _) <- awaitCapacity.timed
-            (emaWait, _)  <- emaDelay.timed
-            active        <- ZIO.acquireRelease(activeRef.updateAndGet(_ + 1).tap(updateBar))(_ => releaseSlot())
-            _ <- statsRef.update(_.addGateWait(gateWait.toMillis).addEmaDelay(emaWait.toMillis).updatePeak(active))
-          } yield ()
-        }
-        (held, fetch) <- rawGet(url, conditional, cacheWrites).timed
-        _             <- updateResponseTimeEma(fetch.exchangeMs)
-        _             <- statsRef.update(_.recordLatency(fetch.exchangeMs).addActiveMs(held.toMillis))
-      } yield fetch.result
+        sentAt         <- atGate(awaitTurn.flatMap(takeSlot))
+        (held, result) <- rawGet(url, conditional, sentAt, cacheWrites).timed
+        _              <- statsRef.update(_.addActiveMs(held.toMillis))
+      } yield result
     }
 
   /** Cache-aware entry point returning the full outcome — the answer this class exists to give, and the one every
@@ -415,8 +399,8 @@ final class ChessComClient(
     * volatile-body endpoints.
     *
     * Error contract: a connection / DNS error that survives the connection-retry schedule (the network was
-    * unreachable across all attempts, not a one-off blip), or a 5xx that completes a [[ServerErrorStreak]], dies with
-    * [[ChessComUnavailableException]] (with the underlying exception as its cause), which stops the run. Other HTTP
+    * unreachable across all attempts, not a one-off blip), a 5xx that completes a [[ServerErrorStreak]], or a block that
+    * outlasts `max-block-minutes`, dies with [[ChessComUnavailableException]], which stops the run. Other HTTP
     * failures fail with [[HttpStatusException]]. An absent resource is not a failure — it returns
     * [[FetchResult.Missing]].
     */
@@ -469,10 +453,32 @@ final class ChessComClient(
       case present                => present.getValue.asSome.catchSome { case _: ReportedNotFound => ZIO.none }
     }
 
+  /** `fetches`, made for a web request: ahead of any that jobs have waiting. It can't wait out a pause as a job does,
+    * because the server drops a connection that has been idle for a minute (ADR 0015), so it dies of the outage while
+    * there is still time to say so.
+    */
+  def promptly[R, E, A](fetches: ZIO[R, E, A]): ZIO[R, E, A] =
+    ChessComClient.forWebRequest.locally(true)(fetches).disconnect.timeout(ChessComClient.WebPatience).someOrElseZIO {
+      currentMs.zipWith(pacerRef.get)((now, pacer) => pacer.pauseLeftMs(now).map(_.millis))
+        .flatMap(leftOption => ZIO.die(ChessComUnavailableException.tooSlow(ChessComClient.WebPatience, leftOption)))
+    }
+
+  /** Sends a refused request again. It waits at the gate for the pause to end, so it needs no backoff of its own, and
+    * only a refusal that follows an answer uses up a retry: a block refuses everything, whichever request asks.
+    */
+  private def retryRefused[T](attempt: Task[T], retriesLeft: Int): Task[T] =
+    attempt.catchSome { case refused: ChessComClient.Refused =>
+      refused.verdict match {
+        case RequestPacer.Verdict.BlockedTooLong(blockedMs, _) =>
+          ZIO.fail(ChessComUnavailableException.refusing(blockedMs.millis, refused.error))
+        case _: RequestPacer.Verdict.NewBlock =>
+          if (retriesLeft > 0) retryRefused(attempt, retriesLeft - 1) else ZIO.fail(refused.error)
+        case RequestPacer.Verdict.Stale | _: RequestPacer.Verdict.StillBlocked => retryRefused(attempt, retriesLeft)
+      }
+    }
+
   private def withRetries[T](effect: Task[T]): Task[T] =
-    effect
-      .retry(retry429Schedule)
-      .retry(retryCfSchedule)
+    retryRefused(effect, config.max429Retries)
       .retry(retryConnectionSchedule)
       .retry(retryServerErrorSchedule)
       .catchAll {
@@ -495,7 +501,7 @@ final class ChessComClient(
     */
   private def failServerError(error: HttpStatusException): IO[Throwable, Nothing] =
     for {
-      now    <- Clock.currentTime(TimeUnit.MILLISECONDS)
+      now    <- currentMs
       streak <- serverErrorStreakRef.updateAndGet(_.failed(error.url.encode, now))
       failed <- ZIO.fail(
         if (streak.isOutage) ChessComUnavailableException.serverErrors(streak.urls.size, error) else error
@@ -506,253 +512,127 @@ final class ChessComClient(
   // Progress bar
   // ---------------------------------------------------------------------------
 
-  private def updateBar(active: Int): ZIO[Any, Nothing, Unit] =
-    stateRef.get.flatMap { state =>
-      val suffix = if (state.currentMax < config.maxPermits) " (throttled)" else ""
-      progressBar.print(active, state.currentMax.toInt, s"  API: $active/${state.currentMax.toInt}$suffix")
+  private def updateBar(active: Int): UIO[Unit] =
+    currentMs.zip(pacerRef.get).flatMap { (now, pacer) =>
+      val inFlight = pacer.inFlight(now)
+      val suffix   = if (pacer.isSlowed(now)) " (throttled)" else ""
+      progressBar.print(active, inFlight, s"  API: $active/$inFlight$suffix")
     }
 
   // ---------------------------------------------------------------------------
-  // Adaptive throttle
+  // Pacing
   // ---------------------------------------------------------------------------
+
+  private def currentMs: UIO[Long] =
+    Clock.currentTime(TimeUnit.MILLISECONDS).flatMap(clock => timeRef.modify(_.read(clock)))
+
+  /** Runs `turn` alone, first come first served. Jobs' requests queue at a gate of their own first, so that a web
+    * request, which has only [[ChessComClient.WebPatience]], finds one of theirs ahead of it at most.
+    */
+  private def atGate[A](turn: URIO[Scope, A]): URIO[Scope, A] =
+    ChessComClient.forWebRequest.get.flatMap { forWebRequest =>
+      val alone = rateLimitGate.withPermit(turn)
+      if (forWebRequest) alone else jobGate.withPermit(alone)
+    }
+
+  /** Wait until the pacer lets a request go, answering with when it did. Runs inside the gate, so one request waits at a
+    * time and the slot it finds is still free when [[takeSlot]] takes it. Asks again after every wait: a refusal may
+    * have come in meanwhile.
+    */
+  private def awaitTurn: UIO[Long] =
+    nextTurn.flatMap {
+      case (RequestPacer.Turn.Go, now)       => ZIO.succeed(now)
+      case (RequestPacer.Turn.Paused(ms), _) => ZIO.sleep(ms.millis) *> awaitTurn
+      case (RequestPacer.Turn.Spaced(ms), _) =>
+        ZIO.sleep(ms.millis) *> statsRef.update(_.addSpacingWait(ms)) *> awaitTurn
+      case (RequestPacer.Turn.Full, _) =>
+        ZIO.sleep(ChessComClient.SlotPoll) *>
+          statsRef.update(_.addGateWait(ChessComClient.SlotPoll.toMillis)) *> awaitTurn
+    }
+
+  private def nextTurn: UIO[(RequestPacer.Turn, Long)] =
+    for {
+      now            <- currentMs
+      pacer          <- pacerRef.get
+      active         <- activeRef.get
+      lastSentOption <- lastSentRef.get
+    } yield (pacer.turn(now, lastSentOption, active), now)
+
+  /** Take a slot for the rest of the scope, for a request sent `at` the time its turn was judged, which it answers with:
+    * by a later clock, one let through just as another was refused would seem to have been sent during the pause.
+    */
+  private def takeSlot(at: Long): URIO[Scope, Long] =
+    for {
+      active <- ZIO.acquireRelease(activeRef.updateAndGet(_ + 1).tap(updateBar))(_ => releaseSlot())
+      _      <- lastSentRef.set(Some(at))
+      _      <- statsRef.update(_.updatePeak(active))
+    } yield at
 
   private def releaseSlot(): UIO[Unit] =
     activeRef.updateAndGet(_ - 1).flatMap(updateBar).ignore
 
-  /** Poll until an active slot is available. Runs inside the serialising admission gate; the slot increment happens
-    * inside the same gate-protected region (via `ZIO.acquireRelease` in `get`) so that the capacity check and
-    * increment are atomic with respect to other admitting fibers. The polling itself is interruptible so that
-    * pending requests can be cancelled promptly on shutdown.
-    */
-  private def awaitCapacity: Task[Unit] =
-    (for {
-      active <- activeRef.get
-      state  <- stateRef.get
-    } yield active < state.currentMax.toInt)
-      .repeat(Schedule.spaced(10.millis) && Schedule.recurWhile(!_)).unit
-
-  /** Space this request off the previous one, by the average response time per permit or the request spacing, whichever
-    * is longer. Until a request has succeeded the average is 0 and the spacing alone applies: a client that is only
-    * ever refused still has to slow down.
-    */
-  private def emaDelay: Task[Unit] =
-    ZIO.whenDiscard(config.maxPermits > 1) {
-      for {
-        state <- stateRef.get
-        now   <- Clock.currentTime(TimeUnit.MILLISECONDS)
-        last  <- lastRequestRef.get
-        spacing     = state.spacing.at(now, config.minRequestDelayMs)
-        targetDelay = math.max(state.responseTimeEma / state.currentMax, spacing).toLong
-        gap         = now - last
-        _ <- ZIO.whenDiscard(gap < targetDelay)(ZIO.sleep((targetDelay - gap).millis))
-        _ <- Clock.currentTime(TimeUnit.MILLISECONDS).flatMap(lastRequestRef.set)
-      } yield ()
-    }
-
-  /** Wall-clock EMA update: `alpha = 1 - exp(-dt / emaTauMs)`, so an outlier decays in real time. `dt` is
-    * deliberately uncapped — after a long idle the prior EMA is stale and snapping to the new sample is correct.
-    *
-    * "First sample" is `lastEmaSampleAt == 0L` alone, never `responseTimeEma > 0`: a genuine 0 ms exchange is
-    * reachable, so testing the value would re-seed and discard the blend. See
-    * `docs/adr/0006-pacing-ema-measures-the-http-exchange-only.md` (#216).
-    */
-  private def updateResponseTimeEma(responseMs: Long): UIO[Unit] =
-    Clock.currentTime(TimeUnit.MILLISECONDS).flatMap { now =>
-      stateRef.update { state =>
-        val newEma =
-          if (state.lastEmaSampleAt == 0L) {
-            responseMs.toDouble
-          } else {
-            // Floor dt at 1 ms so two concurrent updates landing on the same wall-clock millisecond
-            // still contribute a (tiny) alpha rather than being silently dropped via alpha = 0.
-            val dt    = (now - state.lastEmaSampleAt).max(1L)
-            val alpha = 1.0 - math.exp(-dt.toDouble / config.emaTauMs.toDouble)
-            alpha * responseMs + (1 - alpha) * state.responseTimeEma
-          }
-        state.copy(responseTimeEma = newEma, lastEmaSampleAt = now)
-      }
-    }
-
-  /** Record a rate-limit outcome (429 vs non-429) and trigger throttle-down if failure rate exceeds threshold. Only
-    * called for HTTP responses, not connection errors — transient network failures are retried but do not feed the
-    * failure window. Skipped while cooling down to prevent cascading reductions from a single burst of failures.
-    */
-  private def recordOutcome(success: Boolean): Task[Unit] = {
-    val refusedTooOften = stateRef.modify { state =>
-      val newOutcomes =
-        if (state.outcomes.size >= config.failureWindowSize) { state.outcomes.tail :+ success }
-        else { state.outcomes :+ success }
-      val shouldThrottle = !success &&
-        !state.coolingDown &&
-        newOutcomes.size >= config.minSampleSize &&
-        state.currentMax > 1 &&
-        failureRate(newOutcomes) > config.failureThreshold
-      (shouldThrottle, state.copy(outcomes = newOutcomes))
-    }
-    ZIO.whenZIODiscard(refusedTooOften)(throttleDown(config.cooldown, lengthenSpacing = true))
-  }
-
-  /** Drop the effective concurrency limit to 1 and schedule drain-then-recover. Clears the outcome window and sets
-    * coolingDown to prevent cascading reductions.
-    *
-    * @param cooldown
-    *   how long recovery waits once in-flight requests have drained
-    * @param lengthenSpacing
-    *   true for refusals; a Cloudflare challenge says nothing about rate
-    */
-  private def throttleDown(cooldown: Duration, lengthenSpacing: Boolean): Task[Unit] =
-    Clock.currentTime(TimeUnit.MILLISECONDS).flatMap { now =>
-      ZIO.uninterruptibleMask { restore =>
-        for {
-          transitionOption <- stateRef.modify { state =>
-            if (state.currentMax <= 1) {
-              (None, state)
-            } else {
-              val spacing =
-                if (lengthenSpacing) state.spacing.lengthened(now, config.minRequestDelayMs)
-                else state.spacing
-              val newState = state.copy(
-                currentMax = 1,
-                generation = state.generation + 1,
-                outcomes = Vector.empty,
-                coolingDown = true,
-                throttledSince = Some(now),
-                tierEnteredAt = Some(now),
-                spacing = spacing
-              )
-              (Some(ChessComClient.Transition(state, newState)), newState)
-            }
-          }
-          _ <- ZIO.foreachDiscard(transitionOption) { step =>
-            val message =
-              s"Rate limit throttle: ${step.before.currentMax} \u2192 1 permit${spacingSuffix(step.after, now)}"
-            applyThrottle(message, step.after.generation, cooldown, restore)
-          }
-        } yield ()
-      }
-    }
-
-  private def applyThrottle(
-    message: String,
-    gen: Long,
-    cooldown: Duration,
-    restore: ZIO.InterruptibilityRestorer
-  ): Task[Unit] =
+  private def noteAnswer(sentAt: Long): UIO[Unit] =
     for {
-      _     <- statsRef.update(_.incThrottleDowns)
-      _     <- ProgressDisplay.global("rate-limit")(ZIO.logWarning(message))
-      fiber <- restore(scheduleRecovery(gen, cooldown)).forkDaemon
-      // Interrupt-and-replace so at most one recovery fiber is ever retained: a fresh throttle-down supersedes any
-      // in-flight recovery (the older one is already a generation-stale no-op — see the `generation` guard in
-      // `scheduleRecovery`). A single scope finaliser (in `live`) interrupts whatever fiber remains at shutdown.
-      // `interruptFork` so this response-path effect never blocks awaiting the superseded fiber's teardown.
-      prev <- recoveryFiberRef.getAndSet(Some(fiber))
-      _    <- ZIO.foreachDiscard(prev)(_.interruptFork)
-    } yield ()
-
-  /** Wait out the requests a higher limit let in, sleep for the cooldown, then step `currentMax` up one recovery tier,
-    * or back down one, lengthening the request spacing, if the failure rate is still above threshold. Enforces
-    * `minTierObservation` so a tier is tested under real load before promotion, clears the outcome window and
-    * `tierEnteredAt` on each step, holds `coolingDown` until permits reach `maxPermits`, and resets the EMA on full
-    * recovery. Why each of those: `docs/adr/0012-gate-based-adaptive-throttle.md`.
-    */
-  private def scheduleRecovery(generation: Long, cooldown: Duration): Task[Unit] =
-    for {
-      _ <- awaitExcessDrained
-      _ <- ZIO.sleep(cooldown)
-      _ <- stateRef.get.flatMap { state =>
-        state.tierEnteredAt match {
-          case Some(enteredAt) =>
-            Clock.currentTime(TimeUnit.MILLISECONDS).flatMap { now =>
-              val remaining = config.minTierObservation.toMillis - (now - enteredAt)
-              ZIO.whenDiscard(remaining > 0)(ZIO.sleep(remaining.millis))
-            }
-          case None => ZIO.unit
-        }
+      now <- currentMs
+      (endedOption, pacer) <- pacerRef.modify { pacer =>
+        val (ended, next) = pacer.answered(sentAt, now)
+        ((ended, next), next)
       }
-      now <- Clock.currentTime(TimeUnit.MILLISECONDS)
-      option <- stateRef.modify { state =>
-        if (state.generation != generation) (None, state)
-        else if (failureRate(state.outcomes) > config.failureThreshold) {
-          val dropTo = config.previousTier(state.currentMax)
-          val newState = state.copy(
-            currentMax = dropTo,
-            outcomes = Vector.empty,
-            tierEnteredAt = Some(now),
-            spacing = state.spacing.lengthened(now, config.minRequestDelayMs)
+      _ <- ZIO.foreachDiscard(endedOption) { blockedMs =>
+        ChessComClient.logRateLimit(
+          ZIO.logInfo(
+            s"Chess.com is answering again after ${ChessComClient.rounded(blockedMs)}: ${ChessComClient.paceText(pacer, now)}"
           )
-          (Some(ChessComClient.Transition(state, newState)), newState)
-        } else {
-          val newMax         = config.nextTier(state.currentMax)
-          val fullyRecovered = newMax == config.maxPermits
-          val newState = state.copy(
-            currentMax = newMax,
-            coolingDown = !fullyRecovered,
-            outcomes = Vector.empty,
-            throttledSince = if (fullyRecovered) None else state.throttledSince,
-            tierEnteredAt = Option.when(!fullyRecovered)(now),
-            responseTimeEma = if (fullyRecovered) 0.0 else state.responseTimeEma,
-            lastEmaSampleAt = if (fullyRecovered) 0L else state.lastEmaSampleAt
-          )
-          (Some(ChessComClient.Transition(state, newState)), newState)
-        }
-      }
-      _ <- ZIO.foreachDiscard(option) { step =>
-        val oldMax    = step.before.currentMax
-        val newMax    = step.after.currentMax
-        val suffix    = spacingSuffix(step.after, now)
-        val recovered = newMax == config.maxPermits
-        val recordThrottled = ZIO.foreachDiscard(step.before.throttledSince) { since =>
-          statsRef.update(_.addThrottled(now - since))
-        }
-        val log =
-          if (newMax == oldMax) { ZIO.logWarning(s"Rate limit still in force: $newMax permit(s)$suffix") }
-          else if (newMax < oldMax) {
-            ZIO.logWarning(s"Rate limit dropping back: $oldMax \u2192 $newMax permit(s)$suffix")
-          } else if (recovered) { ZIO.logInfo(s"Rate limit throttle lifted$suffix") }
-          else { ZIO.logInfo(s"Rate limit easing: $oldMax \u2192 $newMax permits$suffix") }
-        ZIO.whenDiscard(recovered)(recordThrottled) *>
-          ProgressDisplay.global("rate-limit")(log) *>
-          ZIO.whenDiscard(!recovered)(scheduleRecovery(generation, cooldown))
+        )
       }
     } yield ()
 
-  /** Wait until no more requests are in flight than the current limit allows, which the gate guarantees will come:
-    * until then it admits none but one it was already pacing. Waiting for fewer would never end under a busy job (#670).
-    */
-  private def awaitExcessDrained: Task[Unit] =
-    activeRef.get
-      .zipWith(stateRef.get)(_ > _.currentMax)
-      .repeat(Schedule.spaced(200.millis) && Schedule.recurWhile(identity))
-      .unit
+  /** Fail with a refusal, once `judge` has said what it means for every request to come. */
+  private def refuse(error: HttpStatusException, response: Response, sentAt: Long)(
+    judge: (RequestPacer, Long, Long) => (RequestPacer.Verdict, RequestPacer)
+  ): Task[Nothing] =
+    for {
+      now <- currentMs
+      (verdict, pacer) <- pacerRef.modify { pacer =>
+        val (verdict, next) = judge(pacer, sentAt, now)
+        ((verdict, next), next)
+      }
+      _      <- notePause(verdict, error, response, pacer, now)
+      failed <- ZIO.fail(new ChessComClient.Refused(error, verdict))
+    } yield failed
 
-  /** What a rate-limit line adds while refusals keep requests further apart than the configured minimum. */
-  private def spacingSuffix(state: ChessComClient.ThrottleState, now: Long): String = {
-    val spacing = state.spacing.at(now, config.minRequestDelayMs).toLong // cut, as `emaDelay` does
-    if (spacing > config.minRequestDelayMs) s", requests at least $spacing ms apart" else ""
+  private def notePause(
+    verdict: RequestPacer.Verdict,
+    error: HttpStatusException,
+    response: Response,
+    pacer: RequestPacer,
+    now: Long
+  ): UIO[Unit] = {
+    def paused(ms: Long, message: String) =
+      statsRef.update(_.addPause(ms)) *> ChessComClient.logRateLimit(ZIO.logWarning(message))
+    verdict match {
+      case RequestPacer.Verdict.Stale        => ZIO.unit
+      case RequestPacer.Verdict.NewBlock(ms) =>
+        // Chess.com is not known to send one, so say if it does (#763).
+        val retryAfter = response.rawHeader("Retry-After").fold("")(value => s" (Retry-After: ${value.take(40)})")
+        val allowed = pacer.paceOption.filter(_.measuredAt == now).flatMap(_.allowedOption)
+          .fold("")(count => s" after $count answers in a minute")
+        val pause = ChessComClient.rounded(ms)
+        paused(
+          ms,
+          s"Chess.com refused a request (${error.statusCode})$allowed$retryAfter: pausing $pause, then ${ChessComClient.paceText(pacer, now)}"
+        )
+      case RequestPacer.Verdict.StillBlocked(ms) =>
+        paused(ms, s"Chess.com still refuses us: pausing ${ChessComClient.rounded(ms)}")
+      case RequestPacer.Verdict.BlockedTooLong(blockedMs, ms) =>
+        paused(ms, s"Chess.com has refused us for ${ChessComClient.rounded(blockedMs)}: giving up")
+    }
   }
 
   private val CfChallengeMarker = "/cdn-cgi/challenge-platform/"
 
   private def isCloudflareChallenge(response: Response, body: String): Boolean =
     response.status == Status.Forbidden && body.contains(CfChallengeMarker)
-
-  private def failureRate(outcomes: Vector[Boolean]): Double =
-    if (outcomes.isEmpty) 0.0 else outcomes.count(!_).toDouble / outcomes.size
-
-  private val retry429Schedule: Schedule[Any, Throwable, Any] =
-    Schedule.exponential(config.retryBase).jittered && Schedule.recurs(config.max429Retries) && Schedule.recurWhile[
-      Throwable
-    ] {
-      case e: HttpStatusException => e.statusCode == 429
-      case _                      => false
-    }
-
-  private val retryCfSchedule: Schedule[Any, Throwable, Any] =
-    Schedule.fixed(config.cfRetryDelay) && Schedule.recurs(config.maxCfRetries) && Schedule.recurWhile[Throwable] {
-      case e: HttpStatusException => e.statusCode == 403 && e.responseBody.contains(CfChallengeMarker)
-      case _                      => false
-    }
 
   private val retryConnectionSchedule: Schedule[Any, Throwable, Any] =
     Schedule.exponential(config.connectionRetryBase) && Schedule.recurs(config.maxConnectionRetries) &&
@@ -802,14 +682,6 @@ object ChessComClient {
     val empty: CacheDirectives = CacheDirectives(None, false, false)
   }
 
-  /** A completed fetch attempt, carrying how long the Chess.com HTTP exchange alone took.
-    *
-    * The duration is threaded out of `rawGet` rather than measured around it, because `rawGet` also performs the
-    * cache upsert, the `BodyStore` put and the `api_fetch_failure` row — folding those into the EMA let a slow
-    * store throttle a healthy Chess.com. See `docs/adr/0006-pacing-ema-measures-the-http-exchange-only.md`.
-    */
-  private[ccas] final case class TimedFetch[T](exchangeMs: Long, result: FetchResult[T])
-
   /** Validators and content-type extracted from a response and persisted alongside the cached body. Shared by the
     * 200 (`handleSuccessBody`) and 304 (`handleNotModified`) paths so the header-parsing rules live in one place.
     */
@@ -819,148 +691,135 @@ object ChessComClient {
     contentType: Option[String]
   )
 
+  /** A refusal on its way to `retryRefused`, which unwraps it, so no caller sees one. */
+  private final class Refused(val error: HttpStatusException, val verdict: RequestPacer.Verdict)
+      extends Exception(error)
+      with NoStackTrace
+
+  /** True on a fiber that fetches for a web request ([[ChessComClient.promptly]]). */
+  private val forWebRequest: FiberRef[Boolean] =
+    Unsafe.unsafe(implicit unsafe => FiberRef.unsafe.make(false))
+
+  /** How long [[ChessComClient.promptly]] waits. */
+  private[ccas] val WebPatience: Duration = 20.seconds
+
+  private val SlotPoll: Duration      = 10.millis
+  private val PaceReadLimit: Duration = 5.seconds
+
+  private[client] def rounded(ms: Long): String =
+    if (ms < 120_000) s"${math.round(ms / 1000.0)} s" else s"${math.round(ms / 60_000.0)} min"
+
+  // Marked global, so a line does not name the club of whichever job happened to send the request.
+  private def logRateLimit(line: UIO[Unit]): UIO[Unit] = ProgressDisplay.global("rate-limit")(line)
+
+  private def paceText(pacer: RequestPacer, now: Long): String = {
+    val spacing = s"requests at least ${pacer.spacingMs(now).toLong} ms apart"
+    if (pacer.inFlight(now) == 1 && pacer.settings.maxInFlight > 1) s"$spacing, one at a time" else spacing
+  }
+
   private[ccas] case class ThrottleRefs(
-    stateRef: Ref[ThrottleState],
+    timeRef: Ref[SteadyTime],
+    pacerRef: Ref[RequestPacer],
     activeRef: Ref[Int],
     rateLimitGate: Semaphore,
-    lastRequestRef: Ref[Long],
+    jobGate: Semaphore,
+    lastSentRef: Ref[Option[Long]],
     serverErrorStreakRef: Ref[ServerErrorStreak]
   )
 
-  private[ccas] case class ThrottleState(
-    currentMax: Long,
-    generation: Long,
-    outcomes: Vector[Boolean],
-    coolingDown: Boolean = false,
-    throttledSince: Option[Long] = None,
-    tierEnteredAt: Option[Long] = None,
-    responseTimeEma: Double = 0.0,
-    lastEmaSampleAt: Long = 0L,
-    spacing: RequestSpacing = RequestSpacing.Shortest
-  )
+  private[ccas] object ThrottleRefs {
+    def make(pacer: RequestPacer): UIO[ThrottleRefs] =
+      for {
+        timeRef       <- Ref.make(SteadyTime.start)
+        pacerRef      <- Ref.make(pacer)
+        activeRef     <- Ref.make(0)
+        rateLimitGate <- Semaphore.make(1)
+        jobGate       <- Semaphore.make(1)
+        lastSentRef   <- Ref.make(Option.empty[Long])
+        streakRef     <- Ref.make(ServerErrorStreak.answered)
+      } yield ThrottleRefs(
+        timeRef = timeRef,
+        pacerRef = pacerRef,
+        activeRef = activeRef,
+        rateLimitGate = rateLimitGate,
+        jobGate = jobGate,
+        lastSentRef = lastSentRef,
+        serverErrorStreakRef = streakRef
+      )
+  }
 
-  /** One change of the concurrency limit, for what has to be logged and counted after it. */
-  private final case class Transition(before: ThrottleState, after: ThrottleState)
-
-  /** @param recoveryTiers
-    *   Strictly-increasing permit counts (all >= 2) that define the recovery ladder. Throttle-down always drops to 1;
-    *   recovery walks up the tiers until reaching the last value, which is the maximum permit count (`maxPermits`).
-    * @param cooldown
-    *   Time to wait after draining in-flight requests before attempting recovery from a failure-rate throttle-down.
-    * @param cfCooldown
-    *   Time to wait after draining in-flight requests before attempting recovery from a Cloudflare throttle-down.
-    * @param retryBase
-    *   Base duration for exponential-backoff retry on 429 responses.
-    * @param cfRetryDelay
-    *   Fixed delay between retries on Cloudflare challenge 403 responses.
+  /** @param maxInFlight
+    *   Most requests in flight. The client goes below it by itself, as a last resort ([[RequestPacer]]).
+    * @param minRequestDelayMs
+    *   Least inter-request spacing in milliseconds, which refusals lengthen. 0 disables both.
+    * @param paceHold
+    *   How long a pace measured from a refusal is kept before it quickens again.
+    * @param maxBlock
+    *   How long Chess.com may refuse every request before the run stops as in an outage.
+    * @param serialAfterRefusals
+    *   Refusals in a run that drop the client to one request at a time (0 = never).
+    * @param max429Retries
+    *   Maximum number of retries of one request that is refused, by a 429 or a Cloudflare challenge, while others are
+    *   answered (0 = no retries).
     * @param connectionRetryBase
     *   Base duration for exponential-backoff retry on transient connection errors.
-    * @param max429Retries
-    *   Maximum number of retries on 429 responses (0 = no retries, i.e. fail on first 429).
-    * @param maxCfRetries
-    *   Maximum number of retries on Cloudflare challenge 403 responses.
     * @param maxConnectionRetries
     *   Maximum number of retries on transient connection errors.
     * @param serverErrorRetryBase
     *   Base duration for jittered exponential-backoff retry on gateway 5xx (`HttpStatusException.isBriefServerError`).
     * @param maxServerErrorRetries
     *   Maximum number of retries on gateway 5xx.
-    * @param failureWindowSize
-    *   Rolling window size for tracking success/failure outcomes.
-    * @param failureThreshold
-    *   Fraction of failures in the window (0.0–1.0) that triggers a throttle-down.
-    * @param minSampleSize
-    *   Minimum outcomes in the window before the failure rate is evaluated.
-    * @param minRequestDelayMs
-    *   Least inter-request spacing in milliseconds, which refusals lengthen ([[RequestSpacing]]). 0 disables both.
-    * @param minTierObservation
-    *   Minimum wall-clock time at a recovery tier before it is evaluated for promotion.
-    * @param emaTauMs
-    *   Time constant in milliseconds for the response-time EMA's wall-clock decay: each sample shifts the EMA by
-    *   `1 - exp(-dt / emaTauMs)`.
     */
   private[ccas] case class ThrottleConfig(
-    recoveryTiers: Vector[Int],
-    cooldown: Duration,
-    cfCooldown: Duration,
-    retryBase: Duration,
-    cfRetryDelay: Duration,
-    connectionRetryBase: Duration,
+    maxInFlight: Int,
+    minRequestDelayMs: Long,
+    paceHold: Duration,
+    maxBlock: Duration,
+    serialAfterRefusals: Int,
     max429Retries: Int,
-    maxCfRetries: Int,
+    connectionRetryBase: Duration,
     maxConnectionRetries: Int,
     serverErrorRetryBase: Duration,
-    maxServerErrorRetries: Int,
-    failureWindowSize: Int,
-    failureThreshold: Double,
-    minSampleSize: Int,
-    minRequestDelayMs: Long,
-    minTierObservation: Duration,
-    emaTauMs: Long
+    maxServerErrorRetries: Int
   ) {
-    require(
-      recoveryTiers.nonEmpty && recoveryTiers.forall(_ >= 1) && recoveryTiers == recoveryTiers.sorted.distinct,
-      s"recoveryTiers must be a non-empty strictly-increasing list of positive integers, got: $recoveryTiers"
-    )
-    require(!cooldown.isNegative, s"cooldown must be non-negative, got: $cooldown")
-    require(!cfCooldown.isNegative, s"cfCooldown must be non-negative, got: $cfCooldown")
-    require(!retryBase.isNegative && !retryBase.isZero, s"retryBase must be positive, got: $retryBase")
-    require(!cfRetryDelay.isNegative, s"cfRetryDelay must be non-negative, got: $cfRetryDelay")
+    require(maxInFlight >= 1, s"maxInFlight must be >= 1, got: $maxInFlight")
+    require(minRequestDelayMs >= 0, s"minRequestDelayMs must be >= 0, got: $minRequestDelayMs")
+    require(!paceHold.isNegative, s"paceHold must be non-negative, got: $paceHold")
+    require(!maxBlock.isNegative && !maxBlock.isZero, s"maxBlock must be positive, got: $maxBlock")
+    require(serialAfterRefusals >= 0, s"serialAfterRefusals must be >= 0, got: $serialAfterRefusals")
+    require(max429Retries >= 0, s"max429Retries must be >= 0, got: $max429Retries")
     require(
       !connectionRetryBase.isNegative && !connectionRetryBase.isZero,
       s"connectionRetryBase must be positive, got: $connectionRetryBase"
     )
-    require(max429Retries >= 0, s"max429Retries must be >= 0, got: $max429Retries")
-    require(maxCfRetries >= 0, s"maxCfRetries must be >= 0, got: $maxCfRetries")
     require(maxConnectionRetries >= 0, s"maxConnectionRetries must be >= 0, got: $maxConnectionRetries")
     require(
       !serverErrorRetryBase.isNegative && !serverErrorRetryBase.isZero,
       s"serverErrorRetryBase must be positive, got: $serverErrorRetryBase"
     )
     require(maxServerErrorRetries >= 0, s"maxServerErrorRetries must be >= 0, got: $maxServerErrorRetries")
-    require(failureWindowSize > 0, s"failureWindowSize must be positive, got: $failureWindowSize")
-    require(minSampleSize > 0, s"minSampleSize must be positive, got: $minSampleSize")
-    require(
-      minSampleSize <= failureWindowSize,
-      s"minSampleSize ($minSampleSize) must be <= failureWindowSize ($failureWindowSize)"
-    )
-    require(
-      failureThreshold >= 0.0 && failureThreshold <= 1.0,
-      s"failureThreshold must be in [0.0, 1.0], got: $failureThreshold"
-    )
-    require(minRequestDelayMs >= 0, s"minRequestDelayMs must be >= 0, got: $minRequestDelayMs")
-    require(!minTierObservation.isNegative, s"minTierObservation must be non-negative, got: $minTierObservation")
-    require(emaTauMs > 0, s"emaTauMs must be positive, got: $emaTauMs")
 
-    val maxPermits: Long = recoveryTiers.last.toLong
-
-    /** Return the next tier strictly greater than `currentMax`, or `maxPermits` if already at or above the top. */
-    def nextTier(currentMax: Long): Long =
-      recoveryTiers.find(_.toLong > currentMax).fold(maxPermits)(_.toLong)
-
-    /** Return the previous tier strictly less than `currentMax`, or 1 if already at or below the first tier. */
-    def previousTier(currentMax: Long): Long =
-      recoveryTiers.findLast(_.toLong < currentMax).fold(1L)(_.toLong)
+    def pacing: RequestPacer.Settings =
+      RequestPacer.Settings(
+        minSpacingMs = minRequestDelayMs,
+        maxInFlight = maxInFlight,
+        hold = paceHold,
+        maxBlock = maxBlock,
+        serialAfterRefusals = serialAfterRefusals
+      )
 
     /** This config as a `client_config` row, carrying the hash [[ClientConfig.ensureConfig]] looks it up by. */
     def toClientConfig: ClientConfig = {
       val cc = ClientConfig(
         configId = 0,
         configHash = "",
-        recoveryTiers = recoveryTiers.toList,
+        maxInFlight = maxInFlight,
         minRequestDelayMs = minRequestDelayMs,
-        emaTauMs = emaTauMs,
-        cooldownSecs = cooldown.getSeconds.toInt,
-        cfCooldownSecs = cfCooldown.getSeconds.toInt,
-        minTierObservationSecs = minTierObservation.getSeconds.toInt,
-        failureWindowSize = failureWindowSize,
-        failureThreshold = failureThreshold,
-        minSampleSize = minSampleSize,
-        retryBaseSecs = retryBase.getSeconds.toInt,
-        cfRetrySecs = cfRetryDelay.getSeconds.toInt,
-        connectionRetryBaseSecs = connectionRetryBase.getSeconds.toInt,
+        paceHoldMins = paceHold.toMinutes.toInt,
+        maxBlockMins = maxBlock.toMinutes.toInt,
+        serialAfterRefusals = serialAfterRefusals,
         max429Retries = max429Retries,
-        maxCfRetries = maxCfRetries,
+        connectionRetryBaseSecs = connectionRetryBase.getSeconds.toInt,
         maxConnectionRetries = maxConnectionRetries,
         serverErrorRetryBaseSecs = serverErrorRetryBase.getSeconds.toInt,
         maxServerErrorRetries = maxServerErrorRetries
@@ -969,50 +828,36 @@ object ChessComClient {
     }
   }
 
-  /** Raw config case class mapping 1:1 to HOCON keys under `chess-com-client`. Seconds fields are kept as Long to match
+  /** Raw config case class mapping 1:1 to HOCON keys under `chess-com-client`. Durations are kept as Long to match
     * the plain-integer HOCON values (env var overrides are plain numbers); conversion to `Duration` happens in
     * `toThrottleConfig`.
     */
   @kebabCase
   private[ccas] case class ChessComClientConfig(
     contactEmail: String,
-    recoveryTiers: Vector[Int],
-    cooldownSeconds: Long,
-    cfCooldownSeconds: Long,
-    failureWindowSize: Int,
-    failureThreshold: Double,
-    minSampleSize: Int,
+    maxInFlight: Int,
     minRequestDelayMs: Long,
-    minTierObservationSeconds: Long,
-    emaTauMs: Long,
-    retryBaseSeconds: Long,
-    cfRetryDelaySeconds: Long,
-    connectionRetryBaseSeconds: Long,
+    paceHoldMinutes: Long,
+    maxBlockMinutes: Long,
+    serialAfterRefusals: Int,
     @name("max-429-retries") max429Retries: Int,
-    maxCfRetries: Int,
+    connectionRetryBaseSeconds: Long,
     maxConnectionRetries: Int,
     serverErrorRetryBaseSeconds: Long,
     maxServerErrorRetries: Int,
     statsFlushIntervalSeconds: Long
   ) {
     def toThrottleConfig: ThrottleConfig = ThrottleConfig(
-      recoveryTiers = recoveryTiers,
-      cooldown = cooldownSeconds.seconds,
-      cfCooldown = cfCooldownSeconds.seconds,
-      retryBase = retryBaseSeconds.seconds,
-      cfRetryDelay = cfRetryDelaySeconds.seconds,
-      connectionRetryBase = connectionRetryBaseSeconds.seconds,
+      maxInFlight = maxInFlight,
+      minRequestDelayMs = minRequestDelayMs,
+      paceHold = paceHoldMinutes.minutes,
+      maxBlock = maxBlockMinutes.minutes,
+      serialAfterRefusals = serialAfterRefusals,
       max429Retries = max429Retries,
-      maxCfRetries = maxCfRetries,
+      connectionRetryBase = connectionRetryBaseSeconds.seconds,
       maxConnectionRetries = maxConnectionRetries,
       serverErrorRetryBase = serverErrorRetryBaseSeconds.seconds,
-      maxServerErrorRetries = maxServerErrorRetries,
-      failureWindowSize = failureWindowSize,
-      failureThreshold = failureThreshold,
-      minSampleSize = minSampleSize,
-      minRequestDelayMs = minRequestDelayMs,
-      minTierObservation = minTierObservationSeconds.seconds,
-      emaTauMs = emaTauMs
+      maxServerErrorRetries = maxServerErrorRetries
     )
 
     def statsFlushInterval: Duration = statsFlushIntervalSeconds.seconds
@@ -1039,6 +884,30 @@ object ChessComClient {
       Header.AcceptEncoding.GZip()
     )
 
+  /** The pacer a client starts with: at the pace another session measured last, however long ago, since the pacer allows
+    * for its age, or at full speed when there is none or it can't be read within `readLimit`.
+    */
+  private[ccas] def startingPacer(config: ThrottleConfig, readLimit: Duration): URIO[PostgresClient, RequestPacer] = {
+    val fresh = RequestPacer.start(config.pacing)
+    ClientStats.selectLatestPace.disconnect
+      .timeoutFail(TimeoutException(s"no answer within ${readLimit.render}"))(readLimit)
+      .flatMap(_.fold(ZIO.succeed(fresh))(takeUp(fresh, _)))
+      .catchAll { e =>
+        ZIO
+          .logWarning(s"Couldn't read the last request pace, so starting at full speed: ${e.safeMessage}")
+          .as(fresh)
+      }
+  }
+
+  private def takeUp(fresh: RequestPacer, pace: RequestPacer.Pace): UIO[RequestPacer] =
+    for {
+      now <- Clock.currentTime(TimeUnit.MILLISECONDS)
+      pacer = fresh.resumed(pace, now)
+      _ <- ZIO.whenDiscard(pacer.isSlowed(now)) {
+        logRateLimit(ZIO.logInfo(s"Rate limit measured earlier still applies: ${paceText(pacer, now)}"))
+      }
+    } yield pacer
+
   def live(appLabel: String): RLayer[Settings & Client & PostgresClient & ProgressDisplay & BodyStore, ChessComClient] =
     ZLayer.scoped {
       for {
@@ -1051,25 +920,18 @@ object ChessComClient {
             s"stats-flush-interval-seconds must be positive, got: $statsFlushInterval"
           )
         }
-        client        <- ZIO.service[Client]
-        pgClient      <- ZIO.service[PostgresClient]
-        bodyStore     <- ZIO.service[BodyStore]
-        display       <- ZIO.service[ProgressDisplay]
-        stateRef      <- Ref.make(ThrottleState(throttleConfig.maxPermits, 0, Vector.empty))
-        activeRef     <- Ref.make(0)
-        rateLimitGate <- Semaphore.make(1)
-        lastReqRef    <- Ref.make(0L)
-        streakRef     <- Ref.make(ServerErrorStreak.answered)
-        // Holds the single in-flight rate-limit recovery fiber (interrupt-and-replaced per throttle in `applyThrottle`);
-        // the finaliser below interrupts whatever remains at shutdown.
-        recoveryFiberRef <- Ref.make(Option.empty[Fiber.Runtime[Throwable, Unit]])
-        startedAt        <- Clock.instant
+        client    <- ZIO.service[Client]
+        pgClient  <- ZIO.service[PostgresClient]
+        bodyStore <- ZIO.service[BodyStore]
+        display   <- ZIO.service[ProgressDisplay]
+        pacer     <- startingPacer(throttleConfig, PaceReadLimit)
+        refs      <- ThrottleRefs.make(pacer)
+        startedAt <- Clock.instant
         sessionId = startedAt.toString.replace(":", "").replace("-", "")
         stats          <- Ref.make(ClientStatsAccumulator())
         configIdRef    <- Ref.make(Option.empty[Long])
         lastFlushedRef <- Ref.make(ClientStatsAccumulator())
         bar            <- display.addBarScoped
-        refs = ThrottleRefs(stateRef, activeRef, rateLimitGate, lastReqRef, streakRef)
         flushCtx =
           ClientStatsFlushContext(
             sessionId = sessionId,
@@ -1078,7 +940,7 @@ object ChessComClient {
             statsRef = stats,
             configIdRef = configIdRef,
             config = throttleConfig,
-            stateRef = stateRef,
+            pacerRef = refs.pacerRef,
             pgClient = pgClient,
             lastFlushedRef = lastFlushedRef
           )
@@ -1091,7 +953,6 @@ object ChessComClient {
         _ <- ZIO.addFinalizer {
           flushFiber.interruptFork *> ClientStatsPersistence.finalFlush(flushCtx).disconnect.timeout(5.seconds)
         }
-        _ <- ZIO.addFinalizer(recoveryFiberRef.get.flatMap(ZIO.foreachDiscard(_)(_.interrupt)))
       } yield ChessComClient(
         client = client,
         pgClient = pgClient,
@@ -1100,8 +961,7 @@ object ChessComClient {
         throttle = refs,
         statsRef = stats,
         progressBar = bar,
-        config = throttleConfig,
-        recoveryFiberRef = recoveryFiberRef
+        config = throttleConfig
       )
     }
 }

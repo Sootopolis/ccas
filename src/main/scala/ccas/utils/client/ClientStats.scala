@@ -19,7 +19,7 @@ final case class ClientStats(
   configId: Long,
   startedAt: Instant,
   // Changes meaning at #420: earlier rows hold the session's end, later ones the last write, and a flush with nothing
-  // new writes nothing (ADR 0012).
+  // new writes nothing (ADR 0043).
   completedAt: Instant,
   // throughput
   requests: Long,
@@ -28,22 +28,28 @@ final case class ClientStats(
   successes: Long,
   failures: Long,
   attempts: Long,
-  attemptsByTier: String,
   // errors
   errors429: Long,
-  errors429ByTier: String,
   errorsCf403: Long,
-  errorsCf403ByTier: String,
   errorsOther: Long,
   connectionErrors: Long,
-  // throttle
+  // throttle. Both of these change meaning at #763: earlier rows count drops to one permit and the time until permits
+  // had recovered, later ones the pauses after a refusal and their length.
   throttleDowns: Long,
   throttledMs: Long,
+  // Time held to one request at a time, a last resort new at #763. Earlier rows hold 0, whatever their permits did.
+  oneAtATimeMs: Long,
   peakConcurrent: Int,
+  // The pace last measured, as it was then, and what it was worked out from: it has eased since `paced_at`. One from
+  // before `started_at` was measured by an earlier session, not this one.
+  @SqlName("allowed_per_minute") allowedPerMinuteOption: Option[Int],
+  @SqlName("spacing_ms") spacingMsOption: Option[Long],
+  @SqlName("paced_at") pacedAtOption: Option[Instant],
   // overhead
   activeMs: Long,
   gateWaitMs: Long,
-  emaDelayMs: Long,
+  // Until #763 this was the wait set by a response-time average as well as by the spacing.
+  spacingWaitMs: Long,
   // latency
   latencyMinMs: Long,
   latencyMaxMs: Long,
@@ -67,10 +73,11 @@ object ClientStats {
 
   private val allCols = SqlLiteral(
     """session_id, app_label, config_id, started_at, completed_at,
-       requests, successes, failures, attempts, attempts_by_tier,
-       errors429, errors429_by_tier, errors_cf403, errors_cf403_by_tier, errors_other, connection_errors,
-       throttle_downs, throttled_ms, peak_concurrent,
-       active_ms, gate_wait_ms, ema_delay_ms,
+       requests, successes, failures, attempts,
+       errors429, errors_cf403, errors_other, connection_errors,
+       throttle_downs, throttled_ms, one_at_a_time_ms, peak_concurrent,
+       allowed_per_minute, spacing_ms, paced_at,
+       active_ms, gate_wait_ms, spacing_wait_ms,
        latency_min_ms, latency_max_ms, latency_mean_ms,
        latency_bucket0_to50, latency_bucket50_to100, latency_bucket100_to200,
        latency_bucket200_to500, latency_bucket500_to1000, latency_bucket1000_plus,
@@ -93,19 +100,20 @@ object ClientStats {
               successes                BIGINT NOT NULL,
               failures                 BIGINT NOT NULL,
               attempts                 BIGINT NOT NULL,
-              attempts_by_tier         TEXT NOT NULL,
               errors429                BIGINT NOT NULL,
-              errors429_by_tier        TEXT NOT NULL,
               errors_cf403             BIGINT NOT NULL,
-              errors_cf403_by_tier    TEXT NOT NULL,
               errors_other             BIGINT NOT NULL,
               connection_errors        BIGINT NOT NULL,
               throttle_downs           BIGINT NOT NULL,
               throttled_ms             BIGINT NOT NULL,
+              one_at_a_time_ms         BIGINT NOT NULL,
               peak_concurrent          INT NOT NULL,
+              allowed_per_minute       INT,
+              spacing_ms               BIGINT,
+              paced_at                 TIMESTAMPTZ,
               active_ms                BIGINT NOT NULL,
               gate_wait_ms             BIGINT NOT NULL,
-              ema_delay_ms             BIGINT NOT NULL,
+              spacing_wait_ms          BIGINT NOT NULL,
               latency_min_ms           BIGINT NOT NULL,
               latency_max_ms           BIGINT NOT NULL,
               latency_mean_ms          BIGINT NOT NULL,
@@ -133,12 +141,11 @@ object ClientStats {
               ${item.sessionId}, ${item.appLabel}, ${item.configId},
               ${item.startedAt}, ${item.completedAt},
               ${item.requests}, ${item.successes}, ${item.failures},
-              ${item.attempts}, ${item.attemptsByTier},
-              ${item.errors429}, ${item.errors429ByTier},
-              ${item.errorsCf403}, ${item.errorsCf403ByTier},
+              ${item.attempts}, ${item.errors429}, ${item.errorsCf403},
               ${item.errorsOther}, ${item.connectionErrors},
-              ${item.throttleDowns}, ${item.throttledMs}, ${item.peakConcurrent},
-              ${item.activeMs}, ${item.gateWaitMs}, ${item.emaDelayMs},
+              ${item.throttleDowns}, ${item.throttledMs}, ${item.oneAtATimeMs}, ${item.peakConcurrent},
+              ${item.allowedPerMinuteOption}, ${item.spacingMsOption}, ${item.pacedAtOption},
+              ${item.activeMs}, ${item.gateWaitMs}, ${item.spacingWaitMs},
               ${item.latencyMinMs}, ${item.latencyMaxMs}, ${item.latencyMeanMs},
               ${item.latencyBucket0To50}, ${item.latencyBucket50To100}, ${item.latencyBucket100To200},
               ${item.latencyBucket200To500}, ${item.latencyBucket500To1000}, ${item.latencyBucket1000Plus},
@@ -149,19 +156,20 @@ object ClientStats {
               successes = EXCLUDED.successes,
               failures = EXCLUDED.failures,
               attempts = EXCLUDED.attempts,
-              attempts_by_tier = EXCLUDED.attempts_by_tier,
               errors429 = EXCLUDED.errors429,
-              errors429_by_tier = EXCLUDED.errors429_by_tier,
               errors_cf403 = EXCLUDED.errors_cf403,
-              errors_cf403_by_tier = EXCLUDED.errors_cf403_by_tier,
               errors_other = EXCLUDED.errors_other,
               connection_errors = EXCLUDED.connection_errors,
               throttle_downs = EXCLUDED.throttle_downs,
               throttled_ms = EXCLUDED.throttled_ms,
+              one_at_a_time_ms = EXCLUDED.one_at_a_time_ms,
               peak_concurrent = EXCLUDED.peak_concurrent,
+              allowed_per_minute = EXCLUDED.allowed_per_minute,
+              spacing_ms = EXCLUDED.spacing_ms,
+              paced_at = EXCLUDED.paced_at,
               active_ms = EXCLUDED.active_ms,
               gate_wait_ms = EXCLUDED.gate_wait_ms,
-              ema_delay_ms = EXCLUDED.ema_delay_ms,
+              spacing_wait_ms = EXCLUDED.spacing_wait_ms,
               latency_min_ms = EXCLUDED.latency_min_ms,
               latency_max_ms = EXCLUDED.latency_max_ms,
               latency_mean_ms = EXCLUDED.latency_mean_ms,
@@ -176,6 +184,16 @@ object ClientStats {
               cache_misses = EXCLUDED.cache_misses,
               cache_unserved = EXCLUDED.cache_unserved
             """.update.run()
+    }
+
+  /** The pace measured last, by whichever session: Chess.com's limit is on our address, not on a process. */
+  def selectLatestPace: ZIO[PostgresClient, SQLException, Option[RequestPacer.Pace]] =
+    connectZIO {
+      sql"""SELECT allowed_per_minute, spacing_ms, paced_at
+            FROM client_stats WHERE paced_at IS NOT NULL AND spacing_ms IS NOT NULL
+            ORDER BY paced_at DESC LIMIT 1"""
+        .query[(Option[Int], Long, Instant)].run().headOption
+        .map((allowedOption, spacingMs, at) => RequestPacer.Pace(allowedOption, spacingMs.toDouble, at.toEpochMilli))
     }
 
   @unused // tests' read-back: production only writes this table; the operator reads it with SQL

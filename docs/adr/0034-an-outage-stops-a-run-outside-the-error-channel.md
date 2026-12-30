@@ -1,6 +1,6 @@
 # An outage stops a run outside the error channel
 
-**Status:** Accepted, 2026-12-08 (#584).
+**Status:** Accepted, 2026-12-08 (#584). Amended by #763: a block that outlasts `max-block-minutes` is an outage too, and so is Chess.com keeping a web request waiting.
 
 ## Context
 
@@ -14,7 +14,7 @@ Guards were missed twice: #122 brought outage handling to three apps but not Clu
 
 `foreachPar` still interrupts its siblings on a defect, `onError` finalisers still run, and `withTransaction` rolls back and re-raises the cause. Three boundaries want the outage and read it from the `Cause`, with `ChessComUnavailableException.in`:
 
-- **Routes** answer 503 with its message, as before.
+- **Routes** answer 503 with its message, as before. `ChessComClient.promptly` raises it after 20 s of waiting, for a web request only ([0043](0043-a-refusal-measures-the-limit.md)).
 - **`JobRunner`** records the job `Failed` with its message, ahead of the siblings it interrupted, which ZIO's `squash` would name instead, and logs one warning line, `Job stopped: …`, rather than "Job died" with a trace: the outage is not a bug in the job.
 - **`ClubRequest.resolve`**, the routes' club resolution, keeps the local answer when the check that adjudicates a former name meets an outage, as `ClubResolution.adjudicate` does for any other failed check: adjudication refines a usable answer, so an unreachable Chess.com must not fail a submit. `ClubRequest.runFinding`, `club add`'s own, does the same for a name known here, and fails for one never seen, which has no local answer. A job that adjudicates, as ClubData does for the clubs it is named, stops.
 

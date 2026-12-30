@@ -1,6 +1,6 @@
 # Refusals lengthen the time between requests
 
-**Status:** Accepted, 2026-12-21 (#670). Amends [0012](0012-gate-based-adaptive-throttle.md): the minimum delay adapts, and recovery drains to the current limit. Amends [0006](0006-pacing-ema-measures-the-http-exchange-only.md): pacing no longer waits for a sample. Amends [0039](0039-a-body-is-uploaded-once.md): a 429's body is not stored. Amended by #673: `min-request-delay-ms` is 120, from 75.
+**Status:** Accepted, 2026-12-21 (#670); superseded 2026-12-30 by [0043](0043-a-refusal-measures-the-limit.md): what got through sets the spacing. Amends [0012](0012-gate-based-adaptive-throttle.md): the minimum delay adapts, and recovery drains to the current limit. Amends [0006](0006-pacing-ema-measures-the-http-exchange-only.md): pacing no longer waits for a sample. Amends [0039](0039-a-body-is-uploaded-once.md): a 429's body is not stored. Amended by #673: `min-request-delay-ms` is 120, from 75.
 
 ## Context
 
