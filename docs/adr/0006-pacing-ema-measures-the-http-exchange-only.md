@@ -1,6 +1,6 @@
 # The pacing EMA measures the HTTP exchange and nothing else
 
-**Status:** Accepted, 2026-08-14 (#216). Refines [0012](0012-gate-based-adaptive-throttle.md). Amended by [0040](0040-refusals-lengthen-the-request-spacing.md) (#670): `emaDelay` no longer waits for a sample.
+**Status:** Accepted, 2026-08-14 (#216); superseded 2026-12-30 by [0043](0043-a-refusal-measures-the-limit.md): no average of response times paces requests any more. Refines [0012](0012-gate-based-adaptive-throttle.md). Amended by [0040](0040-refusals-lengthen-the-request-spacing.md) (#670): `emaDelay` no longer waits for a sample.
 
 ## Context
 

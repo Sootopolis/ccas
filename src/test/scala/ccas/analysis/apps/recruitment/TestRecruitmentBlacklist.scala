@@ -2,8 +2,9 @@ package ccas.analysis.apps.recruitment
 
 import java.time.{Duration, Instant}
 
-import zio.{ZEnvironment, ZIO, ZLayer}
-import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
+import zio.{durationInt, Exit, RIO, ZEnvironment, ZIO, ZLayer}
+import zio.http.Response
+import zio.test.{assertTrue, Live, Spec, TestAspect, TestClock, ZIOSpecDefault}
 
 import ccas.analysis.apps.NamedClub
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.*
@@ -11,6 +12,7 @@ import ccas.analysis.tables.*
 import ccas.api.misc.enums.PlayerStatusCategory.Active
 import ccas.api.misc.subtypes.{ClubSlug, Username}
 import ccas.utils.ProgressDisplay
+import ccas.utils.client.{BodyStore, ReportedNotFound, TestChessComClientSupport}
 import ccas.utils.sql.{FreshSchemaLayer, PostgresClient}
 
 object TestRecruitmentBlacklist extends ZIOSpecDefault {
@@ -23,12 +25,14 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
     Club.upsert(Club(blacklistClubId, Times.t0, blacklistClubSlug, "Blacklist Club", None, None, None))
 
   override def spec: Spec[Any, Throwable] = suite("TestRecruitmentBlacklist")(
-    suiteBlacklist,
-    suiteBlacklistApp
+    suiteBlacklist @@ TestAspect.withLiveClock,
+    suiteBlacklistApp @@ TestAspect.withLiveClock,
+    testReadsPlayersUnderOneLimit,
+    testGivesUpOnPlayersTogether
   ).provideShared(
     FreshSchemaLayer(schema = "test_recruitment_blacklist", onInit = Tables.ensureTables),
     ZLayer.succeed(ProgressDisplay.make(enabled = false))
-  ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
+  ) @@ TestAspect.sequential
 
   // ==========================================================================
   // Suite: Blacklist
@@ -105,6 +109,7 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
     testListShowsActiveEntries,
     testRemoveDeletesByUsername,
     testHandlesMultipleUsernames,
+    testUnreadableNameBlacklistsNobody,
     testReconcilesRenamedPlayer,
     testMissingNameBlacklistsItsFormerHolder
   )
@@ -248,6 +253,62 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
       entries.forall(_.expiresAt.isEmpty)
     )
   }
+
+  private def testUnreadableNameBlacklistsNobody =
+    test("addToBlacklist: a name Chess.com doesn't have blacklists nobody, the names before it included") {
+      for {
+        _        <- seedDb
+        _        <- seedBlacklistClub
+        client   <- fakeChessComClient(Map("player/alice" -> apiPlayerJson(200, "alice")))
+        pgClient <- ZIO.service[PostgresClient]
+        exit <- BlacklistApp
+          .addToBlacklist(blacklistClub, List(Username("alice"), Username("nobody-has-this")), None, None)
+          .provideEnvironment(ZEnvironment(client, pgClient))
+          .exit
+        entries <- RecruitmentBlacklist.selectByClub(blacklistClubId)
+      } yield assertTrue(
+        exit.causeOption.flatMap(_.failureOption).exists(_.isInstanceOf[ReportedNotFound]),
+        entries.isEmpty
+      )
+    }
+
+  private val threeNames = List("alice", "bob", "charlie")
+
+  /** Blacklisting [[threeNames]] as it stands 20 s on, Chess.com answering for each after `delay`, and who is listed. */
+  private def after20s(
+    delay: String => zio.Duration
+  ): RIO[PostgresClient & BodyStore, (Exit[Throwable, List[Username]], Int)] =
+    for {
+      _        <- seedDb
+      _        <- seedBlacklistClub
+      pgClient <- ZIO.service[PostgresClient]
+      (client, _, _) <- TestChessComClientSupport.makeClient { request =>
+        val name = request.url.path.segments.last
+        ZIO.sleep(delay(name)).as(Response.json(apiPlayerJson(200L + threeNames.indexOf(name), name)))
+      }
+      adding <- BlacklistApp
+        .addToBlacklist(blacklistClub, threeNames.map(Username(_)), None, None)
+        .provideEnvironment(ZEnvironment(client, pgClient))
+        .exit
+        .fork
+      _       <- TestClock.adjust(20.seconds)
+      exit    <- Live.live(adding.join.timeoutFail(new IllegalStateException("no answer after 20 s"))(5.seconds))
+      entries <- RecruitmentBlacklist.selectByClub(blacklistClubId)
+    } yield (exit, entries.size)
+
+  private def testReadsPlayersUnderOneLimit =
+    test("addToBlacklist reads its players together: 3 answers of 8 s each fit in the 20 s a web request has") {
+      after20s(_ => 8.seconds).map { (exit, listed) =>
+        assertTrue(exit == Exit.succeed(threeNames.map(Username(_))), listed == 3)
+      }
+    }
+
+  private def testGivesUpOnPlayersTogether =
+    test("addToBlacklist gives up after 20 s if one player's answer is slower, and blacklists nobody") {
+      after20s(name => if (name == "charlie") 1.minute else 1.second).map { (exit, listed) =>
+        assertTrue(TestChessComClientSupport.isOutage(exit), listed == 0)
+      }
+    }
 
   private def testReconcilesRenamedPlayer =
     test("addToBlacklist reconciles a renamed player — archives prior state and updates Player row") {

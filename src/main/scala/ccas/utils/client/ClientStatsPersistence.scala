@@ -1,7 +1,6 @@
 package ccas.utils.client
 
 import java.time.Instant
-import java.util.concurrent.TimeUnit
 
 import zio.{Clock, Ref, UIO, ZEnvironment, ZIO}
 
@@ -21,7 +20,7 @@ private[ccas] case class ClientStatsFlushContext(
   statsRef: Ref[ClientStatsAccumulator],
   configIdRef: Ref[Option[Long]],
   config: ChessComClient.ThrottleConfig,
-  stateRef: Ref[ChessComClient.ThrottleState],
+  pacerRef: Ref[RequestPacer],
   pgClient: PostgresClient,
   lastFlushedRef: Ref[ClientStatsAccumulator]
 )
@@ -30,7 +29,7 @@ private[ccas] object ClientStatsPersistence {
 
   /** Upsert the cumulative stats snapshot for this session, if it has changed since the last successful write. An idle
     * session therefore writes nothing, so it cannot hold a Neon compute awake, and `completed_at` stays at its last
-    * write: see `docs/adr/0012-gate-based-adaptive-throttle.md`. Each write overwrites the single row for this session,
+    * write: see `docs/adr/0043-a-refusal-measures-the-limit.md`. Each write overwrites the single row for this session,
     * creating it on first flush. On first insert, also inserts the `ClientConfig` row. Silently swallows DB errors
     * so it is safe to call from finalisers and background fibers.
     */
@@ -40,14 +39,14 @@ private[ccas] object ClientStatsPersistence {
       flushed <- ctx.lastFlushedRef.get
       _ <- ZIO.whenDiscard(current.hasActivity && current != flushed) {
         for {
-          now        <- Clock.instant
-          inProgress <- inProgressThrottleMs(ctx.stateRef)
+          now   <- Clock.instant
+          pacer <- ctx.pacerRef.get
           configId <- ctx.configIdRef.get.someOrElseZIO {
             ClientConfig.ensureConfig(ctx.config.toClientConfig)
               .provideEnvironment(ZEnvironment(ctx.pgClient))
               .tap(id => ctx.configIdRef.set(Some(id)))
           }
-          row = current.toClientStats(ctx.sessionId, ctx.appLabel, ctx.startedAt, now, configId, inProgress)
+          row = current.toClientStats(ctx.sessionId, ctx.appLabel, ctx.startedAt, now, configId, pacer)
           _ <- ClientStats.upsert(row).provideEnvironment(ZEnvironment(ctx.pgClient))
           _ <- ctx.lastFlushedRef.set(current)
         } yield ()
@@ -61,10 +60,5 @@ private[ccas] object ClientStatsPersistence {
     ctx.statsRef.get.flatMap { cumulative =>
       persistStats(ctx) *>
         ZIO.whenDiscard(cumulative.hasActivity)(ZIO.logInfo(cumulative.summary))
-    }
-
-  private def inProgressThrottleMs(stateRef: Ref[ChessComClient.ThrottleState]): UIO[Long] =
-    Clock.currentTime(TimeUnit.MILLISECONDS).flatMap { now =>
-      stateRef.get.map(_.throttledSince.fold(0L)(now - _))
     }
 }

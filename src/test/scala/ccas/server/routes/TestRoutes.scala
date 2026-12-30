@@ -4,11 +4,11 @@ import java.time.{Instant, LocalDateTime, ZoneOffset}
 import java.time.temporal.ChronoUnit
 
 import com.augustnagro.magnum.sql
-import zio.{Clock, LogLevel, Ref, RIO, Scope, Task, UIO, ULayer, URIO, ZIO, ZLayer}
+import zio.{durationInt, Clock, LogLevel, Ref, RIO, Scope, Task, UIO, ULayer, URIO, ZIO, ZLayer}
 import zio.http.*
 import zio.json.{DecoderOps, EncoderOps}
 import zio.stream.ZStream
-import zio.test.{assertTrue, Spec, TestAspect, TestClock, ZIOSpecDefault, ZTestLogger}
+import zio.test.{assertTrue, Live, Spec, TestAspect, TestClock, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.{ClubCandidate, ClubQuery, ClubRef, ClubResolution, ManagedClubApp, NamedClub}
 import ccas.analysis.apps.recruitment.CriteriaSpec
@@ -2107,6 +2107,9 @@ object TestRoutes extends ZIOSpecDefault {
     testCandidateSaysWhetherManaged,
     testCandidateAndMarkSayChessComFailed,
     testCandidateAndMarkInAnOutage,
+    testCandidateWhileRefused,
+    testKnownCandidateWhileRefused,
+    testFormerNamesWhileRefused,
     testMarkByFormerName,
     testUnmarkRemoves,
     testUnmarkNameless,
@@ -2353,7 +2356,7 @@ object TestRoutes extends ZIOSpecDefault {
       val kept = (Right(Some(ClubCandidate(name = "Test Club", managed = false))), Right(Some(true)))
       (for {
         failing     <- fakeChessComClientFailing(Map.empty, _ => ZIO.succeed(true)).flatMap(reached)
-        unreachable <- ZIO.scoped(TestChessComClientSupport.networkDownClient.flatMap(reached))
+        unreachable <- TestChessComClientSupport.networkDownClient.flatMap(reached)
       } yield assertTrue(failing == kept, unreachable == kept)).ensuring(resetManaged.orDie)
     } @@ TestAspect.withLiveClock
 
@@ -2411,14 +2414,76 @@ object TestRoutes extends ZIOSpecDefault {
     test("the candidate and POST answer 503 when Chess.com can't be reached, and mark nothing") {
       for {
         _ <- resetManaged
-        statuses <- ZIO.scoped {
-          TestChessComClientSupport.networkDownClient.flatMap { client =>
-            candidate(client, unseenClub).zipWith(markUnseen(client))((shown, marked) => (shown.status, marked.status))
-          }
+        statuses <- TestChessComClientSupport.networkDownClient.flatMap { client =>
+          candidate(client, unseenClub).zipWith(markUnseen(client))((shown, marked) => (shown.status, marked.status))
         }
         list <- ManagedClub.selectAllWithClub
       } yield assertTrue(statuses == (Status.ServiceUnavailable, Status.ServiceUnavailable), list.isEmpty)
     } @@ TestAspect.withLiveClock
+
+  /** What `request` answers 20 s after Chess.com began refusing everything; it fails if it needs longer. */
+  private def whileRefused[R, A](request: ChessComClient => RIO[R, A]) =
+    for {
+      (client, _, _) <- TestChessComClientSupport.makeClient(_ => ZIO.succeed(Response.status(Status.TooManyRequests)))
+      fiber          <- request(client).fork
+      _              <- TestClock.adjust(20.seconds)
+      result         <- Live.live(fiber.join.timeoutFail(new IllegalStateException("no answer after 20 s"))(5.seconds))
+    } yield result
+
+  private def testCandidateWhileRefused =
+    test("the candidate answers 503 with the time left after 20 s of Chess.com refusing us") {
+      for {
+        _        <- resetManaged
+        response <- whileRefused(candidate(_, unseenClub))
+        body     <- response.body.asString
+      } yield assertTrue(
+        response.status == Status.ServiceUnavailable,
+        // Refused at 0 and 10 s, so paused until 30 s.
+        body.fromJson[ErrorResponse].map(_.error) ==
+          Right("Chess.com is refusing our requests for now; try again in 10 s")
+      )
+    }
+
+  private def testKnownCandidateWhileRefused =
+    test("the candidate for a club we know keeps its local answer after 20 s of Chess.com refusing us") {
+      for {
+        _        <- resetManaged
+        response <- whileRefused(candidate(_, ClubQuery.BySlug(ClubSlug("test-club"))))
+        body     <- response.body.asString
+      } yield assertTrue(
+        response.status == Status.Ok,
+        body.fromJson[ClubResult[ClubCandidate]].map(_.resultOption) ==
+          Right(Some(ClubCandidate(name = "Test Club", managed = false)))
+      )
+    }
+
+  private def testFormerNamesWhileRefused =
+    test("clubs submitted by former names keep their local answers, all after 20 s of Chess.com refusing us") {
+      val renamed = List(231L -> "refused-one", 232L -> "refused-two")
+        .map((id, slug) => Club(ClubId(id), t0, ClubSlug(slug), "Renamed Club", None, None, None))
+      def formerName(club: Club) = ClubSlug(s"${club.slug}-former")
+      val queries                = renamed.map(club => ClubQuery.BySlug(formerName(club)): ClubQuery)
+      (for {
+        _ <- resetManaged
+        _ <- ZIO.foreachDiscard(renamed) { club =>
+          Club.upsert(club.copy(slug = formerName(club))) *> Club.upsert(club) *>
+            ManagedClub.markManaged(club.clubId, t0)
+        }
+        fake <- getFakeRunner
+        _    <- fake.setNextAction(Action.Succeed)
+        response <- whileRefused { client =>
+          JobRoutes.routes
+            .runZIO(jsonRequest(Method.POST, "/api/jobs/membership", s"""{"clubs":${queries.toJson},"options":{}}"""))
+            .updateService[ChessComClient](_ => client)
+        }
+        body <- response.body.asString
+        results = body.fromJson[List[ClubJobResult]].getOrElse(Nil)
+      } yield assertTrue(
+        results.map(_.resolution) ==
+          renamed.map(club => ClubResolution.Renamed(NamedClub(club.clubId, club.slug), formerName(club))),
+        results.forall(_.jobIdOption.isDefined)
+      )).ensuring((resetManaged *> ZIO.foreachDiscard(renamed)(club => TestDbCleanup.deleteClub(club.clubId))).orDie)
+    }
 
   private def testUnmarkRemoves = test("DELETE clears the marker, by id or by name, and says whether there was one") {
     for {

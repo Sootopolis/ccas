@@ -2,7 +2,7 @@ package ccas.analysis.apps.history
 
 import java.time.Instant
 
-import zio.{Ref, Scope, ZLayer}
+import zio.{Ref, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.tables.{Club, ClubMember, HistoryMemberQuery, Player, Tables}
@@ -22,8 +22,7 @@ object TestHistoryAppNetworkOutage extends ZIOSpecDefault {
     testSeedFromMemberMatchesOutageStopsTheRun
   ).provideShared(
     FreshSchemaLayer(schema = "test_history_app_network_outage", onInit = Tables.ensureTables),
-    ZLayer.succeed(ProgressDisplay.make(enabled = false)),
-    Scope.default
+    ZLayer.succeed(ProgressDisplay.make(enabled = false))
   ) @@ TestAspect.sequential @@ TestAspect.withLiveClock
 
   private val t0 = Instant.parse("2025-01-01T00:00:00Z")

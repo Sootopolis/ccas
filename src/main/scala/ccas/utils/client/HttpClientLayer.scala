@@ -29,9 +29,9 @@ object HttpClientLayer {
       // pinned to zio-http 3.11.4's own 50s default so a later upgrade can't drop the guard by changing it.
       .idleTimeout(50.seconds)
       .connectionTimeout(10.seconds)
-      // `maximum` is headroom over the real outbound ceiling (`maxPermits`, itself bounded by
-      // `ApiConcurrency.fiberCap`), so raising `maxPermits` can't undersize the pool. `minimum = 0` holds nothing
-      // idle. `ttl` governs that at-rest drain, NOT per-connection idle expiry — see the ADR before changing it.
+      // Raise `maximum` with a `max-in-flight` above it, or requests wait here for a connection after they are taken as
+      // sent. `minimum = 0` holds nothing idle. `ttl` governs that at-rest drain, NOT per-connection idle expiry — see
+      // the ADR before changing it.
       .copy(connectionPool = ConnectionPoolConfig.Dynamic(minimum = 0, maximum = 32, ttl = 30.seconds))
     (ZLayer.succeed(config) ++
       ZLayer.succeed(NettyConfig.defaultWithFastShutdown) ++

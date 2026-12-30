@@ -5,7 +5,6 @@ import scala.jdk.CollectionConverters.*
 import com.typesafe.config.{
   Config as TypesafeConfig,
   ConfigFactory,
-  ConfigList,
   ConfigParseOptions,
   ConfigResolveOptions,
   ConfigValue
@@ -38,7 +37,9 @@ object ServerEnvDefaults {
 
   /** The defaults in `parsed`, an `application.conf` not yet resolved, and those in code. */
   private[ccas] def from(parsed: TypesafeConfig): ServerEnvDefaults = {
-    val inFile = shippedValues(parsed).view.mapValues(shown).filter { case (_, value) => value.trim.nonEmpty }.toMap
+    val inFile = shippedValues(parsed).view.mapValues(_.unwrapped.toString).filter { case (_, value) =>
+      value.trim.nonEmpty
+    }.toMap
     new ServerEnvDefaults(inCode ++ inFile)
   }
 
@@ -58,12 +59,6 @@ object ServerEnvDefaults {
 
   private def entries(config: TypesafeConfig): Map[String, ConfigValue] =
     config.entrySet.asScala.map(entry => entry.getKey -> entry.getValue).toMap
-
-  // Settings reads a comma-separated string as a list, and would not read `[2,4]` as one.
-  private def shown(value: ConfigValue): String = value match {
-    case list: ConfigList => list.unwrapped.asScala.mkString(",")
-    case single           => single.unwrapped.toString
-  }
 
   // A directory that can't be resolved, for a user with no home, has no default to show.
   private def inCode: Map[String, String] = {

@@ -283,16 +283,22 @@ Server errors come in two kinds. A 502 hits many different URLs at once and is g
 
 ### Rate limits are unpublished
 
-What draws a 429 is the rate of requests, not how many are in flight, and the rate allowed changes. The page says "Too many connections" and that "your device has been frozen", but requests between refusals still succeed. It is 1.3 MB of HTML that differs every time, so don't store it ([0040](adr/0040-refusals-lengthen-the-request-spacing.md)).
+Every limit measured so far is on the rate of requests, in round numbers per minute, and it changes without notice. Past it, Chess.com sometimes refuses only the excess, and sometimes everything for 60 s. Cloudflare's rate-limiting rules can do either. The page says "Too many connections" and that "your device has been frozen" in both cases. It is 1.3 MB of HTML that differs every time, so don't store it. The client measures the limit as it goes ([0043](adr/0043-a-refusal-measures-the-limit.md)).
 
 - **April 2026:** at 8 requests in flight, sending one every 50 or 60 ms drew 429s. Every 75 ms drew none, except in one session that overlapped another.
 - **2026-05-13 to 2026-12-18:** none in 4.7M requests, at up to 20 in flight, 75 ms apart (about 13 a second at most).
-- **2026-12-20:** 13% refused at about 9 a second, with about 8 a second getting through. The next two bursts, on the 20th and 21st, drew them within a minute.
-- **2026-12-22 to 2026-12-25:** 1.5% refused at 80 ms apart on the 22nd, then none in 97,331 requests at 120 ms apart ([#673](https://github.com/Sootopolis/ccas/issues/673)).
+- **2026-12-20 to 2026-12-22:** about 500 a minute, only the excess refused.
+- **2026-12-22 to 2026-12-28:** none in 226,987 requests at 120 ms apart, just under 500 a minute ([#673](https://github.com/Sootopolis/ccas/issues/673)).
+- **2026-12-29:** 150 a minute, then everything refused for 59 to 60 s, about 50 times in a row ([#763](https://github.com/Sootopolis/ccas/issues/763)).
+- **2026-12-30:** 300 a minute, only the excess refused, at 01:07 and from 10:06 to 11:33 UTC.
 
-Cloudflare sometimes answers with a challenge 403, which says nothing about the resource; other 403s are permanent ([0012](adr/0012-gate-based-adaptive-throttle.md)).
+**Requests one at a time are promised no limit, and we have not tested that.** Chess.com [says](https://www.chess.com/news/view/published-data-api) that serial access is unlimited, and that parallel requests may be answered with a 429. The most we have sent one at a time is 18 in a row, unrefused. No limit on requests in flight has shown in our data.
 
-*2026-12-21 ([#670](https://github.com/Sootopolis/ccas/issues/670)); the challenge, 2026-04-01.*
+**To measure it again:** count the `api_response_cache` rows whose `fetched_at` falls in the minute before a 429 in `api_fetch_failure`, and scale by the requests per cached answer (`attempts` over cached rows, for the same session: 2.21 for a ClubData sweep, which caches only some answers). Since #763 `client_stats.allowed_per_minute` holds the client's own count, on the rows whose `paced_at` is after their `started_at`: the rest repeat an earlier session's. A block shows as minutes with refusals and no answers.
+
+Cloudflare sometimes answers with a challenge 403, which says nothing about the resource; other 403s are permanent.
+
+*2026-12-30 ([#763](https://github.com/Sootopolis/ccas/issues/763)); the challenge, 2026-04-01.*
 
 ### Conditional requests are ETag-only
 

@@ -747,7 +747,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         _      <- clearTables *> TestDbCleanup.clearApiCache
         _      <- seedClub(stuckClubId, oldSlug)
         _      <- seedClub(otherClubId, otherSlug)
-        exit   <- ZIO.scoped(networkDownClient.flatMap(runRefresh(_))).exit
+        exit   <- networkDownClient.flatMap(runRefresh(_)).exit
         logged <- ZTestLogger.logOutput.map(_.map(_.message()))
         stuck  <- isRefreshed(stuckClubId)
         other  <- isRefreshed(otherClubId)
@@ -768,7 +768,7 @@ object TestClubDataApp extends ZIOSpecDefault {
           _         <- seedClub(stuckClubId, oldSlug)
           _         <- seedPlayer(oldAdminId, oldAdmin)
           _         <- ClubAdmin.replaceForClub(stuckClubId, Set(oldAdminId))
-          exit      <- ZIO.scoped(clientWithOutage(outageRoutes, _.url.path.encode == path).flatMap(runRefresh(_))).exit
+          exit      <- clientWithOutage(outageRoutes, _.url.path.encode == path).flatMap(runRefresh(_)).exit
           refreshed <- isRefreshed(stuckClubId)
           admins    <- ClubAdmin.selectPlayerIdsByClub(stuckClubId)
         } yield assertTrue(isOutage(exit), !refreshed, admins == Set(oldAdminId)).label(path)
@@ -779,7 +779,7 @@ object TestClubDataApp extends ZIOSpecDefault {
       for {
         _      <- clearTables *> TestDbCleanup.clearApiCache
         _      <- ZIO.foreachDiscard(1 to 5)(n => seedClub(ClubId(9020L + n), ClubSlug(s"failing-club-$n")))
-        exit   <- ZIO.scoped(serverErrorClient.flatMap(runRefresh(_))).exit
+        exit   <- serverErrorClient.flatMap(runRefresh(_)).exit
         logged <- ZTestLogger.logOutput.map(_.map(_.message()))
       } yield assertTrue(
         isOutage(exit),

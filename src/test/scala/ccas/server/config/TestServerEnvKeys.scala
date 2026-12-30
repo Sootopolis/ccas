@@ -26,7 +26,7 @@ object TestServerEnvKeys extends ZIOSpecDefault {
         ServerEnvKeys.byName("SERVER_PORT").map(_.domain) == Some(Server),
         ServerEnvKeys.byName("JOB_LOGS_DIR").map(_.domain) == Some(Server),
         ServerEnvKeys.byName("SCHEDULER_POLL_MINUTES").map(_.domain) == Some(Scheduler),
-        ServerEnvKeys.byName("CHESS_COM_API_COOLDOWN_SECONDS").map(_.domain) == Some(ChessComClient),
+        ServerEnvKeys.byName("CHESS_COM_API_PACE_HOLD_MINUTES").map(_.domain) == Some(ChessComClient),
         ServerEnvKeys.byName("CCAS_R2_ENDPOINT").map(_.domain) == Some(BodyStore)
       )
     },
