@@ -13,7 +13,7 @@ import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{
   fakeChessComClientFailing,
   pathRecordingClient
 }
-import ccas.analysis.tables.{Club, Tables}
+import ccas.analysis.tables.{bareClub, Club, Tables}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.routes.ClubRequest
 import ccas.utils.client.{ChessComClient, TestChessComClientSupport}
@@ -29,7 +29,7 @@ object TestClubResolution extends ZIOSpecDefault {
   private val t0: Instant = LocalDateTime.of(2025, 6, 1, 0, 0).toInstant(ZoneOffset.UTC)
 
   private def club(id: Long, slug: String): Club =
-    Club(ClubId(id), t0, ClubSlug(slug), s"Club $id", None, None, None, None)
+    bareClub(ClubId(id), t0, ClubSlug(slug), s"Club $id")
 
   private val realClub    = club(200, "club-a")
   private val realNamed   = NamedClub(realClub.clubId, realClub.slug)

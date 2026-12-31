@@ -6,7 +6,7 @@ import com.augustnagro.magnum.sql
 import org.postgresql.util.PSQLState
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.tables.{Club, ManagedClub}
+import ccas.analysis.tables.{bareClub, Club, ManagedClub}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.ServerTables
 import ccas.server.jobs.JobKind
@@ -58,8 +58,8 @@ object TestJobScheduleSql extends ZIOSpecDefault {
   private val deleteAll = for {
     _ <- connectZIO(sql"DELETE FROM managed_club".update.run())
     _ <- connectZIO(sql"DELETE FROM job_schedule".update.run())
-    _ <- Club.upsert(Club(clubIdA, Times.t0, ClubSlug("club-a"), "Club A", None, None, None, None))
-    _ <- Club.upsert(Club(clubIdB, Times.t0, ClubSlug("club-b"), "Club B", None, None, None, None))
+    _ <- Club.upsert(bareClub(clubIdA, Times.t0, ClubSlug("club-a"), "Club A"))
+    _ <- Club.upsert(bareClub(clubIdB, Times.t0, ClubSlug("club-b"), "Club B"))
     _ <- ManagedClub.markManaged(clubIdA, Times.t0)
     _ <- ManagedClub.markManaged(clubIdB, Times.t0)
   } yield ()

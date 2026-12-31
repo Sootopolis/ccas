@@ -229,9 +229,9 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       "invites under any of the club's criteria count, or under every version of one named, and never another club's"
     ) {
       for {
-        _ <- seedDb
-        _ <- Club.upsert(Club(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club", None, None, None, None))
-        _ <- ZIO.foreachDiscard(List(pid0, pid1, pid2, pid3))(seedPlayer)
+        _         <- seedDb
+        _         <- Club.upsert(bareClub(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club"))
+        _         <- ZIO.foreachDiscard(List(pid0, pid1, pid2, pid3))(seedPlayer)
         earlier   <- seedCriteria(makeCriteria())
         current   <- seedCriteria(makeCriteria())
         others    <- seedNamedCriteria(clubId, "other", makeCriteria())
@@ -349,7 +349,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       )
     },
     test("RecruitmentCandidate selectLatestInvitedByClub ignores other clubs") {
-      val otherClub = Club(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club", None, None, None, None)
+      val otherClub = bareClub(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club")
       for {
         _          <- seedDb
         _          <- Club.upsert(otherClub)
@@ -367,7 +367,7 @@ object TestRecruitmentAppCore extends ZIOSpecDefault {
       )
     },
     test("RecruitmentCandidate selectInvitesByClub returns every invite each player had, and only this club's") {
-      val otherClub = Club(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club", None, None, None, None)
+      val otherClub = bareClub(sourceClubId, Times.t0, ClubSlug("source-club"), "Source Club")
       for {
         _          <- seedDb
         _          <- Club.upsert(otherClub)

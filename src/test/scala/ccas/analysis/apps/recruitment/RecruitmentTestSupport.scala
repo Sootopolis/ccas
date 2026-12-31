@@ -28,7 +28,7 @@ object RecruitmentTestSupport {
 
   val clubId   = ClubId(500)
   val clubSlug = ClubSlug("test-club")
-  val club     = Club(clubId, TestTimes.t0, clubSlug, "Test Club", None, None, None, None)
+  val club     = bareClub(clubId, TestTimes.t0, clubSlug, "Test Club")
 
   val sourceClubId    = ClubId(600)
   val intSourceClubId = ClubId(901)

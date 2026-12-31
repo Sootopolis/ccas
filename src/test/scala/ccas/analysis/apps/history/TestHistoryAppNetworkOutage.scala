@@ -5,7 +5,7 @@ import java.time.Instant
 import zio.{Ref, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.tables.{Club, ClubMember, HistoryMemberQuery, Player, Tables}
+import ccas.analysis.tables.{bareClub, Club, ClubMember, HistoryMemberQuery, Player, Tables}
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
@@ -36,7 +36,7 @@ object TestHistoryAppNetworkOutage extends ZIOSpecDefault {
       val member   = ClubMember.joined(clubId = clubId, playerId = pid, since = t0)
       val player   = Player(pid, t0, username, PlayerStatusCategory.Active, None, t0)
       for {
-        _           <- Club.upsert(Club(clubId, t0, clubSlug, "Outage test", None, None, None, None))
+        _           <- Club.upsert(bareClub(clubId, t0, clubSlug, "Outage test"))
         _           <- Player.insertIfNew(player)
         _           <- ClubMember.insertBatch(List(member))
         progressRef <- Ref.make(HistoryUtils.MemberSeedResult.empty)

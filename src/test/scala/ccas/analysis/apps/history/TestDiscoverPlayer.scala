@@ -8,7 +8,7 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.apps.history.HistoryUtils.ProcessingContext
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiPlayerJson, fakeChessComClient}
-import ccas.analysis.tables.{Club, ClubMember, Player, Tables}
+import ccas.analysis.tables.{bareClub, Club, ClubMember, Player, Tables}
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.utils.ProgressDisplay
@@ -45,7 +45,7 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
       knownPlayers: Map[String, PlayerId],
       crawled: Set[PlayerId]
     ): RIO[PostgresClient, ProcessingContext] =
-      Club.upsert(Club(clubId, t0, clubSlug, "Discover test", None, None, None, None)) *>
+      Club.upsert(bareClub(clubId, t0, clubSlug, "Discover test")) *>
         ProcessingContext.make(client, clubId, clubSlug, knownPlayers, crawled)
 
     def resolve(ctx: ProcessingContext, isOurTeam: Boolean): RIO[ProgressDisplay & PostgresClient, Option[PlayerId]] =

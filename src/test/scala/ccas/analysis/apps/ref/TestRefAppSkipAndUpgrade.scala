@@ -129,7 +129,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
       for {
         _          <- seedDb
         poolReadAt <- Clock.instant.map(_.truncatedTo(ChronoUnit.MICROS))
-        _          <- Club.upsert(Club(clubId0, t0, ClubSlug("our-club-2"), "Club 0", None, None, None, None))
+        _          <- Club.upsert(bareClub(clubId0, t0, ClubSlug("our-club-2"), "Club 0"))
         client     <- TestChessComClientSupport.fakeClient(routes)
         ctx        <- RefContext.make(client, forceSkipped = false)
         resolved <- RefResolution
@@ -225,7 +225,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
           held      <- isInPools(attempted)
           renamedAt <- Clock.instant
           _         <- Player.updateCurrentState(Player(pid0, t0, Username("alice-2"), Active, None, renamedAt))
-          _         <- Club.upsert(Club(clubId0, t0, ClubSlug("our-club-2"), "Club 0", None, None, None, None))
+          _         <- Club.upsert(bareClub(clubId0, t0, ClubSlug("our-club-2"), "Club 0"))
           renamed   <- isInPools(attempted)
         } yield (reason, held, renamed)
       def isInPools(now: Instant) =
@@ -263,7 +263,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
         _         <- seedDb
         attempted <- Clock.instant
         _         <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.NotFound, None, attempted))
-        _         <- Club.upsert(Club(clubId0, t0, ClubSlug("our-club-2"), "Club 0", None, None, None, None))
+        _         <- Club.upsert(bareClub(clubId0, t0, ClubSlug("our-club-2"), "Club 0"))
         clubs     <- RefApp.selectUnresolvedClubs(forceSkipped = false, attempted)
       } yield assertTrue(clubs.find(_.clubId == clubId0).map(_.slug).contains(ClubSlug("our-club-2")))
     }
@@ -369,7 +369,7 @@ object TestRefAppSkipAndUpgrade extends ZIOSpecDefault {
         _      <- ClubRefSkip.upsert(ClubRefSkip(clubId0, RefSkipReason.ResolutionFailed, None, lapsed))
         _      <- Player.updateCurrentState(Player(pid0, t0, Username("alice-2"), Active, None, now))
         _      <- Player.updateCurrentState(Player(pid1, t0, Username("bob-2"), Active, None, now))
-        _      <- Club.upsert(Club(clubId0, t0, ClubSlug("our-club-2"), "Club 0", None, None, None, None))
+        _      <- Club.upsert(bareClub(clubId0, t0, ClubSlug("our-club-2"), "Club 0"))
         client <- fakeChessComClient(responses)
         _      <- client.getResult[ApiPlayerMatches](ApiPlayerMatches.getUrl(Username("alice-2")))
         _      <- client.getResult[ApiPlayerTournaments](ApiPlayerTournaments.getUrl(Username("bob-2")))

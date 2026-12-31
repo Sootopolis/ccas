@@ -8,7 +8,7 @@ import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiClubMembersJson}
-import ccas.analysis.tables.{Club, Tables}
+import ccas.analysis.tables.{bareClub, Club, Tables}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.TestChessComClientSupport
@@ -36,7 +36,7 @@ object TestHistoryRunClock extends ZIOSpecDefault {
       )
       for {
         client <- TestChessComClientSupport.fakeClient(routes)
-        _      <- Club.upsert(Club(clubId, pinned, slug, "History run clock", None, None, None, None))
+        _      <- Club.upsert(bareClub(clubId, pinned, slug, "History run clock"))
         // A fixed java.time clock rather than TestClock: its sleeps stay real, so the client's pacing still runs.
         _ <- ZIO.withClock(Clock.ClockJava(JClock.fixed(pinned, ZoneOffset.UTC))) {
           HistoryTestSupport.plainRun(slug)

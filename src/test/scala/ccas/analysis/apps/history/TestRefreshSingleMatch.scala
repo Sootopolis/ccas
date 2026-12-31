@@ -25,8 +25,8 @@ object TestRefreshSingleMatch extends ZIOSpecDefault {
   private val clubId       = ClubId(700)
   private val opponentId   = ClubId(999)
   private val clubSlug     = ClubSlug("test-club")
-  private val club         = Club(clubId, t0, clubSlug, "Test Club", None, None, None, None)
-  private val opponentClub = Club(opponentId, t0, ClubSlug("other"), "Other Club", None, None, None, None)
+  private val club         = bareClub(clubId, t0, clubSlug, "Test Club")
+  private val opponentClub = bareClub(opponentId, t0, ClubSlug("other"), "Other Club")
 
   /** Opaque body string. Never decoded on the Unchanged path so it doesn't need to satisfy `ApiDailyMatch`'s
     * schema — only the bytes matter (for SHA-256 dedupe in the `IdenticalBody` case).
@@ -237,7 +237,7 @@ object TestRefreshSingleMatch extends ZIOSpecDefault {
       // the settled-batch select for this club only sees the row this test seeds.
       val isolatedClubId   = ClubId(710)
       val isolatedClubSlug = ClubSlug("aborted-test-club")
-      val isolatedClub     = Club(isolatedClubId, t0, isolatedClubSlug, "Aborted Test Club", None, None, None, None)
+      val isolatedClub     = bareClub(isolatedClubId, t0, isolatedClubSlug, "Aborted Test Club")
       val matchId          = ClubMatchId(8500)
       // Settled = Finished + fetched_at >= end_time + 90d, and fetched_at < cutoffTime (Instant.now()).
       // Use t0-based offsets (t0 = 2025-06-01) for deterministic dates regardless of suite run-time.

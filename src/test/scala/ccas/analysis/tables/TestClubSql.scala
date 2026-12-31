@@ -53,8 +53,8 @@ object TestClubSql extends ZIOSpecDefault {
     val t3: Instant = t0.plus(Duration.ofDays(3))
   }
 
-  private val clubA = Club(ClubId(200), Times.t0, ClubSlug("club-a"), "Club A", None, None, None, None)
-  private val clubB = Club(ClubId(201), Times.t0, ClubSlug("club-b"), "Club B", None, None, None, None)
+  private val clubA = bareClub(ClubId(200), Times.t0, ClubSlug("club-a"), "Club A")
+  private val clubB = bareClub(ClubId(201), Times.t0, ClubSlug("club-b"), "Club B")
 
   private val player0 = Player(PlayerId(10), Times.t0, Username("p0"), Active, None, Times.t1)
   private val player1 = Player(PlayerId(11), Times.t0, Username("p1"), Active, None, Times.t1)
@@ -188,8 +188,8 @@ object TestClubSql extends ZIOSpecDefault {
   private def testTwoClubsMayHoldOneSlug =
     test("two clubs may hold one slug in `club`, and `club_name` still names a single current holder") {
       val slug    = ClubSlug("shared-slug")
-      val former  = Club(ClubId(230), Times.t0, slug, "Former Holder", None, None, None, None)
-      val current = Club(ClubId(231), Times.t0, slug, "Current Holder", None, None, None, None)
+      val former  = bareClub(ClubId(230), Times.t0, slug, "Former Holder")
+      val current = bareClub(ClubId(231), Times.t0, slug, "Current Holder")
       for {
         _            <- Club.upsert(former)
         _            <- Club.upsert(current)
@@ -304,7 +304,11 @@ object TestClubSql extends ZIOSpecDefault {
     latestMatchAt: Option[Instant],
     matchesReadAt: Option[Instant]
   ): Club =
-    Club(ClubId(id), founded, ClubSlug(s"sizable-$id"), s"Sizable $id", Some(1234), latestMatchAt, matchesReadAt, None)
+    bareClub(ClubId(id), founded, ClubSlug(s"sizable-$id"), s"Sizable $id").copy(
+      membersCount = Some(1234),
+      latestMatchAt = latestMatchAt,
+      matchesReadAt = matchesReadAt
+    )
 
   private def testClubAdminActiveForAYear =
     test(

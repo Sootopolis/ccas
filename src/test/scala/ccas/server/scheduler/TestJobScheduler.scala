@@ -7,7 +7,7 @@ import zio.{durationInt, Clock, Duration, Ref, RIO, UIO, URIO, ZIO}
 import zio.stream.ZStream
 import zio.test.{assertCompletes, assertTrue, Spec, TestAspect, TestClock, ZIOSpecDefault}
 
-import ccas.analysis.tables.{Club, ManagedClub, RunTrigger}
+import ccas.analysis.tables.{bareClub, Club, ManagedClub, RunTrigger}
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.ServerTables
@@ -141,7 +141,7 @@ object TestJobScheduler extends ZIOSpecDefault {
 
       // Always-due schedule: every poll triggers a submission.
       now <- Clock.instant
-      _   <- manageClub(Club(schedClubId, now, ClubSlug("sched-test"), "Sched Test", None, None, None, None))
+      _   <- manageClub(bareClub(schedClubId, now, ClubSlug("sched-test"), "Sched Test"))
       _ <- JobSchedule.insert(
         JobSchedule.interval(
           id = 0L,
@@ -182,7 +182,7 @@ object TestJobScheduler extends ZIOSpecDefault {
 
       now <- Clock.instant
       twoHoursAgo = now.minus(2, ChronoUnit.HOURS)
-      _ <- manageClub(Club(dueClubId, twoHoursAgo, ClubSlug("due-test"), "Due Test", None, None, None, None))
+      _ <- manageClub(bareClub(dueClubId, twoHoursAgo, ClubSlug("due-test"), "Due Test"))
       _ <- JobSchedule.insert(
         JobSchedule.interval(
           id = 0L,
@@ -213,7 +213,7 @@ object TestJobScheduler extends ZIOSpecDefault {
       scheduler <- makeScheduler(runner, pgClient)
 
       now <- Clock.instant
-      _   <- manageClub(Club(cronClubId, now, ClubSlug("cron-test"), "Cron Test", None, None, None, None))
+      _   <- manageClub(bareClub(cronClubId, now, ClubSlug("cron-test"), "Cron Test"))
       // Fires every minute (normalised 6-field, dow blanked to `?`); CatchUp sidesteps grace timing under the
       // virtual clock. lastRunAt = now ⇒ the first boundary crossed by advancing the clock is due.
       _ <- JobSchedule.insert(
@@ -249,8 +249,8 @@ object TestJobScheduler extends ZIOSpecDefault {
       scheduler <- makeScheduler(runner, pgClient)
 
       now <- Clock.instant
-      _   <- manageClub(Club(notDueClubId, now, ClubSlug("notdue-test"), "Not Due Test", None, None, None, None))
-      _   <- manageClub(Club(ctrlClubId, now, ClubSlug("notdue-ctrl"), "Ctrl Always-Due", None, None, None, None))
+      _   <- manageClub(bareClub(notDueClubId, now, ClubSlug("notdue-test"), "Not Due Test"))
+      _   <- manageClub(bareClub(ctrlClubId, now, ClubSlug("notdue-ctrl"), "Ctrl Always-Due"))
       _ <- JobSchedule.insert(
         JobSchedule.interval(
           id = 0L,
@@ -298,8 +298,8 @@ object TestJobScheduler extends ZIOSpecDefault {
       scheduler <- makeScheduler(runner, pgClient)
 
       now <- Clock.instant
-      _   <- manageClub(Club(disabledClubId, now, ClubSlug("disabled-test"), "Disabled Test", None, None, None, None))
-      _   <- manageClub(Club(ctrlClubId, now, ClubSlug("disabled-ctrl"), "Ctrl Always-Due", None, None, None, None))
+      _   <- manageClub(bareClub(disabledClubId, now, ClubSlug("disabled-test"), "Disabled Test"))
+      _   <- manageClub(bareClub(ctrlClubId, now, ClubSlug("disabled-ctrl"), "Ctrl Always-Due"))
       _ <- JobSchedule.insert(
         JobSchedule.interval(
           id = 0L,
@@ -362,7 +362,7 @@ object TestJobScheduler extends ZIOSpecDefault {
       scheduler <- makeScheduler(failingRunner, pgClient)
 
       now <- Clock.instant
-      _   <- manageClub(Club(errorClubId, now, ClubSlug("error-test"), "Error Test", None, None, None, None))
+      _   <- manageClub(bareClub(errorClubId, now, ClubSlug("error-test"), "Error Test"))
       _ <- JobSchedule.insert(
         JobSchedule.interval(
           id = 0L,
@@ -416,8 +416,8 @@ object TestJobScheduler extends ZIOSpecDefault {
         scheduler <- makeScheduler(runner, pgClient)
 
         now <- Clock.instant
-        _   <- manageClub(Club(failClubId, now, ClubSlug("fail-sched"), "Fail", None, None, None, None))
-        _   <- manageClub(Club(goodClubId, now, ClubSlug("good-sched"), "Good", None, None, None, None))
+        _   <- manageClub(bareClub(failClubId, now, ClubSlug("fail-sched"), "Fail"))
+        _   <- manageClub(bareClub(goodClubId, now, ClubSlug("good-sched"), "Good"))
         _ <- JobSchedule.insert(
           JobSchedule.interval(
             id = 0L,
@@ -486,7 +486,7 @@ object TestJobScheduler extends ZIOSpecDefault {
         now <- Clock.instant
         twoHoursAgo = now.minus(2, ChronoUnit.HOURS)
         _ <- manageClub(
-          Club(conflictClubId, twoHoursAgo, ClubSlug("conflict-test"), "Conflict Test", None, None, None, None)
+          bareClub(conflictClubId, twoHoursAgo, ClubSlug("conflict-test"), "Conflict Test")
         )
         // Due (last run 2h ago, 1h interval). Each tick re-selects it; submit always conflicts.
         scheduleId <- JobSchedule.insert(
@@ -561,7 +561,7 @@ object TestJobScheduler extends ZIOSpecDefault {
         scheduler <- makeScheduler(runner, pgClient)
 
         now <- Clock.instant
-        _   <- manageClub(Club(ctrlClubId, now, ClubSlug("badparams-ctrl"), "Ctrl Always-Due", None, None, None, None))
+        _   <- manageClub(bareClub(ctrlClubId, now, ClubSlug("badparams-ctrl"), "Ctrl Always-Due"))
         // Malformed-params global job: decode fails before submit and must not block the control.
         _ <- JobSchedule.insert(
           JobSchedule.interval(
@@ -639,7 +639,7 @@ object TestJobScheduler extends ZIOSpecDefault {
         submitted <- Ref.make(List.empty[Option[ClubId]])
         w         <- watched(trackingRunner(submitted), maxReadGap)
         now       <- Clock.instant
-        _         <- manageClub(Club(clubId, now, ClubSlug("idle-test"), "Idle Test", None, None, None, None))
+        _         <- manageClub(bareClub(clubId, now, ClubSlug("idle-test"), "Idle Test"))
         _         <- JobSchedule.insert(membershipEvery(clubId, hours = 1, Some(now)))
         result <- ZIO.scoped {
           for {
@@ -672,7 +672,7 @@ object TestJobScheduler extends ZIOSpecDefault {
         submitted <- Ref.make(List.empty[Option[ClubId]])
         w         <- watched(trackingRunner(submitted), maxReadGap)
         now       <- Clock.instant
-        _         <- manageClub(Club(clubId, now, ClubSlug("lag-test"), "Lag Test", None, None, None, None))
+        _         <- manageClub(bareClub(clubId, now, ClubSlug("lag-test"), "Lag Test"))
         _         <- JobSchedule.insert(membershipEvery(clubId, hours = 1, Some(now.plusSeconds(3))))
         clubs <- ZIO.scoped {
           for {
@@ -694,7 +694,7 @@ object TestJobScheduler extends ZIOSpecDefault {
         submitted <- Ref.make(List.empty[Option[ClubId]])
         w         <- watched(trackingRunner(submitted), maxReadGap)
         now       <- Clock.instant
-        _         <- manageClub(Club(clubId, now, ClubSlug("recheck-test"), "Recheck Test", None, None, None, None))
+        _         <- manageClub(bareClub(clubId, now, ClubSlug("recheck-test"), "Recheck Test"))
         result <- ZIO.scoped {
           for {
             _           <- w.scheduler.start
@@ -720,7 +720,7 @@ object TestJobScheduler extends ZIOSpecDefault {
         submitted <- Ref.make(List.empty[Option[ClubId]])
         w         <- watched(trackingRunner(submitted), gap)
         now       <- Clock.instant
-        _         <- manageClub(Club(clubId, now, ClubSlug("gap-test"), "Gap Test", None, None, None, None))
+        _         <- manageClub(bareClub(clubId, now, ClubSlug("gap-test"), "Gap Test"))
         result <- ZIO.scoped {
           for {
             _           <- w.scheduler.start

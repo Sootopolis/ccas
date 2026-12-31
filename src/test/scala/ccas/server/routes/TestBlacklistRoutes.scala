@@ -12,7 +12,7 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 import ccas.analysis.apps.{ClubQuery, ClubResolution, NamedClub}
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.apiPlayerJson
-import ccas.analysis.tables.{Club, Player, RecruitmentBlacklist, Tables}
+import ccas.analysis.tables.{bareClub, Club, Player, RecruitmentBlacklist, Tables}
 import ccas.api.misc.enums.PlayerStatusCategory
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, PlayerId, Username}
 import ccas.server.routes.BlacklistRoutes.BlacklistEntryResponse
@@ -51,12 +51,12 @@ object TestBlacklistRoutes extends ZIOSpecDefault {
   private val seedAt        = Instant.parse("2026-04-01T00:00:00Z")
 
   private val ensureClub = Club.upsert(
-    Club(testClubId, seedAt, testClubSlug, "Blacklist Test Club", None, None, None, None)
+    bareClub(testClubId, seedAt, testClubSlug, "Blacklist Test Club")
   )
 
   // Leaves `testClubSlug` a former name of the club, which only `club_name` still knows.
   private val renameClub = Club.upsert(
-    Club(testClubId, seedAt, renamedSlug, "Blacklist Test Club", None, None, None, None)
+    bareClub(testClubId, seedAt, renamedSlug, "Blacklist Test Club")
   )
 
   private def ensurePlayer(playerId: PlayerId, username: String) =

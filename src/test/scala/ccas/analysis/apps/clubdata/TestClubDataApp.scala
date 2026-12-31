@@ -76,7 +76,7 @@ object TestClubDataApp extends ZIOSpecDefault {
     withExplicitRef: Boolean
   ): ZIO[PostgresClient, Throwable, Unit] =
     for {
-      _ <- Club.upsert(Club(clubId, seedCreated, slug, "Stale Club", None, None, None, None))
+      _ <- Club.upsert(bareClub(clubId, seedCreated, slug, "Stale Club"))
       _ <- ZIO.whenDiscard(withInferredRef) {
         ClubMatch.upsert(
           ClubMatch(
@@ -346,7 +346,7 @@ object TestClubDataApp extends ZIOSpecDefault {
       for {
         _      <- clearTables
         _      <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = true, withExplicitRef = false)
-        _      <- Club.upsert(Club(takerId, seedCreated, oldSlug, "Taker Club", None, None, None, None))
+        _      <- Club.upsert(bareClub(takerId, seedCreated, oldSlug, "Taker Club"))
         client <- fakeClient(responses)
         result <- runRefresh(client)
         recovered <- Club.selectId(stuckClubId)
@@ -418,7 +418,7 @@ object TestClubDataApp extends ZIOSpecDefault {
       for {
         _      <- clearTables
         _      <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = false, withExplicitRef = false)
-        _      <- Club.upsert(Club(takerId, seedCreated, oldSlug, "Taker Club", None, None, None, None))
+        _      <- Club.upsert(bareClub(takerId, seedCreated, oldSlug, "Taker Club"))
         client <- fakeClient(responses)
         result <- runRefresh(client)
         stuck  <- Club.selectId(stuckClubId)
@@ -1012,7 +1012,7 @@ object TestClubDataApp extends ZIOSpecDefault {
   private val serverError = (Status.InternalServerError, """{"message": "Internal Server Error"}""")
 
   private def seedAdminClub: RIO[PostgresClient, Unit] =
-    Club.upsert(Club(adminClubId, seedCreated, adminClubSlug, "Admin Club", None, None, None, None)).unit
+    Club.upsert(bareClub(adminClubId, seedCreated, adminClubSlug, "Admin Club")).unit
 
   /** bob, who held bob and now holds robert. */
   private val seedBobNowRobert =

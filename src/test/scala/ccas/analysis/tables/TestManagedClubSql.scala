@@ -35,10 +35,10 @@ object TestManagedClubSql extends ZIOSpecDefault {
   // for (#254 step 4).
   private val reset = for {
     _ <- connectZIO(sql"DELETE FROM managed_club".update.run())
-    _ <- Club.upsert(Club(clubIdA, Times.t0, ClubSlug("club-a"), "Club A", None, None, None, None))
-    _ <- Club.upsert(Club(clubIdB, Times.t0, ClubSlug("club-b"), "Club B", None, None, None, None))
-    _ <- Club.upsert(Club(namelessId, Times.t0, ClubSlug("club-c"), "Nameless", None, None, None, None))
-    _ <- Club.upsert(Club(takerId, Times.t0, ClubSlug("club-c"), "Taker", None, None, None, None))
+    _ <- Club.upsert(bareClub(clubIdA, Times.t0, ClubSlug("club-a"), "Club A"))
+    _ <- Club.upsert(bareClub(clubIdB, Times.t0, ClubSlug("club-b"), "Club B"))
+    _ <- Club.upsert(bareClub(namelessId, Times.t0, ClubSlug("club-c"), "Nameless"))
+    _ <- Club.upsert(bareClub(takerId, Times.t0, ClubSlug("club-c"), "Taker"))
   } yield ()
 
   private def testMarkInsertsAndIsIdempotent = test("markManaged inserts once, re-mark is a no-op") {
