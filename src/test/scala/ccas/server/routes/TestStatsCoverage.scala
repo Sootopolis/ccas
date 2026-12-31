@@ -36,7 +36,7 @@ object TestStatsCoverage extends ZIOSpecDefault {
 
   private val seedClubs: RIO[PostgresClient, Unit] =
     ZIO.foreachDiscard(List(club, other)) { c =>
-      Club.upsert(Club(c.clubId, since, c.slug, c.slug.value, None, None, None)) *>
+      Club.upsert(Club(c.clubId, since, c.slug, c.slug.value, None, None, None, None)) *>
         ManagedClub.markManaged(c.clubId, since)
     }
 

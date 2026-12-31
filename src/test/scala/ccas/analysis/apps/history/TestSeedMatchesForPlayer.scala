@@ -21,7 +21,7 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
 
   private val clubId   = ClubId(700)
   private val clubSlug = ClubSlug("test-club")
-  private val club     = Club(clubId, t0, clubSlug, "Test Club", None, None, None)
+  private val club     = Club(clubId, t0, clubSlug, "Test Club", None, None, None, None)
 
   private val playerId = PlayerId(7001)
   private val username = Username("alice")
@@ -146,7 +146,7 @@ object TestSeedMatchesForPlayer extends ZIOSpecDefault {
 
   private def testEachClubQueuesItsOwnMatches =
     test("two clubs sharing a member each queue their own matches from that member's list") {
-      val other = Club(ClubId(701), t0, ClubSlug("other-club"), "Other Club", None, None, None)
+      val other = Club(ClubId(701), t0, ClubSlug("other-club"), "Other Club", None, None, None, None)
       val json  = playerMatchesJson(clubSlug -> List(6001), other.slug -> List(6002, 6003))
       for {
         _                            <- clearCache

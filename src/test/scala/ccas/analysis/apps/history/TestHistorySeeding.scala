@@ -399,7 +399,7 @@ object TestHistorySeeding extends ZIOSpecDefault {
       // seedFromMemberMatches actually fans out across; serve an empty list so seeding completes cleanly.
       for {
         _           <- clearTables
-        _           <- Club.upsert(Club(clubId, t0, clubSlug, "Nameless test", None, None, None))
+        _           <- Club.upsert(Club(clubId, t0, clubSlug, "Nameless test", None, None, None, None))
         _           <- Player.writeBatch(inserted = List(activePlayer, nameless), updated = Nil)
         _           <- Player.insertIfNew(taker)
         _           <- ClubMember.insertBatch(members)
@@ -450,7 +450,7 @@ object TestHistorySeeding extends ZIOSpecDefault {
       )
       for {
         _           <- clearTables
-        _           <- Club.upsert(Club(clubId, t0, clubSlug, "Counted test", None, None, None))
+        _           <- Club.upsert(Club(clubId, t0, clubSlug, "Counted test", None, None, None, None))
         _           <- Player.writeBatch(inserted = List(fine, broken, earlier), updated = Nil)
         _           <- ClubMember.insertBatch(members)
         memberNames <- PlayerName.selectCurrentNames(members.map(_.playerId))

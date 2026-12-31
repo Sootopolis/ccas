@@ -15,15 +15,9 @@ final case class ClubAdmin(clubId: ClubId, playerId: PlayerId) derives DbCodec
 
 object ClubAdmin {
 
-  /** A club is considered inactive if its `latest_match_at` is older than this. Admins of inactive clubs are not
-    * excluded from recruitment because they don't reflect meaningful ownership. NULL `latest_match_at` is treated as
-    * active: the club's match list is unread, or holds no match that has started.
-    */
-  val MaxInactivity: Duration = Duration.ofDays(365)
-
   /** Single-run / cross-run optimisation in [[ccas.analysis.apps.clubdata.ClubDataApp]]: if a club's cached
     * `latest_match_at` (or fresh DB scan) is more recent than this, we trust it and skip the API fallback fetch.
-    * Smaller than [[MaxInactivity]] so we still re-check before the cache value crosses the inactivity threshold.
+    * Smaller than [[Club.MaxInactivity]] so we still re-check before the cache value crosses the inactivity threshold.
     */
   val ApiSkipThreshold: Duration = Duration.ofDays(180)
 
@@ -92,11 +86,14 @@ object ClubAdmin {
       }
     }
 
+  /** The admins of every active ([[Club.isActive]]) club with at least `minMembersCount` members that isn't
+    * over-administered. An inactive club's aren't among them: being its admin doesn't reflect meaningful ownership.
+    */
   def selectPlayerIdsForSizableClubs(
     minMembersCount: Int,
     now: Instant
   ): ZIO[PostgresClient, SQLException, Set[PlayerId]] = {
-    val cutoff = now.minus(MaxInactivity)
+    val cutoff = now.minus(Club.MaxInactivity)
     connectZIO {
       sql"""WITH admin_counts AS (
               SELECT club_id, COUNT(*) AS n FROM club_admin GROUP BY club_id
@@ -106,8 +103,8 @@ object ClubAdmin {
             JOIN club c ON ca.club_id = c.club_id
             JOIN admin_counts ac ON ac.club_id = c.club_id
             WHERE c.members_count >= $minMembersCount
-              AND (c.latest_match_at IS NULL OR c.latest_match_at > $cutoff)
-              AND ac.n::float / c.members_count < $MaxAdminRatio"""
+              AND COALESCE(${Club.lastActiveAtSql} > $cutoff, true)
+              AND ac.n::float / NULLIF(c.members_count, 0) < $MaxAdminRatio"""
         .query[PlayerId].run().toSet
     }
   }

@@ -30,11 +30,10 @@ object ClubDataApp {
   private val ClubFailed   = ClubResult(adminCount = 0, failed = true, notFound = false, adminChanged = false)
   private val ClubNotFound = ClubResult(adminCount = 0, failed = false, notFound = true, adminChanged = false)
 
-  /** Refreshes club profile data (admins, member count, slug, latest_match_at, fetched_at) for all known clubs. When
-    * `minAgeHours` is set, clubs refreshed within the last N hours are skipped; clubs with a null `fetched_at` (never
-    * refreshed by ClubDataApp) are always eligible. A network outage stops the run at once, rather than failing each
-    * club in turn. Fails if it tried any club and refreshed none; a run that tried none, since `minAgeHours` left them
-    * all out, did what was asked.
+  /** Refreshes all known clubs. When `minAgeHours` is set, clubs refreshed within the last N hours are skipped; clubs
+    * with a null `fetched_at` (never refreshed by ClubDataApp) are always eligible. A network outage stops the run at
+    * once, rather than failing each club in turn. Fails if it tried any club and refreshed none; a run that tried none,
+    * since `minAgeHours` left them all out, did what was asked.
     */
   def refresh(minAgeHours: Option[Int]): RIO[ProgressDisplay & ChessComClient & PostgresClient, RefreshResult] =
     Club.selectAll.flatMap(refreshEligible(_, minAgeHours))
@@ -235,7 +234,8 @@ object ClubDataApp {
     *      only under the name in the club's own profile, `apiClubOption`: under any other it could be another club's,
     *      whose date would outlast every later sweep (ADR 0010).
     *
-    * If the list can't be read, short of an outage, the next refresh tries again.
+    * Reading the list is recorded too, so that a club with no date is known never to have started a match. If the list
+    * can't be read, short of an outage, the next refresh tries again.
     */
   private def refreshLatestMatchAt(
     client: ChessComClient,
@@ -254,6 +254,8 @@ object ClubDataApp {
               .map(_.flatten)
             combined = List(club.latestMatchAt, dbLatest, matchesOption.flatMap(_.latestStart)).flatten.maxOption
             _ <- ZIO.whenDiscard(combined != club.latestMatchAt)(Club.updateLatestMatchAt(club.clubId, combined))
+            // After the date: a club stamped without the date just read would pass for one that never played.
+            _ <- ZIO.whenDiscard(matchesOption.isDefined)(Club.updateMatchesReadAt(club.clubId, now))
             _ <- ZIO.foreachDiscard(apiClubOption.zip(matchesOption)) { case (apiClub, matches) =>
               RefHelpers.storeClubRefIfMissing(client, apiClub, matches)
             }

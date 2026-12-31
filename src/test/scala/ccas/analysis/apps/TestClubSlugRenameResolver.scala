@@ -68,8 +68,8 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
   // A club local history knows by `former-f`, now called `current-f`: only `club_name` can derive a hint for it.
   private val formerId = ClubId(901_010)
   private val renamedAway = for {
-    _ <- Club.upsert(Club(formerId, t0, ClubSlug("former-f"), "Former", None, None, None))
-    _ <- Club.upsert(Club(formerId, t0, ClubSlug("current-f"), "Former", None, None, None))
+    _ <- Club.upsert(Club(formerId, t0, ClubSlug("former-f"), "Former", None, None, None, None))
+    _ <- Club.upsert(Club(formerId, t0, ClubSlug("current-f"), "Former", None, None, None, None))
   } yield ()
 
   private def formerNameRecoversToItsClub =
@@ -106,9 +106,9 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
         "club/fresh-n"             -> apiClubJson(ClubId.unwrap(namelessId), "fresh-n")
       )
       for {
-        _       <- Club.upsert(Club(namelessId, t0, ClubSlug("former-n"), "Nameless", None, None, None))
-        _       <- Club.upsert(Club(namelessId, t0, ClubSlug("taken-n"), "Nameless", None, None, None))
-        _       <- Club.upsert(Club(ClubId(901_021), t0, ClubSlug("taken-n"), "Taker", None, None, None))
+        _       <- Club.upsert(Club(namelessId, t0, ClubSlug("former-n"), "Nameless", None, None, None, None))
+        _       <- Club.upsert(Club(namelessId, t0, ClubSlug("taken-n"), "Nameless", None, None, None, None))
+        _       <- Club.upsert(Club(ClubId(901_021), t0, ClubSlug("taken-n"), "Taker", None, None, None, None))
         _       <- insertPlayer(adminPid, adminName)
         _       <- insertAdmin(namelessId, adminPid)
         client  <- fakeChessComClient(responses)
@@ -129,7 +129,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
     val clubId = ClubId(901_001)
     val slug   = ClubSlug("locally-known")
     for {
-      _ <- Club.upsert(Club(clubId, t0, slug, "Local", None, None, None))
+      _ <- Club.upsert(Club(clubId, t0, slug, "Local", None, None, None, None))
       // No HTTP routes registered — any API call would 404.
       client <- fakeChessComClient(Map.empty)
       result <- ClubSlugRenameResolver.resolveOrFetch(client, slug)
@@ -170,7 +170,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
         s"club/${freshSlug.value}" -> apiClubJson(ClubId.unwrap(clubId), freshSlug.value)
       )
       for {
-        _       <- Club.upsert(Club(clubId, t0, staleSlug, "Old Name", None, None, None))
+        _       <- Club.upsert(Club(clubId, t0, staleSlug, "Old Name", None, None, None, None))
         _       <- insertPlayer(adminPid, adminName)
         _       <- insertAdmin(clubId, adminPid)
         client  <- fakeChessComClient(responses)
@@ -195,7 +195,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
         s"club/${otherSlug.value}" -> apiClubJson(ClubId.unwrap(ClubId(999_999)), otherSlug.value)
       )
       for {
-        _      <- Club.upsert(Club(clubId, t0, staleSlug, "Stale", None, None, None))
+        _      <- Club.upsert(Club(clubId, t0, staleSlug, "Stale", None, None, None, None))
         _      <- insertPlayer(adminPid, adminName)
         _      <- insertAdmin(clubId, adminPid)
         client <- fakeChessComClient(responses)
@@ -209,7 +209,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
       val staleSlug = ClubSlug("tier-c-empty-admins")
       // No routes — any HTTP call would 404, proving the tier didn't fan out.
       for {
-        _      <- Club.upsert(Club(clubId, t0, staleSlug, "No Admins", None, None, None))
+        _      <- Club.upsert(Club(clubId, t0, staleSlug, "No Admins", None, None, None, None))
         client <- fakeChessComClient(Map.empty)
         result <- ClubSlugRenameResolver.resolveAndPersist(client, staleSlug, Some(clubId))
       } yield assertTrue(result.isEmpty)
@@ -232,7 +232,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
         s"club/${freshSlug.value}" -> apiClubJson(ClubId.unwrap(clubId), freshSlug.value)
       )
       for {
-        _      <- Club.upsert(Club(clubId, t0, staleSlug, "TS Test", None, None, None))
+        _      <- Club.upsert(Club(clubId, t0, staleSlug, "TS Test", None, None, None, None))
         _      <- insertPlayer(namelessPid, lostName)
         _      <- insertPlayer(takerPid, lostName)
         _      <- insertPlayer(livePid, livename)
@@ -262,7 +262,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
         s"club/${freshSlug.value}" -> apiClubJson(ClubId.unwrap(clubId), freshSlug.value)
       )
       for {
-        _              <- Club.upsert(Club(clubId, t0, staleSlug, "Closed Admin Test", None, None, None))
+        _              <- Club.upsert(Club(clubId, t0, staleSlug, "Closed Admin Test", None, None, None, None))
         _              <- insertClosedPlayer(closedPid, closedName)
         _              <- insertPlayer(livePid, liveName)
         _              <- insertAdmin(clubId, closedPid)
@@ -296,8 +296,8 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
         s"club/${freshSlug.value}" -> apiClubJson(ClubId.unwrap(targetClubId), freshSlug.value)
       )
       for {
-        _      <- Club.upsert(Club(targetClubId, t0, staleSlug, "Stale", None, None, None))
-        _      <- Club.upsert(Club(knownClubId, t0, knownSlug, "Known", None, None, None))
+        _      <- Club.upsert(Club(targetClubId, t0, staleSlug, "Stale", None, None, None, None))
+        _      <- Club.upsert(Club(knownClubId, t0, knownSlug, "Known", None, None, None, None))
         _      <- insertPlayer(adminPid, adminName)
         _      <- insertAdmin(targetClubId, adminPid)
         client <- fakeChessComClient(responses)
@@ -310,7 +310,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
     test("Tier C: the club's new name is found though another job records it during the look-up") {
       val clubId              = ClubId(901_020)
       val adminId             = PlayerId(901_021)
-      def named(slug: String) = Club(clubId, t0, ClubSlug(slug), "Swapped", None, None, None)
+      def named(slug: String) = Club(clubId, t0, ClubSlug(slug), "Swapped", None, None, None, None)
       for {
         pgClient <- ZIO.service[PostgresClient]
         _        <- Club.upsert(named("before-swap"))
@@ -345,7 +345,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
         s"club/${freshSlug.value}" -> apiClubJson(ClubId.unwrap(clubId), freshSlug.value)
       )
       for {
-        _ <- Club.upsert(Club(clubId, t0, staleSlug, "Stale", None, None, None))
+        _ <- Club.upsert(Club(clubId, t0, staleSlug, "Stale", None, None, None, None))
         _ <- insertPlayer(gonePid, goneName)
         _ <- insertPlayer(livePid, liveName)
         _ <- insertAdmin(clubId, gonePid)
@@ -370,7 +370,7 @@ object TestClubSlugRenameResolver extends ZIOSpecDefault {
   // since its answer to absence is to move on quietly (ADR 0019).
   private def slugFromMatchRefRejectsABoardNamingNoClub =
     test("slugFromMatchRef fails when the board's team URL names no club") {
-      val club    = Club(ClubId(240), t0, ClubSlug("board-says-nothing"), "Boardless", None, None, None)
+      val club    = Club(ClubId(240), t0, ClubSlug("board-says-nothing"), "Boardless", None, None, None, None)
       val matchId = ClubMatchId(9610)
       val matchJson = apiDailyMatchJson(
         matchId = ClubMatchId.unwrap(matchId),

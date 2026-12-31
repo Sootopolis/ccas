@@ -1,4 +1,4 @@
-schema version 2
+schema version 3
 
 api_fetch_failure
   failure_id bigint NOT NULL DEFAULT nextval('api_fetch_failure_failure_id_seq'::regclass)
@@ -102,6 +102,7 @@ club
   name text NOT NULL
   members_count integer
   latest_match_at timestamp with time zone
+  matches_read_at timestamp with time zone
   fetched_at timestamp with time zone
   CONSTRAINT club_pkey PRIMARY KEY (club_id)
 

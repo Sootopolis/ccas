@@ -27,7 +27,7 @@ object TestHistoryProcessingCache extends ZIOSpecDefault {
 
   private val clubId   = ClubId(720)
   private val clubSlug = ClubSlug("cache-test-club")
-  private val club     = Club(clubId, t0, clubSlug, "Cache Test Club", None, None, None)
+  private val club     = Club(clubId, t0, clubSlug, "Cache Test Club", None, None, None, None)
   private val matchId  = ClubMatchId(9001)
 
   private def runWave(ctx: ProcessingContext): RIO[PostgresClient, RunStats] =

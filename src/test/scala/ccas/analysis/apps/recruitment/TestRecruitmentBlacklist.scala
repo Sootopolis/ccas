@@ -22,7 +22,7 @@ object TestRecruitmentBlacklist extends ZIOSpecDefault {
 
   // The app takes a club already resolved, so the club row exists before anything is blacklisted against it.
   private val seedBlacklistClub =
-    Club.upsert(Club(blacklistClubId, Times.t0, blacklistClubSlug, "Blacklist Club", None, None, None))
+    Club.upsert(Club(blacklistClubId, Times.t0, blacklistClubSlug, "Blacklist Club", None, None, None, None))
 
   override def spec: Spec[Any, Throwable] = suite("TestRecruitmentBlacklist")(
     suiteBlacklist @@ TestAspect.withLiveClock,

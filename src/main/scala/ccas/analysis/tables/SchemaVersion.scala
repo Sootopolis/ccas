@@ -18,7 +18,7 @@ object SchemaVersion {
     * this build needs and a boot doesn't make itself: a column, constraint or index changed or dropped, corrected rows
     * the code relies on. A new table, or an index under a new name, needs no raise: a boot creates it.
     */
-  val Current: Int = 2
+  val Current: Int = 3
 
   /** The database isn't at [[Current]]. The message is for the operator, and says what to do. */
   final class Mismatch(message: String) extends Exception(message)

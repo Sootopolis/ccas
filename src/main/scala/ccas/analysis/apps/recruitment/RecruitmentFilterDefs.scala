@@ -249,11 +249,10 @@ private[recruitment] object RecruitmentFilterDefs {
           .orElseFail(
             new IllegalStateException("CheckAdminOfDiscoveredClub should only run when avoidAdminMinClubSize is set")
           )
-        cutoff = env.run.now.minus(ClubAdmin.MaxInactivity)
         // foldLeft short-circuits via the boolean accumulator: once rejected, no further API work.
         rejected <- ZIO.foldLeft(playerClubs.clubs)(false) { (rejected, playerClub) =>
           if (rejected) ZIO.succeed(true)
-          else evaluateClub(env.run, playerClub.clubName, Candidate(apiPlayer, env.candidate.username), min, cutoff)
+          else evaluateClub(env.run, playerClub.clubName, Candidate(apiPlayer, env.candidate.username), min)
         }
       } yield FilterResult(Option.when(rejected)(AdminOfDiscoveredClub), env.candidate)
 
@@ -261,8 +260,7 @@ private[recruitment] object RecruitmentFilterDefs {
       run: RunContext,
       slug: ClubSlug,
       candidate: Candidate,
-      min: Int,
-      cutoff: Instant
+      min: Int
     ): RIO[PostgresClient, Boolean] =
       for {
         failed <- run.failedAdminSlugs.get.map(_.contains(slug))
@@ -283,8 +281,8 @@ private[recruitment] object RecruitmentFilterDefs {
             if (failed) ZIO.succeed(false)
             else {
               (existingClubOption, storedAdmins.nonEmpty) match {
-                case (Some(club), true) => ZIO.succeed(isStoredAdmin(club, storedAdmins, candidate, min, cutoff))
-                case _                  => fetchEvaluatePersist(run, slug, existingClubOption, candidate, min, cutoff)
+                case (Some(club), true) => ZIO.succeed(isStoredAdmin(club, storedAdmins, candidate, min, run.now))
+                case _                  => fetchEvaluatePersist(run, slug, existingClubOption, candidate, min)
               }
             }
         }
@@ -299,9 +297,9 @@ private[recruitment] object RecruitmentFilterDefs {
       storedAdmins: Set[PlayerId],
       candidate: Candidate,
       min: Int,
-      cutoff: Instant
+      now: Instant
     ): Boolean = {
-      val gateOk = passesGate(club.membersCount.getOrElse(0), storedAdmins.size, club.latestMatchAt, min, cutoff)
+      val gateOk = passesGate(club.membersCount.getOrElse(0), storedAdmins.size, club.isActive(now), min)
       gateOk && storedAdmins.contains(candidate.profile.playerId)
     }
 
@@ -310,8 +308,7 @@ private[recruitment] object RecruitmentFilterDefs {
       slug: ClubSlug,
       existingClubOption: Option[Club],
       candidate: Candidate,
-      min: Int,
-      cutoff: Instant
+      min: Int
     ): RIO[PostgresClient, Boolean] =
       // With no club holding the slug now, the resolver can derive a hint only from a club that held it before
       // (`deriveHint`). Every tier needs one, so for a slug never seen the wrap is a no-op until a later run has
@@ -325,7 +322,7 @@ private[recruitment] object RecruitmentFilterDefs {
           error =>
             run.failedAdminSlugs.update(_ + slug) *>
               ZIO.logInfo(s"Admin late-check failed for $slug: ${error.safeMessage}").as(false),
-          apiClub => storeAndCheck(run, slug, existingClubOption, apiClub, candidate, min, cutoff)
+          apiClub => storeAndCheck(run, slug, existingClubOption, apiClub, candidate, min)
         )
 
     /** Gates the club fetched, as we hold it, remembers its list for the run, stores the club, and its admins if it
@@ -338,8 +335,7 @@ private[recruitment] object RecruitmentFilterDefs {
       existingClubOption: Option[Club],
       apiClub: ApiClub,
       candidate: Candidate,
-      min: Int,
-      cutoff: Instant
+      min: Int
     ): RIO[PostgresClient, Boolean] = {
       // The slug's holder holds no admins, or they would have been checked, but a rename, or the slug passing to
       // another club, can fetch a club we hold under another name.
@@ -351,14 +347,9 @@ private[recruitment] object RecruitmentFilterDefs {
         heldAdmins <-
           if (heldAsFetched) { ZIO.succeed(Set.empty[PlayerId]) }
           else { ClubAdmin.selectPlayerIdsByClub(apiClub.clubId) }
-        // Activity goes by our latest_match_at, not apiClub.lastActivity, which active clubs can report years old.
-        qualifies = passesGate(
-          apiClub.membersCount,
-          apiClub.admin.size,
-          heldClubOption.flatMap(_.latestMatchAt),
-          min,
-          cutoff
-        )
+        // Activity goes by the club as we hold it, not apiClub.lastActivity, which active clubs can report years old.
+        active    = heldClubOption.getOrElse(Club.fromApi(apiClub)).isActive(run.now)
+        qualifies = passesGate(apiClub.membersCount, apiClub.admin.size, active, min)
         resolved <- Promise.make[Nothing, Option[AdminResolution]]
         fetched = FetchedAdminClub(qualifies, apiClub.adminUsernames, resolved)
         // Remembered, under the slug asked for and by its id, before any of its admins are stored, as `evaluateClub`
@@ -465,20 +456,11 @@ private[recruitment] object RecruitmentFilterDefs {
       val empty: FetchedAdminClubs = FetchedAdminClubs(Map.empty, Map.empty)
     }
 
-    /** Mirrors the SQL gate from `ClubAdmin.selectPlayerIdsForSizableClubs` so the in-filter check stays consistent
-      * with the run-start early prune: a club qualifies when it has at least `min` members, was active within
-      * `MaxInactivity` (NULL `latestMatchAt` is treated as active, as there), and
-      * isn't over-administered.
+    /** The gate of `ClubAdmin.selectPlayerIdsForSizableClubs`, applied here too so that the in-filter check agrees with
+      * the run-start early prune. `active` is [[Club.isActive]].
       */
-    private def passesGate(
-      membersCount: Int,
-      adminCount: Int,
-      latestMatchAt: Option[Instant],
-      min: Int,
-      cutoff: Instant
-    ): Boolean = {
+    private def passesGate(membersCount: Int, adminCount: Int, active: Boolean, min: Int): Boolean = {
       val sizable      = membersCount >= min
-      val active       = latestMatchAt.forall(_.isAfter(cutoff))
       val adminRatioOk = membersCount > 0 && adminCount.toDouble / membersCount < ClubAdmin.MaxAdminRatio
       sizable && active && adminRatioOk
     }

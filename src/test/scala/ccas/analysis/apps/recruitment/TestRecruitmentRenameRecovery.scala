@@ -533,7 +533,7 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
         _ <- seedDb
         // DB still believes the stale slug — so deriveHint, resolving it locally, finds clubId.
         _ <- Club.upsert(
-          Club(staleClubId, Instant.parse("2020-01-01T00:00:00Z"), staleSlug, "Renamed", Some(5), None, None)
+          Club(staleClubId, Instant.parse("2020-01-01T00:00:00Z"), staleSlug, "Renamed", Some(5), None, None, None)
         )
         // ClubMatchRef seeds Tier B's match-endpoint trick.
         _ <- ClubMatch.upsert(

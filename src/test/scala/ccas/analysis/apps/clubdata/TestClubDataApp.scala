@@ -76,7 +76,7 @@ object TestClubDataApp extends ZIOSpecDefault {
     withExplicitRef: Boolean
   ): ZIO[PostgresClient, Throwable, Unit] =
     for {
-      _ <- Club.upsert(Club(clubId, seedCreated, slug, "Stale Club", None, None, None))
+      _ <- Club.upsert(Club(clubId, seedCreated, slug, "Stale Club", None, None, None, None))
       _ <- ZIO.whenDiscard(withInferredRef) {
         ClubMatch.upsert(
           ClubMatch(
@@ -346,7 +346,7 @@ object TestClubDataApp extends ZIOSpecDefault {
       for {
         _      <- clearTables
         _      <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = true, withExplicitRef = false)
-        _      <- Club.upsert(Club(takerId, seedCreated, oldSlug, "Taker Club", None, None, None))
+        _      <- Club.upsert(Club(takerId, seedCreated, oldSlug, "Taker Club", None, None, None, None))
         client <- fakeClient(responses)
         result <- runRefresh(client)
         recovered <- Club.selectId(stuckClubId)
@@ -418,7 +418,7 @@ object TestClubDataApp extends ZIOSpecDefault {
       for {
         _      <- clearTables
         _      <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = false, withExplicitRef = false)
-        _      <- Club.upsert(Club(takerId, seedCreated, oldSlug, "Taker Club", None, None, None))
+        _      <- Club.upsert(Club(takerId, seedCreated, oldSlug, "Taker Club", None, None, None, None))
         client <- fakeClient(responses)
         result <- runRefresh(client)
         stuck  <- Club.selectId(stuckClubId)
@@ -451,6 +451,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         _ <- clearTables
         _ <- seedStaleClub(clubId = stuckClubId, slug = oldSlug, withInferredRef = false, withExplicitRef = false)
         _ <- Club.updateLatestMatchAt(stuckClubId, Some(seedMatchStart))
+        _ <- Club.updateMatchesReadAt(stuckClubId, seedMatchFetched)
         client <- fakeClient(
           responses = responses,
           matchesFailure = Some((Status.InternalServerError, "<html>421</html>"))
@@ -463,6 +464,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         result.clubsNotFound == 0,
         updated.exists(_.fetchedAt.isDefined),
         updated.exists(_.latestMatchAt.contains(seedMatchStart)),
+        updated.exists(_.matchesReadAt.contains(seedMatchFetched)),
         logged.exists(_.startsWith(s"Match fetch failed for ${oldSlug.value}"))
       )
     },
@@ -534,6 +536,8 @@ object TestClubDataApp extends ZIOSpecDefault {
       updated <- Club.selectId(stuckClubId)
     } yield updated
 
+  private def readWithNoDate(club: Club): Boolean = club.matchesReadAt.isDefined && club.latestMatchAt.isEmpty
+
   private def suiteLatestMatchDate = suite("the date of a club's latest match")(
     test("a match list another job cached first still dates the club, and gives it a match ref") {
       val matchId = ClubMatchId.unwrap(refMatchId)
@@ -567,9 +571,24 @@ object TestClubDataApp extends ZIOSpecDefault {
       sweptWith(list)(_ => ZIO.unit)
         .map(updated => assertTrue(updated.exists(_.latestMatchAt.contains(TestTimes.t1))))
     },
-    test("a club whose only match is in registration has no date") {
+    test("a club whose only match is in registration has no date, and its match list is recorded as read") {
       sweptWith(apiClubMatchesJson(registeredIds = List(registeredUrl)))(_ => ZIO.unit)
-        .map(updated => assertTrue(updated.exists(club => club.fetchedAt.isDefined && club.latestMatchAt.isEmpty)))
+        .map(updated => assertTrue(updated.exists(readWithNoDate)))
+    },
+    test("a club whose match list is empty is recorded as read, with no date") {
+      sweptWith(emptyClubMatchesJson)(_ => ZIO.unit).map(updated => assertTrue(updated.exists(readWithNoDate)))
+    },
+    test("a match list reported missing is not recorded as read") {
+      for {
+        _ <- clearTables
+        _ <- seedClub(stuckClubId, oldSlug)
+        client <- fakeClient(
+          responses = Map(profileOf(stuckClubId, oldSlug)),
+          matchesFailure = Some((Status.NotFound, reportedNotFoundBody))
+        )
+        _       <- runRefresh(client)
+        updated <- Club.selectId(stuckClubId)
+      } yield assertTrue(updated.exists(club => club.fetchedAt.isDefined && club.matchesReadAt.isEmpty))
     }
   )
 
@@ -614,6 +633,7 @@ object TestClubDataApp extends ZIOSpecDefault {
         holder <- ClubName.selectCurrentHolder(oldSlug)
       } yield assertTrue(
         club.exists(_.latestMatchAt.isEmpty),
+        club.exists(_.matchesReadAt.isEmpty),
         ref.isEmpty,
         holder.exists(_.clubId == otherClubId)
       )
@@ -992,7 +1012,7 @@ object TestClubDataApp extends ZIOSpecDefault {
   private val serverError = (Status.InternalServerError, """{"message": "Internal Server Error"}""")
 
   private def seedAdminClub: RIO[PostgresClient, Unit] =
-    Club.upsert(Club(adminClubId, seedCreated, adminClubSlug, "Admin Club", None, None, None)).unit
+    Club.upsert(Club(adminClubId, seedCreated, adminClubSlug, "Admin Club", None, None, None, None)).unit
 
   /** bob, who held bob and now holds robert. */
   private val seedBobNowRobert =

@@ -18,6 +18,7 @@ object TestClubSql extends ZIOSpecDefault {
     testClubSelectId,
     testClubSelect,
     testClubMembersCount,
+    testClubUpsertKeepsMatchesReadAt,
     testMemberInsertBatch,
     testMemberSelect,
     testMemberUpdateBatch,
@@ -29,6 +30,10 @@ object TestClubSql extends ZIOSpecDefault {
     testClubAdminDeleteByClub,
     testClubAdminSelectPlayerIdsForSizableClubs,
     testClubAdminActiveForAYear,
+    testNeverPlayedActiveForAYear,
+    testUnreadMatchListCountsAsActive,
+    testBothFormsOfTheActivityRuleAgree,
+    testClubWithNoMembersIsPassedOver,
     testClubAdminReplaceForClub,
     testAnEndedRowSaysWhenLastKnownIn,
     testOverlappingRowsAreRefused,
@@ -48,8 +53,8 @@ object TestClubSql extends ZIOSpecDefault {
     val t3: Instant = t0.plus(Duration.ofDays(3))
   }
 
-  private val clubA = Club(ClubId(200), Times.t0, ClubSlug("club-a"), "Club A", None, None, None)
-  private val clubB = Club(ClubId(201), Times.t0, ClubSlug("club-b"), "Club B", None, None, None)
+  private val clubA = Club(ClubId(200), Times.t0, ClubSlug("club-a"), "Club A", None, None, None, None)
+  private val clubB = Club(ClubId(201), Times.t0, ClubSlug("club-b"), "Club B", None, None, None, None)
 
   private val player0 = Player(PlayerId(10), Times.t0, Username("p0"), Active, None, Times.t1)
   private val player1 = Player(PlayerId(11), Times.t0, Username("p1"), Active, None, Times.t1)
@@ -183,8 +188,8 @@ object TestClubSql extends ZIOSpecDefault {
   private def testTwoClubsMayHoldOneSlug =
     test("two clubs may hold one slug in `club`, and `club_name` still names a single current holder") {
       val slug    = ClubSlug("shared-slug")
-      val former  = Club(ClubId(230), Times.t0, slug, "Former Holder", None, None, None)
-      val current = Club(ClubId(231), Times.t0, slug, "Current Holder", None, None, None)
+      val former  = Club(ClubId(230), Times.t0, slug, "Former Holder", None, None, None, None)
+      val current = Club(ClubId(231), Times.t0, slug, "Current Holder", None, None, None, None)
       for {
         _            <- Club.upsert(former)
         _            <- Club.upsert(current)
@@ -213,6 +218,15 @@ object TestClubSql extends ZIOSpecDefault {
       preserved.get.name == "Renamed",
       preserved.get.latestMatchAt.contains(Times.t1)
     )
+  }
+
+  private def testClubUpsertKeepsMatchesReadAt = test("upsert keeps when the match list was read") {
+    for {
+      _      <- Club.upsert(clubA)
+      _      <- Club.updateMatchesReadAt(clubA.clubId, Times.t2)
+      _      <- Club.upsert(clubA)
+      result <- Club.selectId(clubA.clubId)
+    } yield assertTrue(result.exists(_.matchesReadAt.contains(Times.t2)))
   }
 
   // --- ClubAdmin tests ---
@@ -274,21 +288,84 @@ object TestClubSql extends ZIOSpecDefault {
       )
     }
 
+  /** Whether a run at `now` leaves out the admin of `club`, stored as given. No other club has an admin meanwhile. */
+  private def leavesOutItsAdmin(club: Club, now: Instant): ZIO[PostgresClient, Throwable, Boolean] =
+    for {
+      _        <- Player.insertIfNew(player0)
+      _        <- Club.upsert(club)
+      _        <- ClubAdmin.addForClub(club.clubId, Set(player0.playerId))
+      excluded <- ClubAdmin.selectPlayerIdsForSizableClubs(1000, now)
+      _        <- ClubAdmin.deleteByClub(club.clubId)
+    } yield excluded == Set(player0.playerId)
+
+  private def sizableClub(
+    id: Long,
+    founded: Instant,
+    latestMatchAt: Option[Instant],
+    matchesReadAt: Option[Instant]
+  ): Club =
+    Club(ClubId(id), founded, ClubSlug(s"sizable-$id"), s"Sizable $id", Some(1234), latestMatchAt, matchesReadAt, None)
+
   private def testClubAdminActiveForAYear =
     test(
       "selectPlayerIdsForSizableClubs counts a club active for a year after its latest match, as of the instant given"
     ) {
-      val lastMatch = Times.t0
-      val yearOn    = lastMatch.plus(ClubAdmin.MaxInactivity)
+      val yearOn = Times.t1.plus(Club.MaxInactivity)
+      val played = sizableClub(242, founded = Times.t0, latestMatchAt = Some(Times.t1), matchesReadAt = None)
       for {
-        _      <- Player.insertIfNew(player0)
-        _      <- Club.upsert(clubA.copy(membersCount = Some(1234)))
-        _      <- Club.updateLatestMatchAt(clubA.clubId, Some(lastMatch))
-        _      <- ClubAdmin.addForClub(clubA.clubId, Set(player0.playerId))
-        within <- ClubAdmin.selectPlayerIdsForSizableClubs(1000, yearOn.minusSeconds(1))
-        after  <- ClubAdmin.selectPlayerIdsForSizableClubs(1000, yearOn.plusSeconds(1))
-        _      <- ClubAdmin.deleteByClub(clubA.clubId)
-      } yield assertTrue(within == Set(player0.playerId), after.isEmpty)
+        within <- leavesOutItsAdmin(played, yearOn.minusSeconds(1))
+        after  <- leavesOutItsAdmin(played, yearOn.plusSeconds(1))
+      } yield assertTrue(within, !after)
+    }
+
+  private def testNeverPlayedActiveForAYear =
+    test(
+      "selectPlayerIdsForSizableClubs counts a club that has never started a match active for a year after it was " +
+        "founded"
+    ) {
+      val yearOn      = Times.t0.plus(Club.MaxInactivity)
+      val neverPlayed = sizableClub(240, founded = Times.t0, latestMatchAt = None, matchesReadAt = Some(Times.t1))
+      for {
+        within <- leavesOutItsAdmin(neverPlayed, yearOn.minusSeconds(1))
+        after  <- leavesOutItsAdmin(neverPlayed, yearOn.plusSeconds(1))
+      } yield assertTrue(within, !after)
+    }
+
+  private def testUnreadMatchListCountsAsActive =
+    test("selectPlayerIdsForSizableClubs counts a club with no match date active while its match list is unread") {
+      val unread = sizableClub(241, founded = Times.t0, latestMatchAt = None, matchesReadAt = None)
+      leavesOutItsAdmin(unread, Times.t0.plus(Club.MaxInactivity.multipliedBy(5))).map(assertTrue(_))
+    }
+
+  private def testBothFormsOfTheActivityRuleAgree =
+    test("isActive and the SQL gate agree for every mix of match date, list read and founding") {
+      val now    = Times.t3
+      val cutoff = now.minus(Club.MaxInactivity)
+      val dates  = List(cutoff.minusSeconds(1), cutoff, cutoff.plusSeconds(1))
+      val mixes =
+        for {
+          founded       <- dates
+          latestMatchAt <- None :: dates.map(Some(_))
+          matchesReadAt <- List(None, Some(Times.t0))
+        } yield (id: Long) => sizableClub(id, founded, latestMatchAt, matchesReadAt)
+      val clubs = mixes.zipWithIndex.map((clubWithId, i) => clubWithId(250L + i))
+      for {
+        inSql <- ZIO.foreach(clubs)(leavesOutItsAdmin(_, now))
+        disagreed = clubs.zip(inSql).filter((club, active) => active != club.isActive(now))
+      } yield assertTrue(disagreed.isEmpty, inSql.toSet == Set(true, false))
+    }
+
+  private def testClubWithNoMembersIsPassedOver =
+    test("selectPlayerIdsForSizableClubs passes over a club with no members, even with a minimum of 0") {
+      val empty = sizableClub(243, founded = Times.t0, latestMatchAt = Some(Times.t1), matchesReadAt = None)
+        .copy(membersCount = Some(0))
+      for {
+        _        <- Player.insertIfNew(player0)
+        _        <- Club.upsert(empty)
+        _        <- ClubAdmin.addForClub(empty.clubId, Set(player0.playerId))
+        excluded <- ClubAdmin.selectPlayerIdsForSizableClubs(minMembersCount = 0, Times.t2)
+        _        <- ClubAdmin.deleteByClub(empty.clubId)
+      } yield assertTrue(excluded.isEmpty)
     }
 
   private def testClubAdminReplaceForClub = test("replaceForClub atomically replaces admin set") {
