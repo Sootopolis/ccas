@@ -529,11 +529,12 @@ object TestRecruitmentRenameRecovery extends ZIOSpecDefault {
         s"club/${freshSlug.value}/members" -> apiClubMembersJson(List(("memberA", 0L), ("memberB", 0L))),
         s"match/8001"                      -> matchJson
       )
+      val founded = Instant.parse("2020-01-01T00:00:00Z")
       for {
         _ <- seedDb
         // DB still believes the stale slug — so deriveHint, resolving it locally, finds clubId.
         _ <- Club.upsert(
-          Club(staleClubId, Instant.parse("2020-01-01T00:00:00Z"), staleSlug, "Renamed", Some(5), None, None, None)
+          bareClub(staleClubId, founded, staleSlug, "Renamed").copy(membersCount = Some(5))
         )
         // ClubMatchRef seeds Tier B's match-endpoint trick.
         _ <- ClubMatch.upsert(

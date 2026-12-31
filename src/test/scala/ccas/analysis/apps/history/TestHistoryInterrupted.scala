@@ -9,7 +9,7 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.TestTimes
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiClubMembersJson}
-import ccas.analysis.tables.{Club, Tables}
+import ccas.analysis.tables.{bareClub, Club, Tables}
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.TestChessComClientSupport
@@ -41,7 +41,7 @@ object TestHistoryInterrupted extends ZIOSpecDefault {
           }
         )
         client <- TestChessComClientSupport.fakeClient(routes)
-        _      <- Club.upsert(Club(clubId, TestTimes.t0, slug, "Interrupted", None, None, None, None))
+        _      <- Club.upsert(bareClub(clubId, TestTimes.t0, slug, "Interrupted"))
         fiber <- HistoryTestSupport.plainRun(slug)
           .provideSomeLayer[ProgressDisplay & PostgresClient](ZLayer.succeed(client))
           .fork

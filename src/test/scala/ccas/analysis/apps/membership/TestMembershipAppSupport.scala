@@ -17,6 +17,7 @@ import ccas.analysis.apps.membership.MembershipChange.{
 import ccas.analysis.apps.membership.MembershipClassify.{PhaseBResult, PhaseCResult}
 import ccas.analysis.apps.membership.MembershipReport.ReportResult
 import ccas.analysis.tables.{
+  bareClub,
   CandidateOutcome,
   Club,
   ClubMember,
@@ -47,12 +48,12 @@ object TestMembershipAppSupport {
   val pid5 = PlayerId(105)
 
   val clubId = ClubId(500)
-  val club   = Club(clubId, TestTimes.t0, ClubSlug("test-club"), "Test Club", None, None, None, None)
+  val club   = bareClub(clubId, TestTimes.t0, ClubSlug("test-club"), "Test Club")
 
   val namedClub = NamedClub(clubId, club.slug)
 
   val otherClubId = ClubId(501)
-  val otherClub   = Club(otherClubId, TestTimes.t0, ClubSlug("other-club"), "Other Club", None, None, None, None)
+  val otherClub   = bareClub(otherClubId, TestTimes.t0, ClubSlug("other-club"), "Other Club")
 
   // --- Helpers ---
 

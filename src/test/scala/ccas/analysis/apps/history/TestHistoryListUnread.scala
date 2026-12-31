@@ -9,7 +9,7 @@ import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault, ZTestLogger}
 
 import ccas.analysis.apps.TestTimes.t0
 import ccas.analysis.apps.recruitment.RecruitmentTestSupport.{apiClubJson, apiClubMembersJson, apiDailyMatchJson}
-import ccas.analysis.tables.{Club, ClubMatch, Tables}
+import ccas.analysis.tables.{bareClub, Club, ClubMatch, Tables}
 import ccas.api.misc.enums.{ClubMatchStatus, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug}
 import ccas.utils.ProgressDisplay
@@ -20,9 +20,9 @@ import ccas.utils.sql.PostgresClient.connectZIO
 /** A completed History job is taken to have read every match, so one that couldn't list them must not be (#646). */
 object TestHistoryListUnread extends ZIOSpecDefault {
 
-  private val club = Club(ClubId(911_200), t0, ClubSlug("history-list-unread"), "List unread", None, None, None, None)
+  private val club = bareClub(ClubId(911_200), t0, ClubSlug("history-list-unread"), "List unread")
   private val opponent =
-    Club(ClubId(911_201), t0, ClubSlug("history-list-opponent"), "Opponent", None, None, None, None)
+    bareClub(ClubId(911_201), t0, ClubSlug("history-list-opponent"), "Opponent")
 
   private val running = ClubMatch(
     matchId = ClubMatchId(911_202L),

@@ -572,8 +572,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     )
     val criteria = makeCriteria(excludeClubs = List(bannedClubId))
     for {
-      _ <- seedDb
-      _ <- Club.upsert(Club(bannedClubId, Times.t0, ClubSlug("banned-club"), "Banned Club", None, None, None, None))
+      _          <- seedDb
+      _          <- Club.upsert(bareClub(bannedClubId, Times.t0, ClubSlug("banned-club"), "Banned Club"))
       criteriaId <- seedCriteria(criteria)
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
@@ -897,7 +897,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
         _ <- seedDb
         // Seed a sizable club and make alice an admin of it
         _ <- Club.upsert(
-          Club(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club", Some(500), None, None, None)
+          bareClub(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club").copy(membersCount = Some(500))
         )
         _          <- seedPlayer(pid0)
         _          <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
@@ -915,9 +915,11 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _ <- seedDb
       // Seed a small club and make alice an admin of it
-      _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("small-club"), "Small Club", Some(50), None, None, None))
-      _ <- seedPlayer(pid0)
-      _ <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
+      _ <- Club.upsert(
+        bareClub(sizableClubId, Times.t0, ClubSlug("small-club"), "Small Club").copy(membersCount = Some(50))
+      )
+      _          <- seedPlayer(pid0)
+      _          <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
       criteriaId <- seedCriteria(criteria)
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
@@ -1270,7 +1272,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     )
     for {
       _ <- ZIO.foreachDiscard(names) { name =>
-        Club.upsert(Club(sizableClubId, Times.t0, ClubSlug(name), "Renamed", Some(400), None, None, None))
+        Club.upsert(bareClub(sizableClubId, Times.t0, ClubSlug(name), "Renamed").copy(membersCount = Some(400)))
       }
       _ <- Club.updateLatestMatchAt(sizableClubId, latestMatchAt)
       _ <- ClubMatch.upsert(clubMatch)
@@ -1457,15 +1459,9 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
   private def seedClubThatNeverPlayed(slug: String): RIO[PostgresClient, Unit] =
     Clock.instant.flatMap { now =>
       val founded = now.minus(Club.MaxInactivity).minusSeconds(60)
-      val club = Club(
-        sizableClubId,
-        founded,
-        ClubSlug(slug),
-        "Never Played",
+      val club = bareClub(sizableClubId, founded, ClubSlug(slug), "Never Played").copy(
         membersCount = Some(500),
-        latestMatchAt = None,
-        matchesReadAt = Some(now),
-        fetchedAt = None
+        matchesReadAt = Some(now)
       )
       Club.upsert(club).unit
     }
@@ -1554,7 +1550,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
     for {
       _ <- seedDb
-      _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("mid-club"), "Moved", Some(400), None, None, None))
+      _ <- Club.upsert(bareClub(sizableClubId, Times.t0, ClubSlug("mid-club"), "Moved").copy(membersCount = Some(400)))
       criteriaId <- seedCriteria(criteria)
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       carolDown  <- Ref.make(false)
@@ -1648,7 +1644,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       criteriaId <- seedCriteria(criteria)
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       _ <- Club.upsert(
-        Club(sizableClubId, Times.t0, ClubSlug("partly-resolved-club"), "Partly", Some(500), None, None, None)
+        bareClub(sizableClubId, Times.t0, ClubSlug("partly-resolved-club"), "Partly").copy(membersCount = Some(500))
       )
       carolDown <- Ref.make(false)
       client    <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))

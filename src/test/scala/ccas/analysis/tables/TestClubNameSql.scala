@@ -19,7 +19,7 @@ object TestClubNameSql extends ZIOSpecDefault {
   private val t0: Instant = LocalDateTime.of(2025, 6, 1, 0, 0).toInstant(ZoneOffset.UTC)
 
   private def club(id: Long, slug: String): Club =
-    Club(ClubId(id), t0, ClubSlug(slug), s"Club $id", None, None, None, None)
+    bareClub(ClubId(id), t0, ClubSlug(slug), s"Club $id")
 
   private def windows(id: Long): ZIO[PostgresClient, SQLException, List[(ClubSlug, Boolean)]] =
     ClubName.selectClub(ClubId(id)).map(_.map(n => (n.slug, n.until.isEmpty)))

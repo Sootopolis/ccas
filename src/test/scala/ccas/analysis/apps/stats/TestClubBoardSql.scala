@@ -4,7 +4,7 @@ import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.tables.{Club, ClubMatch, ClubMatchBoard, ClubMatchGame, Player, Tables}
+import ccas.analysis.tables.{bareClub, Club, ClubMatch, ClubMatchBoard, ClubMatchGame, Player, Tables}
 import ccas.api.misc.enums.*
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug, PlayerId, Username}
 import ccas.utils.sql.{FreshSchemaLayer, TestDbCleanup}
@@ -44,8 +44,8 @@ object TestClubBoardSql extends ZIOSpecDefault {
   private val matchId3  = ClubMatchId(1003L)
 
   private val seedClubs = for {
-    _ <- Club.upsert(Club(ourClubId, Times.t0, ClubSlug("our-club"), "Our Club", None, None, None, None))
-    _ <- Club.upsert(Club(oppClubId, Times.t0, ClubSlug("opp-club"), "Opponent Club", None, None, None, None))
+    _ <- Club.upsert(bareClub(ourClubId, Times.t0, ClubSlug("our-club"), "Our Club"))
+    _ <- Club.upsert(bareClub(oppClubId, Times.t0, ClubSlug("opp-club"), "Opponent Club"))
   } yield ()
 
   private val seedPlayers = for {

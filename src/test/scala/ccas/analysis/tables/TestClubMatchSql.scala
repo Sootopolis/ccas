@@ -70,8 +70,8 @@ object TestClubMatchSql extends ZIOSpecDefault {
     val t4: Instant = t0.plus(Duration.ofDays(120))
   }
 
-  private val clubA = Club(ClubId(300), Times.t0, ClubSlug("club-a"), "Club A", None, None, None, None)
-  private val clubB = Club(ClubId(301), Times.t0, ClubSlug("club-b"), "Club B", None, None, None, None)
+  private val clubA = bareClub(ClubId(300), Times.t0, ClubSlug("club-a"), "Club A")
+  private val clubB = bareClub(ClubId(301), Times.t0, ClubSlug("club-b"), "Club B")
 
   private val player0 =
     Player(PlayerId(50), Times.t0, Username("p0"), PlayerStatusCategory.Active, None, Times.t0)
@@ -317,7 +317,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
   private def testClubMatchInferClubMatchRefIsLive =
     test("inferClubMatchRef derives isLive from time_class") {
       val clubRefId = ClubId(310)
-      val clubRef   = Club(clubRefId, Times.t0, ClubSlug("club-ref-test"), "Club Ref Test", None, None, None, None)
+      val clubRef   = bareClub(clubRefId, Times.t0, ClubSlug("club-ref-test"), "Club Ref Test")
       val dailyMatch = matchFinished.copy(
         matchId = ClubMatchId(2001),
         timeClass = TimeClass.Daily,
@@ -356,7 +356,7 @@ object TestClubMatchSql extends ZIOSpecDefault {
         team2ClubIdOption = None
       )
       for {
-        _ <- Club.upsert(Club(c, Times.t0, ClubSlug("foi-club"), "FoI Club", None, None, None, None))
+        _ <- Club.upsert(bareClub(c, Times.t0, ClubSlug("foi-club"), "FoI Club"))
 
         _     <- ClubMatchRef.upsert(explicitRef)
         tier1 <- ClubMatchRef.findOrInfer(c)

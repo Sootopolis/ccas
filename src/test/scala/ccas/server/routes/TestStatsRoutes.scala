@@ -51,12 +51,12 @@ object TestStatsRoutes extends ZIOSpecDefault {
   private def seed: RIO[PostgresClient, Unit] =
     for {
       _ <- ZIO.foreachDiscard(List(club, opponent)) { c =>
-        Club.upsert(Club(c.clubId, t0, c.slug, c.slug.value, None, None, None, None))
+        Club.upsert(bareClub(c.clubId, t0, c.slug, c.slug.value))
       }
       _ <- ManagedClub.markManaged(club.clubId, t0)
       // Leaves `renamedFrom` a former name, which only `club_name` still knows.
       _ <- ZIO.foreachDiscard(List(renamedFrom, ClubSlug("renamed-to"))) { slug =>
-        Club.upsert(Club(renamedId, t0, slug, "Renamed Club", None, None, None, None))
+        Club.upsert(bareClub(renamedId, t0, slug, "Renamed Club"))
       }
       _ <- wonBoard(ClubMatchId(101L), alice, "alice", endTime = Instant.parse("2026-01-20T00:00:00Z"))
       _ <- wonBoard(ClubMatchId(102L), bob, "bob", endTime = Instant.parse("2026-03-20T00:00:00Z"))

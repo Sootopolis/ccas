@@ -270,7 +270,8 @@ object TestRecruitmentSources extends ZIOSpecDefault {
       val responses = clubResponses(names.values.toList*) ++
         names.flatMap((id, name) => candidate(id, name, statsInBand))
       val yesterday = Instant.now().minus(Duration.ofDays(1))
-      val sizable = Club(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club", Some(500), None, None, None)
+      val sizable =
+        bareClub(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club").copy(membersCount = Some(500))
       for {
         _          <- seedDb
         _          <- ZIO.foreachDiscard(names.removed(fresh))((id, name) => seedNamed(id, name))
@@ -383,7 +384,8 @@ object TestRecruitmentSources extends ZIOSpecDefault {
       val (underOldVersion, underOtherName, byOtherClub) = (PlayerId(2540), PlayerId(2541), PlayerId(2542))
       val (invitedHere, invitedElsewhere)                = (PlayerId(2543), PlayerId(2544))
       val criteria = bandCriteria.copy(daysSinceLastInvited = Some(180), daysSinceRejected = Some(30))
-      val other   = Club(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club", Some(500), None, None, None)
+      val other =
+        bareClub(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club").copy(membersCount = Some(500))
       val players = List(underOldVersion, underOtherName, byOtherClub, invitedHere, invitedElsewhere)
       for {
         _            <- seedDb

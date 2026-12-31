@@ -7,7 +7,7 @@ import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
 import ccas.analysis.apps.history.HistoryUtils.{ProcessingContext, RunStats}
-import ccas.analysis.tables.{Club, HistoryPendingMatch, Tables}
+import ccas.analysis.tables.{bareClub, Club, HistoryPendingMatch, Tables}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug}
 import ccas.utils.ProgressDisplay
 import ccas.utils.client.TestChessComClientSupport
@@ -27,7 +27,7 @@ object TestHistoryProcessingCache extends ZIOSpecDefault {
 
   private val clubId   = ClubId(720)
   private val clubSlug = ClubSlug("cache-test-club")
-  private val club     = Club(clubId, t0, clubSlug, "Cache Test Club", None, None, None, None)
+  private val club     = bareClub(clubId, t0, clubSlug, "Cache Test Club")
   private val matchId  = ClubMatchId(9001)
 
   private def runWave(ctx: ProcessingContext): RIO[PostgresClient, RunStats] =

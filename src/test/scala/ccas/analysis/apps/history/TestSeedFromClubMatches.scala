@@ -6,7 +6,7 @@ import zio.{Ref, RIO, ZIO}
 import zio.http.*
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.tables.{Club, ClubMatch, HistoryPendingMatch, Tables}
+import ccas.analysis.tables.{bareClub, Club, ClubMatch, HistoryPendingMatch, Tables}
 import ccas.api.club.ApiClubMatches
 import ccas.api.misc.enums.{ClubMatchStatus, TimeClass}
 import ccas.api.misc.subtypes.{ClubId, ClubMatchId, ClubSlug}
@@ -24,9 +24,9 @@ object TestSeedFromClubMatches extends ZIOSpecDefault {
 
   private val clubId       = ClubId(500)
   private val clubSlug     = ClubSlug("test-club")
-  private val club         = Club(clubId, Times.t0, clubSlug, "Test Club", None, None, None, None)
+  private val club         = bareClub(clubId, Times.t0, clubSlug, "Test Club")
   private val opponentId   = ClubId(999)
-  private val opponentClub = Club(opponentId, Times.t0, ClubSlug("other"), "Other Club", None, None, None, None)
+  private val opponentClub = bareClub(opponentId, Times.t0, ClubSlug("other"), "Other Club")
 
   private def clubMatchRow(matchId: Long, status: ClubMatchStatus = ClubMatchStatus.Finished): ClubMatch =
     ClubMatch(

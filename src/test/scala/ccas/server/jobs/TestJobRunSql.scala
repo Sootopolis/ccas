@@ -5,7 +5,7 @@ import java.time.{Duration, Instant, LocalDateTime, ZoneOffset}
 import com.augustnagro.magnum.sql
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.tables.{Club, RunTrigger}
+import ccas.analysis.tables.{bareClub, Club, RunTrigger}
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.ServerTables
@@ -50,8 +50,8 @@ object TestJobRunSql extends ZIOSpecDefault {
 
   private val deleteAll = for {
     _ <- connectZIO(sql"DELETE FROM job_run".update.run())
-    _ <- Club.upsert(Club(clubIdA, Times.t0, ClubSlug("club-a"), "Club A", None, None, None, None))
-    _ <- Club.upsert(Club(clubIdB, Times.t0, ClubSlug("club-b"), "Club B", None, None, None, None))
+    _ <- Club.upsert(bareClub(clubIdA, Times.t0, ClubSlug("club-a"), "Club A"))
+    _ <- Club.upsert(bareClub(clubIdB, Times.t0, ClubSlug("club-b"), "Club B"))
   } yield ()
 
   // --- Tests ---

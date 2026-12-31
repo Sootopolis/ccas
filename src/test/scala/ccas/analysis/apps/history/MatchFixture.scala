@@ -108,8 +108,8 @@ private[history] final case class MatchFixture(matchId: ClubMatchId, boards: Int
   }
 
   def seedClubs: ZIO[PostgresClient, Throwable, Unit] =
-    Club.upsert(Club(clubId, t0, clubSlug, "Ours", None, None, None, None)) *>
-      Club.upsert(Club(opponentId, t0, opponentSlug, "Theirs", None, None, None, None)).unit
+    Club.upsert(bareClub(clubId, t0, clubSlug, "Ours")) *>
+      Club.upsert(bareClub(opponentId, t0, opponentSlug, "Theirs")).unit
 
   def queue: ZIO[PostgresClient, Throwable, Unit] =
     HistoryPendingMatch.insertBatch(List(HistoryPendingMatch(clubId, matchId))).unit

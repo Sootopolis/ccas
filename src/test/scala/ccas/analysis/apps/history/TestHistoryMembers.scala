@@ -114,7 +114,7 @@ object TestHistoryMembers extends ZIOSpecDefault {
     matchId: Long
   ): ZIO[PostgresClient, Throwable, Unit] =
     for {
-      _ <- Club.upsert(Club(clubId, t0, slug, slug.value, None, None, None, None))
+      _ <- Club.upsert(bareClub(clubId, t0, slug, slug.value))
       _ <- Player.writeBatch(inserted = List(player), updated = Nil)
       _ <- connectZIO {
         sql"""INSERT INTO club_match (match_id, name, status, time_class, boards, team1_club_id, team1_score_x2,

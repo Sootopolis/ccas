@@ -56,7 +56,7 @@ object TestRecruitmentAppExplore extends ZIOSpecDefault {
       for {
         _ <- seedDb
         _ <- Club.upsert(
-          Club(discoverableClubId, Times.t0, discoverableClubSlug, "Discoverable Club", None, None, None, None)
+          bareClub(discoverableClubId, Times.t0, discoverableClubSlug, "Discoverable Club")
         )
         _          <- seedCriteria(criteria)
         client     <- fakeChessComClient(responses)

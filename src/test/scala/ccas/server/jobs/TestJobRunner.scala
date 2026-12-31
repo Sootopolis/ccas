@@ -15,7 +15,7 @@ import com.typesafe.config.ConfigFactory
 import zio.{durationInt, Cause, Clock, Duration, Executor, FiberId, Promise, Ref, Task, UIO, ZIO, ZLayer}
 import zio.test.{assertTrue, Spec, TestAspect, ZIOSpecDefault}
 
-import ccas.analysis.tables.{AppSetting, Club, RunTrigger}
+import ccas.analysis.tables.{bareClub, AppSetting, Club, RunTrigger}
 import ccas.analysis.tables.subtypes.JobRunId
 import ccas.api.misc.subtypes.{ClubId, ClubSlug}
 import ccas.server.ServerTables
@@ -110,11 +110,11 @@ object TestJobRunner extends ZIOSpecDefault {
 
   private val deleteAllJobRuns = for {
     _ <- TestDbCleanup.clearJobRuns
-    _ <- Club.upsert(Club(clubIdA, Times.t0, ClubSlug("club-a"), "Club A", None, None, None, None))
-    _ <- Club.upsert(Club(clubIdB, Times.t0, ClubSlug("club-b"), "Club B", None, None, None, None))
-    _ <- Club.upsert(Club(clubIdC, Times.t0, ClubSlug("club-c"), "Club C", None, None, None, None))
-    _ <- Club.upsert(Club(ClubId(203), Times.t0, ClubSlug("test-club"), "Test Club", None, None, None, None))
-    _ <- Club.upsert(Club(ClubId(204), Times.t0, ClubSlug("dup-club"), "Dup Club", None, None, None, None))
+    _ <- Club.upsert(bareClub(clubIdA, Times.t0, ClubSlug("club-a"), "Club A"))
+    _ <- Club.upsert(bareClub(clubIdB, Times.t0, ClubSlug("club-b"), "Club B"))
+    _ <- Club.upsert(bareClub(clubIdC, Times.t0, ClubSlug("club-c"), "Club C"))
+    _ <- Club.upsert(bareClub(ClubId(203), Times.t0, ClubSlug("test-club"), "Test Club"))
+    _ <- Club.upsert(bareClub(ClubId(204), Times.t0, ClubSlug("dup-club"), "Dup Club"))
   } yield ()
 
   private def awaitStatus(

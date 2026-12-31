@@ -25,10 +25,10 @@ object TestMatchBoardsOnRefetch extends ZIOSpecDefault {
 
   private val clubId       = ClubId(730)
   private val clubSlug     = ClubSlug("refetch-test-club")
-  private val club         = Club(clubId, t0, clubSlug, "Refetch Test Club", None, None, None, None)
+  private val club         = bareClub(clubId, t0, clubSlug, "Refetch Test Club")
   private val opponentId   = ClubId(731)
   private val opponentSlug = ClubSlug("refetch-test-opponent")
-  private val opponentClub = Club(opponentId, t0, opponentSlug, "Refetch Test Opponent", None, None, None, None)
+  private val opponentClub = bareClub(opponentId, t0, opponentSlug, "Refetch Test Opponent")
 
   // `Instant.EPOCH` is no fixture's date, so comparing to it shows whether anything wrote the row.
   private val initialFetchedAt = Instant.EPOCH
