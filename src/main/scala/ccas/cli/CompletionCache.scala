@@ -14,6 +14,10 @@ import zio.{Clock, Console, UIO, ZIO}
   */
 private[cli] object CompletionCache {
 
+  /** The files' names, for a [[CliWiring]] to place and [[CompletionEmitter]]'s scripts to read. */
+  val ClubsFile      = "clubs.txt"
+  val RecentJobsFile = "recent-jobs.txt"
+
   // Refresh the clubs cache only when missing or older than this, so a /api/managed-clubs round-trip isn't added to
   // every command — just an occasional one.
   private val ClubsTtlMillis: Long = 6L * 60 * 60 * 1000

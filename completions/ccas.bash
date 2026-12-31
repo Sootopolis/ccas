@@ -7,14 +7,8 @@
 # Install:  ln -sf "$PWD/completions/ccas.bash" ~/.local/share/bash-completion/completions/ccas
 # (bash-completion auto-loads it; or `source` it from ~/.bashrc).
 #
-# Club-slug and job-id completion read caches refreshed by normal ccas commands:
-#   ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/clubs.txt        (one slug per line)
-#   ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/recent-jobs.txt  (one job id per line)
-#
-# COMPREPLY=( $(compgen ...) ) is the standard, bash-3.2/macOS-safe completion idiom; the word-splitting is
-# intentional (compgen yields newline-separated, space-free candidates). mapfile is the SC2207 fix but is bash 4+.
-# File paths may hold spaces or glob characters, so _ccas_files reads them line by line instead.
-# shellcheck disable=SC2207
+# Club names and job ids come from files in ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/, one to a line, which normal
+# ccas commands refresh.
 
 _ccas_cache() {
   local base="${XDG_CACHE_HOME:-}"
@@ -23,176 +17,213 @@ _ccas_cache() {
   [[ -r $f ]] && cat -- "$f"
 }
 
-_ccas_env_values() {
+_ccas_list() {
   case "$1" in
-    SCHEDULER_MATCHREF_ENABLED|SCHEDULER_CLUBDATA_ENABLED|SCHEDULER_HISTORY_ENABLED|SCHEDULER_MEMBERSHIP_ENABLED|DB_TCP_KEEP_ALIVE) echo "true false" ;;
-    CCAS_BODY_STORE_BACKEND) echo "fs s3" ;;
+    clubs.txt) _ccas_cache clubs.txt ;;
+    recent-jobs.txt) _ccas_cache recent-jobs.txt ;;
+    settingkeys) printf '%s\n' cache_retention_days fetch_failure_retention_days job_log_retention_days progress_refresh_interval_ms ;;
+    envkeys) printf '%s\n' CCAS_CONTACT_EMAIL DATABASE_URL DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD DB_SCHEMA SERVER_PORT SERVER_HOST JOB_LOGS_DIR SCHEDULER_POLL_MINUTES SCHEDULER_MATCHREF_INTERVAL_HOURS SCHEDULER_MATCHREF_ENABLED SCHEDULER_CLUBDATA_INTERVAL_HOURS SCHEDULER_CLUBDATA_ENABLED SCHEDULER_HISTORY_INTERVAL_HOURS SCHEDULER_HISTORY_ENABLED SCHEDULER_MEMBERSHIP_INTERVAL_HOURS SCHEDULER_MEMBERSHIP_ENABLED DB_POOL_MAX DB_POOL_MIN_IDLE DB_POOL_CONNECTION_TIMEOUT DB_POOL_IDLE_TIMEOUT DB_POOL_MAX_LIFETIME DB_POOL_KEEPALIVE_TIME DB_POOL_CONNECTION_TEST_QUERY DB_POOL_INIT_FAIL_TIMEOUT DB_SOCKET_TIMEOUT_SECONDS DB_CONNECT_TIMEOUT_SECONDS DB_TCP_KEEP_ALIVE DB_RETRY_BASE_DELAY_MS DB_RETRY_MAX_RETRIES CHESS_COM_API_MAX_IN_FLIGHT CHESS_COM_API_MIN_REQUEST_DELAY_MS CHESS_COM_API_PACE_HOLD_MINUTES CHESS_COM_API_MAX_BLOCK_MINUTES CHESS_COM_API_SERIAL_AFTER_REFUSALS CHESS_COM_API_MAX_429_RETRIES CHESS_COM_API_CONNECTION_RETRY_BASE_SECONDS CHESS_COM_API_MAX_CONNECTION_RETRIES CHESS_COM_API_SERVER_ERROR_RETRY_BASE_SECONDS CHESS_COM_API_MAX_SERVER_ERROR_RETRIES CHESS_COM_API_STATS_FLUSH_INTERVAL_SECONDS CCAS_BODY_STORE_BACKEND CCAS_BODY_STORE_FS_ROOT CCAS_R2_ENDPOINT CCAS_R2_BUCKET CCAS_R2_REGION CCAS_R2_ACCESS_KEY CCAS_R2_SECRET_KEY CCAS_BODY_STORE_READ_TIMEOUT_MS CCAS_BODY_STORE_WRITE_TIMEOUT_MS CCAS_R2_CONNECT_TIMEOUT_MS CCAS_R2_SOCKET_TIMEOUT_MS ;;
+    envvalues)
+      case "$2" in
+        SCHEDULER_MATCHREF_ENABLED|SCHEDULER_CLUBDATA_ENABLED|SCHEDULER_HISTORY_ENABLED|SCHEDULER_MEMBERSHIP_ENABLED|DB_TCP_KEEP_ALIVE) printf '%s\n' true false ;;
+        CCAS_BODY_STORE_BACKEND) printf '%s\n' fs s3 ;;
+      esac ;;
+    shells) printf '%s\n' bash zsh fish ;;
   esac
+}
+
+# _ccas_value KIND KEY UNDASHED: complete a value of that kind; UNDASHED leaves out those that start with a dash.
+_ccas_value() {
+  if [[ $1 == files ]]; then _ccas_files; return; fi
+  local value
+  local -a found
+  while IFS= read -r value; do
+    [[ -z $value || ( -n $3 && $value == -* ) ]] || found+=("$value")
+  done < <(_ccas_list "$1" "$2")
+  _ccas_offer "${found[@]}"
+}
+
+# Completes $cur after the words in $typed, those between "ccas" and it.
+_ccas_complete() {
+  # The command; "named" once it is a runnable one, "verbatim" if it has no options, and "names" after a --.
+  local cmd="" named="" verbatim="" names=""
+  # The options given, one whose value comes next, whether the last word was a switch, and the arguments.
+  local given=" " awaiting="" switch="" args=0 last="" w
+  for w in "${typed[@]}"; do
+    if [[ -n $names || ( -n $verbatim && $w != -- ) ]]; then (( args++ )); last="$w"; continue; fi
+    if [[ -n $awaiting ]]; then
+      # An option is no value, nor is a --: the one before is refused without its own.
+      case "${w%%=*}" in --|--detach|-d|--ready-timeout-seconds|--port|--clear|--server|--since|--until|--club|--club-id|--all|--no-progress|--full|--include-finished|--refresh|--refresh-min-hours|--criteria|--target|--cumulative|--lookback-hours|--source-clubs|--time-limit-minutes|--explore|--no-explore|--stdout|--report|--json|--file|--min-games|--limit|--csv|--update|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours|--force-skipped|--upgrade-refs|--show-secrets) return ;; esac
+      awaiting=""; continue
+    fi
+    # A true or false after a switch is its value.
+    if [[ -n $switch ]]; then switch=""; [[ $w == true || $w == false ]] && continue; fi
+    # Before a command, an option is refused, or makes the line a call for help.
+    [[ -n $named || $w == -- || $w != -* ]] || return
+    case "$w" in -d) w="--detach" ;; esac
+    case "$w" in
+      --) names="$named" ;;
+      --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--lookback-hours|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) awaiting="$w"; given+="$w " ;;
+      -*=*) given+="${w%%=*} " ;;
+      -?*) switch=1; given+="$w " ;;
+      *)
+        if [[ -n $named ]]; then (( args++ )); last="$w"
+        else
+          cmd="${cmd:+$cmd }$w"
+          case "$cmd" in
+            server|recruitment-criteria|blacklist|schedule|club|admin|settings|config) ;;
+            "config get"|"config set"|"config unset"|"completion") named=1 verbatim=1 ;;
+            *) named=1 ;;
+          esac
+        fi ;;
+    esac
+  done
+
+  if [[ -n $awaiting ]]; then
+    case "$awaiting" in
+      --club) _ccas_value clubs.txt ;;
+      --file) _ccas_value files ;;
+    esac
+    return
+  fi
+
+  local kind=""
+  local -a opts left
+  case "$cmd" in
+    "") _ccas_offer server use-club membership history recruit recruitment-criteria stats jobs logs cancel blacklist schedule club admin settings config completion --help --version; return ;;
+    "server") _ccas_offer up down status list --help; return ;;
+    "server up") opts=(--detach --ready-timeout-seconds) ;;
+    "server down") opts=(--port) ;;
+    "server status") opts=(--port) ;;
+    "server list") ;;
+    "use-club") opts=(--clear); case $args in 0) kind="clubs.txt" ;; esac ;;
+    "membership") opts=(--server --since --until --club --club-id --all --no-progress --detach) ;;
+    "history") opts=(--server --full --include-finished --refresh --refresh-min-hours --club --club-id --all --no-progress --detach) ;;
+    "recruit") opts=(--server --criteria --target --cumulative --lookback-hours --source-clubs --time-limit-minutes --explore --no-explore --club --club-id --stdout --report --no-progress) ;;
+    "recruitment-criteria") _ccas_offer show set list --help; return ;;
+    "recruitment-criteria show") opts=(--server --club --club-id --json) ;;
+    "recruitment-criteria set") opts=(--server --club --club-id --file) ;;
+    "recruitment-criteria list") opts=(--server --club --club-id) ;;
+    "stats") opts=(--server --since --until --min-games --limit --csv --update --no-progress --club --club-id) ;;
+    "jobs") opts=(--server --limit) ;;
+    "logs") opts=(--server --no-progress); case $args in 0) kind="recent-jobs.txt" ;; esac ;;
+    "cancel") opts=(--server); case $args in 0) kind="recent-jobs.txt" ;; esac ;;
+    "blacklist") _ccas_offer add list remove --help; return ;;
+    "blacklist add") opts=(--server --reason --months --club --club-id) ;;
+    "blacklist list") opts=(--server --club --club-id) ;;
+    "blacklist remove") opts=(--server --club --club-id) ;;
+    "schedule") _ccas_offer list add remove --help; return ;;
+    "schedule list") opts=(--server) ;;
+    "schedule add") opts=(--server --kind --interval-hours --cron --tz --misfire --club --club-id --params) ;;
+    "schedule remove") opts=(--server) ;;
+    "club") _ccas_offer add remove list show --help; return ;;
+    "club add") opts=(--server --club-id); case $args in 0) kind="clubs.txt" ;; esac ;;
+    "club remove") opts=(--server --club-id); case $args in 0) kind="clubs.txt" ;; esac ;;
+    "club list") opts=(--server) ;;
+    "club show") opts=(--server --club-id); case $args in 0) kind="clubs.txt" ;; esac ;;
+    "admin") _ccas_offer club-data match-ref --help; return ;;
+    "admin club-data") opts=(--server --club --club-id --min-age-hours --no-progress --detach) ;;
+    "admin match-ref") opts=(--server --force-skipped --upgrade-refs --no-progress --detach) ;;
+    "settings") _ccas_offer list set unset --help; return ;;
+    "settings list") opts=(--server) ;;
+    "settings set") opts=(--server); case $args in 0) kind="settingkeys" ;; esac ;;
+    "settings unset") opts=(--server); case $args in 0) kind="settingkeys" ;; esac ;;
+    "config") _ccas_offer get set unset list path init --help; return ;;
+    "config get") case $args in 0) kind="envkeys" ;; esac ;;
+    "config set") case $args in 0) kind="envkeys" ;; 1) kind="envvalues" ;; esac ;;
+    "config unset") case $args in 0) kind="envkeys" ;; esac ;;
+    "config list") opts=(--show-secrets) ;;
+    "config path") ;;
+    "config init") ;;
+    "completion") case $args in 0) kind="shells" ;; esac ;;
+    *) return ;;
+  esac
+
+  # After an argument every option is refused but --help, and so is one already given.
+  if (( args == 0 )); then
+    for w in "${opts[@]}"; do [[ $given == *" $w "* ]] || left+=("$w"); done
+  fi
+  if [[ -n $names ]]; then _ccas_value "$kind" "$last"
+  elif [[ $cur == -* || ( -z $kind && $args == 0 ) ]]; then _ccas_offer "${left[@]}" --help
+  else _ccas_value "$kind" "$last" undashed; fi
+}
+
+# _ccas_add NAME QUOTE: offer a name, less what readline keeps of the word typed; QUOTE if readline won't quote it.
+_ccas_add() {
+  local name="${1#"$kept"}" added="${1#"${word%\$}"}"
+  # After an opening quote a name needs no other, but none is offered that adds what the shell would read there.
+  case "$cur" in
+    \"*) [[ $added != *[\$\`\"\\!]* ]] || return ;;
+    \'*) [[ $added != *\'* ]] || return ;;
+    *) [[ -z $2 ]] || printf -v name '%q' "$name" ;;
+  esac
+  COMPREPLY+=("$name")
+}
+
+_ccas_offer() {
+  local name
+  for name in "$@"; do if [[ $name == "$word"* ]]; then _ccas_add "$name" quote; fi; done
 }
 
 _ccas_files() {
-  if declare -F _filedir >/dev/null 2>&1; then _filedir; return; fi
-  local f quote=1 word="${cur//\\\\/$'\001'}"
-  word="${word//\\/}"
-  word="${word//$'\001'/\\}"
-  COMPREPLY=()
-  compopt -o filenames 2>/dev/null && quote=0
+  if declare -F _filedir >/dev/null 2>&1; then _filedir; COMPREPLY=("${COMPREPLY[@]#"$kept"}"); return; fi
+  local f quote=1
+  compopt -o filenames 2>/dev/null && quote=""
   while IFS= read -r f; do
-    if (( quote )); then
-      [[ -d $f ]] && f+=/
-      COMPREPLY+=("$(printf '%q' "$f")")
-    else COMPREPLY+=("$f"); fi
+    # Readline can't tell a directory by a path that `$kept` is missing from.
+    if [[ -n $quote$kept && -d ${f/#\~\//$HOME/} ]]; then f+=/; compopt -o nospace 2>/dev/null; fi
+    _ccas_add "$f" "$quote"
   done < <(compgen -f -- "$word")
 }
 
+# Sets $REPLY to a typed word less its opening quote and its backslashes, but for one that was itself escaped.
+_ccas_unquote() {
+  REPLY="${1#[\"\']}"
+  REPLY="${REPLY//\\\\/$'\001'}"
+  REPLY="${REPLY//\\/}"
+  REPLY="${REPLY//$'\001'/\\}"
+}
+
 _ccas() {
-  local cur prev words cword
+  # What follows reads empty arrays and arguments not given, which `set -u` would refuse.
+  if [[ $- == *u* ]]; then set +u; _ccas "$@"; set -u; return; fi
+  local cur prev words cword w
+  COMPREPLY=()
   if declare -F _init_completion >/dev/null 2>&1; then
-    _init_completion -n : || return
+    _init_completion -n :=@ || return
   else
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cword=$COMP_CWORD
-    words=("${COMP_WORDS[@]}")
+    # bash 4+ splits a word at : = and @, so a URL would pass for several arguments: rejoin what no space parts.
+    local line="$COMP_LINE"
+    words=() cword=-1
+    for w in "${COMP_WORDS[@]:0:COMP_CWORD+1}"; do
+      if (( cword < 0 )) || [[ $line == [[:space:]]* ]]; then
+        (( cword++ )); line="${line#"${line%%[![:space:]]*}"}"
+      fi
+      words[cword]+="$w"
+      line="${line#"$w"}"
+    done
+    # The word under the cursor, up to it.
+    line="${COMP_LINE:COMP_POINT}"
+    cur="${words[cword]%"${line%%[[:space:]]*}"}"
   fi
-
-  local top="server use-club membership history recruit recruitment-criteria stats jobs logs cancel blacklist schedule club admin settings config completion"
-  local global="--help --version"
-  local envkeys="CCAS_CONTACT_EMAIL DATABASE_URL DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD DB_SCHEMA SERVER_PORT SERVER_HOST JOB_LOGS_DIR SCHEDULER_POLL_MINUTES SCHEDULER_MATCHREF_INTERVAL_HOURS SCHEDULER_MATCHREF_ENABLED SCHEDULER_CLUBDATA_INTERVAL_HOURS SCHEDULER_CLUBDATA_ENABLED SCHEDULER_HISTORY_INTERVAL_HOURS SCHEDULER_HISTORY_ENABLED SCHEDULER_MEMBERSHIP_INTERVAL_HOURS SCHEDULER_MEMBERSHIP_ENABLED DB_POOL_MAX DB_POOL_MIN_IDLE DB_POOL_CONNECTION_TIMEOUT DB_POOL_IDLE_TIMEOUT DB_POOL_MAX_LIFETIME DB_POOL_KEEPALIVE_TIME DB_POOL_CONNECTION_TEST_QUERY DB_POOL_INIT_FAIL_TIMEOUT DB_SOCKET_TIMEOUT_SECONDS DB_CONNECT_TIMEOUT_SECONDS DB_TCP_KEEP_ALIVE DB_RETRY_BASE_DELAY_MS DB_RETRY_MAX_RETRIES CHESS_COM_API_MAX_IN_FLIGHT CHESS_COM_API_MIN_REQUEST_DELAY_MS CHESS_COM_API_PACE_HOLD_MINUTES CHESS_COM_API_MAX_BLOCK_MINUTES CHESS_COM_API_SERIAL_AFTER_REFUSALS CHESS_COM_API_MAX_429_RETRIES CHESS_COM_API_CONNECTION_RETRY_BASE_SECONDS CHESS_COM_API_MAX_CONNECTION_RETRIES CHESS_COM_API_SERVER_ERROR_RETRY_BASE_SECONDS CHESS_COM_API_MAX_SERVER_ERROR_RETRIES CHESS_COM_API_STATS_FLUSH_INTERVAL_SECONDS CCAS_BODY_STORE_BACKEND CCAS_BODY_STORE_FS_ROOT CCAS_R2_ENDPOINT CCAS_R2_BUCKET CCAS_R2_REGION CCAS_R2_ACCESS_KEY CCAS_R2_SECRET_KEY CCAS_BODY_STORE_READ_TIMEOUT_MS CCAS_BODY_STORE_WRITE_TIMEOUT_MS CCAS_R2_CONNECT_TIMEOUT_MS CCAS_R2_SOCKET_TIMEOUT_MS"
-  local setkeys="cache_retention_days fetch_failure_retention_days job_log_retention_days progress_refresh_interval_ms"
-
-  # First non-flag word after "ccas" is the command; the next is the subcommand (server/recruitment-criteria/blacklist/schedule/club/admin/settings/config).
-  local cmd="" sub="" i
-  for (( i = 1; i < cword; i++ )); do
-    case "${words[i]}" in
-      -*) ;;
-      *) if [[ -z $cmd ]]; then cmd="${words[i]}"; else sub="${words[i]}"; break; fi ;;
-    esac
+  # The words before it as ccas will read them, less any redirection and the file it names. <(this) is no redirection.
+  local REPLY word kept="" typed=() redirected="" redirection='^([0-9]*|\{[A-Za-z0-9_]+\})[<>]+'
+  for w in "${words[@]:1:cword-1}"; do
+    if [[ -n $redirected ]]; then redirected=""
+    elif [[ $w =~ $redirection && $w != [\<\>]\(* ]]; then [[ $w == "${BASH_REMATCH[0]}" ]] && redirected=1
+    else _ccas_unquote "$w"; typed+=("${REPLY%[\"\']}"); fi
   done
-
-  # Right after --club: offer cached club slugs. After --file: paths. Right after any other value flag: nothing.
-  case "$prev" in
-    --club) COMPREPLY=( $(compgen -W "$(_ccas_cache clubs.txt)" -- "$cur") ); return ;;
-    --file) _ccas_files; return ;;
-    --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--lookback-hours|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) return ;;
-  esac
-
-  local opts="" pos=""
-  case "$cmd" in
-    "") COMPREPLY=( $(compgen -W "$top $global" -- "$cur") ); return ;;
-    server)
-      case "$sub" in
-        "") COMPREPLY=( $(compgen -W "up down status list --help" -- "$cur") ); return ;;
-        up) opts="--detach -d --ready-timeout-seconds" ;;
-        down) opts="--port" ;;
-        status) opts="--port" ;;
-        list)  ;;
-        *) COMPREPLY=(); return ;;
-      esac ;;
-    use-club) opts="--clear"; pos="slug" ;;
-    membership) opts="--server --since --until --club --club-id --all --no-progress --detach" ;;
-    history) opts="--server --full --include-finished --refresh --refresh-min-hours --club --club-id --all --no-progress --detach" ;;
-    recruit) opts="--server --criteria --target --cumulative --lookback-hours --source-clubs --time-limit-minutes --explore --no-explore --club --club-id --stdout --report --no-progress" ;;
-    recruitment-criteria)
-      case "$sub" in
-        "") COMPREPLY=( $(compgen -W "show set list --help" -- "$cur") ); return ;;
-        show) opts="--server --club --club-id --json" ;;
-        set) opts="--server --club --club-id --file" ;;
-        list) opts="--server --club --club-id" ;;
-        *) COMPREPLY=(); return ;;
-      esac ;;
-    stats) opts="--server --since --until --min-games --limit --csv --update --no-progress --club --club-id" ;;
-    jobs) opts="--server --limit" ;;
-    logs) opts="--server --no-progress"; pos="jobid" ;;
-    cancel) opts="--server"; pos="jobid" ;;
-    blacklist)
-      case "$sub" in
-        "") COMPREPLY=( $(compgen -W "add list remove --help" -- "$cur") ); return ;;
-        add) opts="--server --reason --months --club --club-id" ;;
-        list) opts="--server --club --club-id" ;;
-        remove) opts="--server --club --club-id" ;;
-        *) COMPREPLY=(); return ;;
-      esac ;;
-    schedule)
-      case "$sub" in
-        "") COMPREPLY=( $(compgen -W "list add remove --help" -- "$cur") ); return ;;
-        list) opts="--server" ;;
-        add) opts="--server --kind --interval-hours --cron --tz --misfire --club --club-id --params" ;;
-        remove) opts="--server" ;;
-        *) COMPREPLY=(); return ;;
-      esac ;;
-    club)
-      case "$sub" in
-        "") COMPREPLY=( $(compgen -W "add remove list show --help" -- "$cur") ); return ;;
-        add) opts="--server --club-id"; pos="slug" ;;
-        remove) opts="--server --club-id"; pos="slug" ;;
-        list) opts="--server" ;;
-        show) opts="--server --club-id"; pos="slug" ;;
-        *) COMPREPLY=(); return ;;
-      esac ;;
-    admin)
-      case "$sub" in
-        "") COMPREPLY=( $(compgen -W "club-data match-ref --help" -- "$cur") ); return ;;
-        club-data) opts="--server --club --club-id --min-age-hours --no-progress --detach" ;;
-        match-ref) opts="--server --force-skipped --upgrade-refs --no-progress --detach" ;;
-        *) COMPREPLY=(); return ;;
-      esac ;;
-    settings)
-      case "$sub" in
-        "") COMPREPLY=( $(compgen -W "list set unset --help" -- "$cur") ); return ;;
-        list) opts="--server" ;;
-        set) opts="--server"; pos="setkey" ;;
-        unset) opts="--server"; pos="setkey" ;;
-        *) COMPREPLY=(); return ;;
-      esac ;;
-    config)
-      case "$sub" in
-        "") COMPREPLY=( $(compgen -W "get set unset list path init --help" -- "$cur") ); return ;;
-        get) pos="envkey" ;;
-        set) pos="envset" ;;
-        unset) pos="envkey" ;;
-        list) opts="--show-secrets" ;;
-        path)  ;;
-        init)  ;;
-        *) COMPREPLY=(); return ;;
-      esac ;;
-    completion) pos="shell" ;;
-    *) COMPREPLY=(); return ;;
-  esac
-
-  if [[ $cur == -* ]]; then
-    COMPREPLY=( $(compgen -W "$opts --help" -- "$cur") ); return
-  fi
-
-  # Index of the current positional (0 = first), skipping flags and the value a value-flag consumes.
-  local posn=0 j skip=0 w base=1
-  for (( j = 1; j < cword; j++ )); do
-    w="${words[j]}"
-    if (( skip )); then skip=0; continue; fi
-    case "$w" in
-      -*) case "$w" in --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--lookback-hours|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) skip=1 ;; esac ;;
-      *) (( posn++ )) ;;
-    esac
-  done
-  [[ $cmd == server || $cmd == recruitment-criteria || $cmd == blacklist || $cmd == schedule || $cmd == club || $cmd == admin || $cmd == settings || $cmd == config ]] && base=2
-  local posIndex=$(( posn - base ))
-
-  case "$pos" in
-    slug)   (( posIndex == 0 )) && COMPREPLY=( $(compgen -W "$(_ccas_cache clubs.txt)" -- "$cur") ) ;;
-    jobid)  (( posIndex == 0 )) && COMPREPLY=( $(compgen -W "$(_ccas_cache recent-jobs.txt)" -- "$cur") ) ;;
-    shell)  (( posIndex == 0 )) && COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
-    envkey) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W "$envkeys" -- "$cur") ) ;;
-    envset) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W "$envkeys" -- "$cur") )
-            (( posIndex == 1 )) && COMPREPLY=( $(compgen -W "$(_ccas_env_values "$prev")" -- "$cur") ) ;;
-    setkey) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W "$setkeys" -- "$cur") ) ;;
-    *) COMPREPLY=( $(compgen -W "$opts --help" -- "$cur") ) ;;
-  esac
+  [[ -z $redirected ]] || return
+  _ccas_unquote "$cur"; word="$REPLY"
+  _ccas_unquote "$2"; [[ $word == *"$REPLY" ]] && kept="${word%"$REPLY"}"
+  _ccas_complete
 }
 if type compopt >/dev/null 2>&1; then
   complete -F _ccas ccas
 else
   _ccas_spaced() {
-    _ccas
+    _ccas "$@"
+    [[ ${COMP_WORDS[COMP_CWORD]} == [\"\']* ]] && return
     local i
     for i in "${!COMPREPLY[@]}"; do [[ ${COMPREPLY[i]} == */ ]] || COMPREPLY[i]+=" "; done
   }

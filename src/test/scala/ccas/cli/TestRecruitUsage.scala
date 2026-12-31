@@ -1,7 +1,6 @@
 package ccas.cli
 
 import zio.ZIO
-import zio.cli.Options
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
 /** Pins the `recruit` option combinations refused before anything reaches the server. */
@@ -29,9 +28,8 @@ object TestRecruitUsage extends ZIOSpecDefault {
   /** Each option `recruit` takes, with a value if it needs one. */
   private val options: List[List[String]] =
     for {
-      node   <- HelpScreen.tree(CliCommand.command(CliCommand.DefaultServer)).flatMap(_.all)
-      single <- node.single.options.flatten if node.name == "ccas recruit"
-      option <- List(single).collect { case option: Options.Single[?] => option }
+      node   <- CommandTree.of(CliCommand.command(CliCommand.DefaultServer)).flatMap(_.all)
+      option <- node.options if node.name == "ccas recruit"
       name   <- option.names
     } yield name :: Option.when(!option.primType.isBool)("1").toList
 

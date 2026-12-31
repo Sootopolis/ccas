@@ -1,13 +1,14 @@
 package ccas.cli
 
-import ccas.analysis.tables.AppSetting
-import ccas.cli.CompletionSpec.{Group, Leaf, PositionalKind}
-import ccas.server.config.ServerEnvKeys
+import ccas.cli.CompletionSpec.{Flag, Group, Leaf, Offer}
 
 /** Emits self-contained, pure-shell completion scripts (bash/zsh/fish) generated from [[CompletionSpec]]. The scripts
   * run entirely in the shell at `<TAB>` time — no JVM boot, no network — so completion is instant (the issue's <50ms
   * bar). The only JVM cost is running `ccas completion <shell>` once at install. Dynamic club-slug and job-id
   * candidates come from cache files written by normal `ccas` commands (see [[CompletionCache]]).
+  *
+  * bash and zsh offer an option only where [[CommandLine]] accepts it, which `TestCcasCompletion` checks after each
+  * command, each of its options and an argument. fish still offers options after an argument, and again once given.
   *
   * Output is a pure function of [[CompletionSpec]] and is byte-stable (fixed iteration order), so `completions/ccas.bash`
   * can be the committed output of `bash` and `TestCcasCompletion` can assert the two match exactly.
@@ -24,370 +25,348 @@ object CompletionEmitter {
       }
       .toRight(s"unknown shell '$shell' (expected one of: ${CompletionShell.names})")
 
-  // --- shared spec-derived fragments ---
+  private val flags: List[Flag] = CompletionSpec.leaves.flatMap(_.flags).distinct
 
-  /** What completion offers as `ccas completion`'s argument. */
-  private val shellWords: String = CompletionShell.values.map(_.name).mkString(" ")
+  private val groups: List[Group] = CompletionSpec.entries.collect { case group: Group => group }
 
-  private def posTag(k: PositionalKind): String = k match {
-    case PositionalKind.Slug       => "slug"
-    case PositionalKind.JobId      => "jobid"
-    case PositionalKind.Shell      => "shell"
-    case PositionalKind.EnvKey     => "envkey"
-    case PositionalKind.EnvSetting => "envset"
-    case PositionalKind.SettingKey => "setkey"
-    case _                         => ""
+  // --- bash and zsh: one text, but for how each hands words to its shell ---
+
+  // `_ccas_cache FILE` prints a cache file, a relative XDG_CACHE_HOME ignored as `AppDir.XdgBase` does.
+  private val posixCacheFunction: String =
+    """_ccas_cache() {
+      |  local base="${XDG_CACHE_HOME:-}"
+      |  [[ $base == /* ]] || base="$HOME/.cache"
+      |  local f="$base/ccas/$1"
+      |  [[ -r $f ]] && cat -- "$f"
+      |}""".stripMargin
+
+  /** What the scripts call a kind of value, if they offer anything for it. */
+  private def kindOf(offer: Offer): Option[String] = offer match {
+    case Offer.Cached(file)       => Some(file)
+    case Offer.Words(tag, _)      => Some(tag)
+    case Offer.WordsAfter(tag, _) => Some(tag)
+    case Offer.Files              => Some("files")
+    case Offer.FreeForm           => None
   }
 
-  // Static, compile-time candidate list for the `config get/set/unset` env-var-name positional. The completion scripts
-  // are pure-shell (no JVM callback), so the names are embedded directly. Registry order → byte-stable output.
-  private val envKeys: String = ServerEnvKeys.all.map(_.name).mkString(" ")
+  private def printed(words: List[String]): String = s"printf '%s\\n' ${words.mkString(" ")}"
 
-  // Likewise the keys `settings set/unset` take, as this build declares them.
-  private val settingKeys: String = AppSetting.Key.names.mkString(" ")
-
-  /** The keys `config set <key> <TAB>` offers values for, grouped by those values, in registry order. */
-  private val envValueGroups: List[(String, List[String])] = {
-    val offering = ServerEnvKeys.all.filter(_.values.candidates.nonEmpty)
-    offering.map(_.values).distinct.map { values =>
-      values.candidates.mkString(" ") -> offering.filter(_.values == values).map(_.name)
+  // `_ccas_list KIND KEY` prints what completes a value of that kind, a line each, KEY being the argument before it.
+  private val posixListFunction: String = {
+    val offers = (flags.flatMap(_.valueOption) ++ CompletionSpec.leaves.flatMap(_.arguments)).distinct
+    val arms = offers.flatMap {
+      case Offer.Cached(file)      => List(s"    $file) _ccas_cache $file ;;")
+      case Offer.Words(tag, words) => List(s"    $tag) ${printed(words)} ;;")
+      case Offer.WordsAfter(tag, choices) =>
+        List(s"    $tag)", "      case \"$2\" in") ++
+          choices.map(choice => s"        ${choice.keys.mkString("|")}) ${printed(choice.words)} ;;") ++
+          List("      esac ;;")
+      case Offer.Files | Offer.FreeForm => Nil
     }
+    (List("_ccas_list() {", "  case \"$1\" in") ++ arms ++ List("  esac", "}")).mkString("\n")
   }
 
-  // bash and zsh both: `_ccas_env_values KEY` prints the values `config set KEY` offers, or nothing for a free-form key.
-  private val envValuesFunction: List[String] =
-    List("_ccas_env_values() {", "  case \"$1\" in") ++
-      envValueGroups.map { case (values, keys) => "    " + keys.mkString("|") + ") echo \"" + values + "\" ;;" } ++
-      List("  esac", "}")
+  // Before a `--`, an argument that starts with a dash is refused, so none is offered.
+  private val posixValueFunction: String =
+    """# _ccas_value KIND KEY UNDASHED: complete a value of that kind; UNDASHED leaves out those that start with a dash.
+      |_ccas_value() {
+      |  if [[ $1 == files ]]; then _ccas_files; return; fi
+      |  local value
+      |  local -a found
+      |  while IFS= read -r value; do
+      |    [[ -z $value || ( -n $3 && $value == -* ) ]] || found+=("$value")
+      |  done < <(_ccas_list "$1" "$2")
+      |  _ccas_offer "${found[@]}"
+      |}""".stripMargin
 
-  // bash and zsh both: `_ccas_cache FILE` prints a cache file, a relative XDG_CACHE_HOME ignored as `AppDir.XdgBase` does.
-  private val posixCacheFunction: List[String] =
-    List(
-      "_ccas_cache() {",
-      "  local base=\"${XDG_CACHE_HOME:-}\"",
-      "  [[ $base == /* ]] || base=\"$HOME/.cache\"",
-      "  local f=\"$base/ccas/$1\"",
-      "  [[ -r $f ]] && cat -- \"$f\"",
-      "}"
-    )
-
-  // bash: `_ccas_files` uses bash-completion's `_filedir` where loaded. Without it, the typed word is unescaped for
-  // compgen and paths read line by line; compopt (bash 4+) has readline quote them, and bash 3.2 gets them quoted here,
-  // a directory with its `/`, kept free of a trailing space by `bashRegistration` (#499).
-  private val bashFilesFunction: List[String] =
-    List(
-      "_ccas_files() {",
-      "  if declare -F _filedir >/dev/null 2>&1; then _filedir; return; fi",
-      "  local f quote=1 word=\"${cur//\\\\\\\\/$'\\001'}\"",
-      "  word=\"${word//\\\\/}\"",
-      "  word=\"${word//$'\\001'/\\\\}\"",
-      "  COMPREPLY=()",
-      "  compopt -o filenames 2>/dev/null && quote=0",
-      "  while IFS= read -r f; do",
-      "    if (( quote )); then",
-      "      [[ -d $f ]] && f+=/",
-      "      COMPREPLY+=(\"$(printf '%q' \"$f\")\")",
-      "    else COMPREPLY+=(\"$f\"); fi",
-      "  done < <(compgen -f -- \"$word\")",
-      "}"
-    )
-
-  // bash 3.2 has no compopt to drop the space after a directory for one completion, so it registers with nospace and
-  // adds the space itself to every candidate but a directory.
-  private val bashRegistration: List[String] =
-    List(
-      "if type compopt >/dev/null 2>&1; then",
-      "  complete -F _ccas ccas",
-      "else",
-      "  _ccas_spaced() {",
-      "    _ccas",
-      "    local i",
-      "    for i in \"${!COMPREPLY[@]}\"; do [[ ${COMPREPLY[i]} == */ ]] || COMPREPLY[i]+=\" \"; done",
-      "  }",
-      "  complete -o nospace -F _ccas_spaced ccas",
-      "fi"
-    )
-
-  // `--help` is appended by the emitted scripts themselves, so it is dropped from the per-command option list here.
-  private def optsOf(leaf: Leaf): String = leaf.flags.filterNot(_ == "--help").mkString(" ")
-
-  /** `opts="…"; pos="…"` assignment fragment for a leaf (either half omitted when empty). */
-  private def assigns(leaf: Leaf): String = {
-    val opts = optsOf(leaf)
-    val pos  = posTag(leaf.positional)
-    List(
-      Option.when(opts.nonEmpty)("opts=\"" + opts + "\""),
-      Option.when(pos.nonEmpty)("pos=\"" + pos + "\"")
-    ).flatten.mkString("; ")
+  /** The `case` arm that says what a runnable command takes: its options, and the kind of argument now being typed. */
+  private def leafArm(leaf: Leaf): String = {
+    val optsOption = Option.when(leaf.flags.nonEmpty)(s"opts=(${leaf.flags.map(_.name).mkString(" ")})")
+    val kinds = leaf.arguments.map(kindOf).zipWithIndex.collect { case (Some(kind), i) => s"$i) kind=\"$kind\" ;;" }
+    val kindOption = Option.when(kinds.nonEmpty)(s"case $$args in ${kinds.mkString(" ")} esac")
+    val takes      = (optsOption ++ kindOption).map(" " + _).mkString(";")
+    s"    \"${leaf.path.mkString(" ")}\")$takes ;;"
   }
 
-  private val top: String        = CompletionSpec.topLevel.mkString(" ")
-  private val global: String     = CompletionSpec.globalFlags.mkString(" ")
-  private val valueGuard: String = CompletionSpec.valueFlags.mkString("|")
+  private val commandArms: List[String] = CompletionSpec.entries.flatMap {
+    case leaf: Leaf => List(leafArm(leaf))
+    case group: Group =>
+      s"    \"${group.name}\") _ccas_offer ${group.leaves.map(_.name).mkString(" ")} --help; return ;;" ::
+        group.leaves.map(leafArm)
+  }
 
-  // Group commands consume two leading words (group + subcommand) before positionals, so their positional `base` is 2.
-  // Derived from the group list so adding a group can't silently leave its subcommands' slug completion off-by-one.
-  private val groupBaseGuard: String = CompletionSpec.groups.map(g => "$cmd == " + g.name).mkString(" || ")
-  private val groupNames: String     = CompletionSpec.groups.map(_.name).mkString("/")
+  /** `option) command ;;` for each option whose value something completes. */
+  private val valueArms: List[String] =
+    flags.flatMap(flag => flag.valueOption.flatMap(kindOf).map(kind => s"      ${flag.name}) _ccas_value $kind ;;"))
+
+  private val aliasArms: String =
+    flags.filter(_.aliases.nonEmpty).map(flag => s"${flag.aliases.mkString("|")}) w=\"${flag.name}\" ;;").mkString(" ")
+
+  // `_ccas_complete` works out what may follow the words typed so far, by `CommandLine`'s rules: options go before
+  // arguments and are given once, and only after a `--` may an argument start with a dash.
+  private val posixCompleteFunction: String = {
+    val valueFlags = flags.filter(_.valueOption.isDefined).map(_.name).mkString("|")
+    val flagNames  = flags.flatMap(flag => flag.name :: flag.aliases).distinct.mkString("|")
+    val top        = (CompletionSpec.entries.map(_.name) ++ CompletionSpec.globalFlags).mkString(" ")
+    val verbatim = CompletionSpec.leaves
+      .filter(leaf => leaf.flags.isEmpty && leaf.arguments.nonEmpty)
+      .map(leaf => s"\"${leaf.path.mkString(" ")}\"")
+      .mkString("|")
+    s"""# Completes $$cur after the words in $$typed, those between "ccas" and it.
+       |_ccas_complete() {
+       |  # The command; "named" once it is a runnable one, "verbatim" if it has no options, and "names" after a --.
+       |  local cmd="" named="" verbatim="" names=""
+       |  # The options given, one whose value comes next, whether the last word was a switch, and the arguments.
+       |  local given=" " awaiting="" switch="" args=0 last="" w
+       |  for w in "$${typed[@]}"; do
+       |    if [[ -n $$names || ( -n $$verbatim && $$w != -- ) ]]; then (( args++ )); last="$$w"; continue; fi
+       |    if [[ -n $$awaiting ]]; then
+       |      # An option is no value, nor is a --: the one before is refused without its own.
+       |      case "$${w%%=*}" in --|$flagNames) return ;; esac
+       |      awaiting=""; continue
+       |    fi
+       |    # A true or false after a switch is its value.
+       |    if [[ -n $$switch ]]; then switch=""; [[ $$w == true || $$w == false ]] && continue; fi
+       |    # Before a command, an option is refused, or makes the line a call for help.
+       |    [[ -n $$named || $$w == -- || $$w != -* ]] || return
+       |    case "$$w" in $aliasArms esac
+       |    case "$$w" in
+       |      --) names="$$named" ;;
+       |      $valueFlags) awaiting="$$w"; given+="$$w " ;;
+       |      -*=*) given+="$${w%%=*} " ;;
+       |      -?*) switch=1; given+="$$w " ;;
+       |      *)
+       |        if [[ -n $$named ]]; then (( args++ )); last="$$w"
+       |        else
+       |          cmd="$${cmd:+$$cmd }$$w"
+       |          case "$$cmd" in
+       |            ${groups.map(_.name).mkString("|")}) ;;
+       |            $verbatim) named=1 verbatim=1 ;;
+       |            *) named=1 ;;
+       |          esac
+       |        fi ;;
+       |    esac
+       |  done
+       |
+       |  if [[ -n $$awaiting ]]; then
+       |    case "$$awaiting" in
+       |${valueArms.mkString("\n")}
+       |    esac
+       |    return
+       |  fi
+       |
+       |  local kind=""
+       |  local -a opts left
+       |  case "$$cmd" in
+       |    "") _ccas_offer $top; return ;;
+       |${commandArms.mkString("\n")}
+       |    *) return ;;
+       |  esac
+       |
+       |  # After an argument every option is refused but --help, and so is one already given.
+       |  if (( args == 0 )); then
+       |    for w in "$${opts[@]}"; do [[ $$given == *" $$w "* ]] || left+=("$$w"); done
+       |  fi
+       |  if [[ -n $$names ]]; then _ccas_value "$$kind" "$$last"
+       |  elif [[ $$cur == -* || ( -z $$kind && $$args == 0 ) ]]; then _ccas_offer "$${left[@]}" --help
+       |  else _ccas_value "$$kind" "$$last" undashed; fi
+       |}""".stripMargin
+  }
+
+  private val posixFunctions: List[String] =
+    List(posixCacheFunction, posixListFunction, posixValueFunction, posixCompleteFunction)
 
   // --- bash ---
 
-  private def bashLeafArm(leaf: Leaf): String =
-    "    " + leaf.name + ") " + assigns(leaf) + " ;;"
+  // Readline replaces only `$2` of the word typed: in bash, what follows its last : or =, or starts at its last @. So a
+  // name is offered less `$kept`, what comes before that. Readline quotes no name but a path's, in bash 4+.
+  private val bashAddFunction: String =
+    """# _ccas_add NAME QUOTE: offer a name, less what readline keeps of the word typed; QUOTE if readline won't quote it.
+      |_ccas_add() {
+      |  local name="${1#"$kept"}" added="${1#"${word%\$}"}"
+      |  # After an opening quote a name needs no other, but none is offered that adds what the shell would read there.
+      |  case "$cur" in
+      |    \"*) [[ $added != *[\$\`\"\\!]* ]] || return ;;
+      |    \'*) [[ $added != *\'* ]] || return ;;
+      |    *) [[ -z $2 ]] || printf -v name '%q' "$name" ;;
+      |  esac
+      |  COMPREPLY+=("$name")
+      |}""".stripMargin
 
-  private def bashGroupArm(group: Group): String = {
-    val header = List(
-      "    " + group.name + ")",
-      "      case \"$sub\" in",
-      "        \"\") COMPREPLY=( $(compgen -W \"" + group.children.mkString(" ") + " --help\" -- \"$cur\") ); return ;;"
-    )
-    val childArms = CompletionSpec.leavesOf(group.name).map(l => "        " + l.name + ") " + assigns(l) + " ;;")
-    val footer    = List("        *) COMPREPLY=(); return ;;", "      esac ;;")
-    (header ++ childArms ++ footer).mkString("\n")
-  }
+  private val bashOfferFunction: String =
+    """_ccas_offer() {
+      |  local name
+      |  for name in "$@"; do if [[ $name == "$word"* ]]; then _ccas_add "$name" quote; fi; done
+      |}""".stripMargin
+
+  // `_ccas_files` uses bash-completion's `_filedir` where loaded, and else reads paths line by line. compopt (bash 4+)
+  // has readline quote them and end a directory with its `/`, which bash 3.2 gets from here (#499).
+  private val bashFilesFunction: String =
+    """_ccas_files() {
+      |  if declare -F _filedir >/dev/null 2>&1; then _filedir; COMPREPLY=("${COMPREPLY[@]#"$kept"}"); return; fi
+      |  local f quote=1
+      |  compopt -o filenames 2>/dev/null && quote=""
+      |  while IFS= read -r f; do
+      |    # Readline can't tell a directory by a path that `$kept` is missing from.
+      |    if [[ -n $quote$kept && -d ${f/#\~\//$HOME/} ]]; then f+=/; compopt -o nospace 2>/dev/null; fi
+      |    _ccas_add "$f" "$quote"
+      |  done < <(compgen -f -- "$word")
+      |}""".stripMargin
+
+  private val bashUnquoteFunction: String =
+    """# Sets $REPLY to a typed word less its opening quote and its backslashes, but for one that was itself escaped.
+      |_ccas_unquote() {
+      |  REPLY="${1#[\"\']}"
+      |  REPLY="${REPLY//\\\\/$'\001'}"
+      |  REPLY="${REPLY//\\/}"
+      |  REPLY="${REPLY//$'\001'/\\}"
+      |}""".stripMargin
+
+  private val bashMainFunction: String =
+    """_ccas() {
+      |  # What follows reads empty arrays and arguments not given, which `set -u` would refuse.
+      |  if [[ $- == *u* ]]; then set +u; _ccas "$@"; set -u; return; fi
+      |  local cur prev words cword w
+      |  COMPREPLY=()
+      |  if declare -F _init_completion >/dev/null 2>&1; then
+      |    _init_completion -n :=@ || return
+      |  else
+      |    # bash 4+ splits a word at : = and @, so a URL would pass for several arguments: rejoin what no space parts.
+      |    local line="$COMP_LINE"
+      |    words=() cword=-1
+      |    for w in "${COMP_WORDS[@]:0:COMP_CWORD+1}"; do
+      |      if (( cword < 0 )) || [[ $line == [[:space:]]* ]]; then
+      |        (( cword++ )); line="${line#"${line%%[![:space:]]*}"}"
+      |      fi
+      |      words[cword]+="$w"
+      |      line="${line#"$w"}"
+      |    done
+      |    # The word under the cursor, up to it.
+      |    line="${COMP_LINE:COMP_POINT}"
+      |    cur="${words[cword]%"${line%%[[:space:]]*}"}"
+      |  fi
+      |  # The words before it as ccas will read them, less any redirection and the file it names. <(this) is no redirection.
+      |  local REPLY word kept="" typed=() redirected="" redirection='^([0-9]*|\{[A-Za-z0-9_]+\})[<>]+'
+      |  for w in "${words[@]:1:cword-1}"; do
+      |    if [[ -n $redirected ]]; then redirected=""
+      |    elif [[ $w =~ $redirection && $w != [\<\>]\(* ]]; then [[ $w == "${BASH_REMATCH[0]}" ]] && redirected=1
+      |    else _ccas_unquote "$w"; typed+=("${REPLY%[\"\']}"); fi
+      |  done
+      |  [[ -z $redirected ]] || return
+      |  _ccas_unquote "$cur"; word="$REPLY"
+      |  _ccas_unquote "$2"; [[ $word == *"$REPLY" ]] && kept="${word%"$REPLY"}"
+      |  _ccas_complete
+      |}""".stripMargin
+
+  // bash 3.2 has no compopt to drop the space after a directory for one completion, so it registers with nospace and
+  // adds the space itself to every candidate but a directory, or one in quotes, where it would go inside them.
+  private val bashRegistration: String =
+    """if type compopt >/dev/null 2>&1; then
+      |  complete -F _ccas ccas
+      |else
+      |  _ccas_spaced() {
+      |    _ccas "$@"
+      |    [[ ${COMP_WORDS[COMP_CWORD]} == [\"\']* ]] && return
+      |    local i
+      |    for i in "${!COMPREPLY[@]}"; do [[ ${COMPREPLY[i]} == */ ]] || COMPREPLY[i]+=" "; done
+      |  }
+      |  complete -o nospace -F _ccas_spaced ccas
+      |fi""".stripMargin
 
   val bash: String = {
-    val arms = CompletionSpec.topLevel.flatMap { name =>
-      CompletionSpec.groups.find(_.name == name).map(bashGroupArm)
-        .orElse(CompletionSpec.topLevelLeaves.find(_.name == name).map(bashLeafArm))
-    }
-    val lines = List(
-      "# bash completion for ccas — generated, pure-shell (JVM-free, instant). See Sootopolis/ccas#49.",
-      "#",
-      "# DO NOT EDIT — generated by `ccas completion bash`.",
-      "# In the ccas repo, regenerate completions/ccas.bash after a command-tree change as .claude/rules/cli.md says.",
-      "# TestCcasCompletion asserts this file equals the emitter output and stays valid bash.",
-      "#",
-      "# Install:  ln -sf \"$PWD/completions/ccas.bash\" ~/.local/share/bash-completion/completions/ccas",
-      "# (bash-completion auto-loads it; or `source` it from ~/.bashrc).",
-      "#",
-      "# Club-slug and job-id completion read caches refreshed by normal ccas commands:",
-      "#   ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/clubs.txt        (one slug per line)",
-      "#   ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/recent-jobs.txt  (one job id per line)",
-      "#",
-      "# COMPREPLY=( $(compgen ...) ) is the standard, bash-3.2/macOS-safe completion idiom; the word-splitting is",
-      "# intentional (compgen yields newline-separated, space-free candidates). mapfile is the SC2207 fix but is bash 4+.",
-      "# File paths may hold spaces or glob characters, so _ccas_files reads them line by line instead.",
-      "# shellcheck disable=SC2207",
-      ""
-    ) ++ posixCacheFunction ++ List(
-      ""
-    ) ++ envValuesFunction ++ List(
-      ""
-    ) ++ bashFilesFunction ++ List(
-      "",
-      "_ccas() {",
-      "  local cur prev words cword",
-      "  if declare -F _init_completion >/dev/null 2>&1; then",
-      "    _init_completion -n : || return",
-      "  else",
-      "    cur=\"${COMP_WORDS[COMP_CWORD]}\"",
-      "    prev=\"${COMP_WORDS[COMP_CWORD-1]}\"",
-      "    cword=$COMP_CWORD",
-      "    words=(\"${COMP_WORDS[@]}\")",
-      "  fi",
-      "",
-      "  local top=\"" + top + "\"",
-      "  local global=\"" + global + "\"",
-      "  local envkeys=\"" + envKeys + "\"",
-      "  local setkeys=\"" + settingKeys + "\"",
-      "",
-      "  # First non-flag word after \"ccas\" is the command; the next is the subcommand (" + groupNames + ").",
-      "  local cmd=\"\" sub=\"\" i",
-      "  for (( i = 1; i < cword; i++ )); do",
-      "    case \"${words[i]}\" in",
-      "      -*) ;;",
-      "      *) if [[ -z $cmd ]]; then cmd=\"${words[i]}\"; else sub=\"${words[i]}\"; break; fi ;;",
-      "    esac",
-      "  done",
-      "",
-      "  # Right after --club: offer cached club slugs. After --file: paths. Right after any other value flag: nothing.",
-      "  case \"$prev\" in",
-      "    " + CompletionSpec.clubFlag + ") COMPREPLY=( $(compgen -W \"$(_ccas_cache clubs.txt)\" -- \"$cur\") ); return ;;",
-      "    " + CompletionSpec.fileFlag + ") _ccas_files; return ;;",
-      "    " + valueGuard + ") return ;;",
-      "  esac",
-      "",
-      "  local opts=\"\" pos=\"\"",
-      "  case \"$cmd\" in",
-      "    \"\") COMPREPLY=( $(compgen -W \"$top $global\" -- \"$cur\") ); return ;;"
-    ) ++ arms ++ List(
-      "    *) COMPREPLY=(); return ;;",
-      "  esac",
-      "",
-      "  if [[ $cur == -* ]]; then",
-      "    COMPREPLY=( $(compgen -W \"$opts --help\" -- \"$cur\") ); return",
-      "  fi",
-      "",
-      "  # Index of the current positional (0 = first), skipping flags and the value a value-flag consumes.",
-      "  local posn=0 j skip=0 w base=1",
-      "  for (( j = 1; j < cword; j++ )); do",
-      "    w=\"${words[j]}\"",
-      "    if (( skip )); then skip=0; continue; fi",
-      "    case \"$w\" in",
-      "      -*) case \"$w\" in " + valueGuard + ") skip=1 ;; esac ;;",
-      "      *) (( posn++ )) ;;",
-      "    esac",
-      "  done",
-      "  [[ " + groupBaseGuard + " ]] && base=2",
-      "  local posIndex=$(( posn - base ))",
-      "",
-      "  case \"$pos\" in",
-      "    slug)   (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$(_ccas_cache clubs.txt)\" -- \"$cur\") ) ;;",
-      "    jobid)  (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$(_ccas_cache recent-jobs.txt)\" -- \"$cur\") ) ;;",
-      "    shell)  (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"" + shellWords + "\" -- \"$cur\") ) ;;",
-      "    envkey) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$envkeys\" -- \"$cur\") ) ;;",
-      // `config set` takes no flags, so the word before its value is always the key.
-      "    envset) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$envkeys\" -- \"$cur\") )",
-      "            (( posIndex == 1 )) && COMPREPLY=( $(compgen -W \"$(_ccas_env_values \"$prev\")\" -- \"$cur\") ) ;;",
-      "    setkey) (( posIndex == 0 )) && COMPREPLY=( $(compgen -W \"$setkeys\" -- \"$cur\") ) ;;",
-      "    *) COMPREPLY=( $(compgen -W \"$opts --help\" -- \"$cur\") ) ;;",
-      "  esac",
-      "}"
-    ) ++ bashRegistration
-    lines.mkString("\n") + "\n"
+    val header =
+      """# bash completion for ccas — generated, pure-shell (JVM-free, instant). See Sootopolis/ccas#49.
+        |#
+        |# DO NOT EDIT — generated by `ccas completion bash`.
+        |# In the ccas repo, regenerate completions/ccas.bash after a command-tree change as .claude/rules/cli.md says.
+        |# TestCcasCompletion asserts this file equals the emitter output and stays valid bash.
+        |#
+        |# Install:  ln -sf "$PWD/completions/ccas.bash" ~/.local/share/bash-completion/completions/ccas
+        |# (bash-completion auto-loads it; or `source` it from ~/.bashrc).
+        |#
+        |# Club names and job ids come from files in ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/, one to a line, which normal
+        |# ccas commands refresh.""".stripMargin
+    // The registration ends the function it registers.
+    val bashFunctions = List(
+      bashAddFunction,
+      bashOfferFunction,
+      bashFilesFunction,
+      bashUnquoteFunction,
+      bashMainFunction + "\n" + bashRegistration
+    )
+    (List(header) ++ posixFunctions ++ bashFunctions).mkString("\n\n") + "\n"
   }
 
   // --- zsh ---
 
-  private def zshLeafArm(leaf: Leaf): String =
-    "    " + leaf.name + ") " + assigns(leaf) + " ;;"
-
-  private def zshGroupArm(group: Group): String = {
-    val header = List(
-      "    " + group.name + ")",
-      "      case \"$sub\" in",
-      "        \"\") compadd -- " + group.children.mkString(" ") + " --help; return ;;"
-    )
-    val childArms = CompletionSpec.leavesOf(group.name).map(l => "        " + l.name + ") " + assigns(l) + " ;;")
-    val footer    = List("        *) return ;;", "      esac ;;")
-    (header ++ childArms ++ footer).mkString("\n")
-  }
-
   val zsh: String = {
-    val arms = CompletionSpec.topLevel.flatMap { name =>
-      CompletionSpec.groups.find(_.name == name).map(zshGroupArm)
-        .orElse(CompletionSpec.topLevelLeaves.find(_.name == name).map(zshLeafArm))
-    }
-    val lines = List(
-      "# zsh completion for ccas — generated, pure-shell (JVM-free). See Sootopolis/ccas#49.",
-      "# Enable:  eval \"$(ccas completion zsh)\"   (add to ~/.zshrc, after `autoload -Uz compinit && compinit`).",
-      ""
-    ) ++ posixCacheFunction ++ List(
-      ""
-    ) ++ envValuesFunction ++ List(
-      "",
-      "_ccas() {",
-      "  local top=\"" + top + "\"",
-      "  local global=\"" + global + "\"",
-      "  local envkeys=\"" + envKeys + "\"",
-      "  local setkeys=\"" + settingKeys + "\"",
-      "  local cur=\"${words[CURRENT]}\" prev=\"${words[CURRENT-1]}\"",
-      "",
-      "  local cmd=\"\" sub=\"\" i",
-      "  for (( i = 2; i < CURRENT; i++ )); do",
-      "    case \"${words[i]}\" in",
-      "      -*) ;;",
-      "      *) if [[ -z $cmd ]]; then cmd=\"${words[i]}\"; else sub=\"${words[i]}\"; break; fi ;;",
-      "    esac",
-      "  done",
-      "",
-      "  case \"$prev\" in",
-      "    " + CompletionSpec.clubFlag + ") compadd -- ${(f)\"$(_ccas_cache clubs.txt)\"}; return ;;",
-      "    " + CompletionSpec.fileFlag + ") _files; return ;;",
-      "    " + valueGuard + ") return ;;",
-      "  esac",
-      "",
-      "  local opts=\"\" pos=\"\"",
-      "  case \"$cmd\" in",
-      "    \"\") compadd -- ${=top} ${=global}; return ;;"
-    ) ++ arms ++ List(
-      "    *) return ;;",
-      "  esac",
-      "",
-      "  if [[ $cur == -* ]]; then compadd -- ${=opts} --help; return; fi",
-      "",
-      "  local posn=0 j skip=0 w base=1",
-      "  for (( j = 2; j < CURRENT; j++ )); do",
-      "    w=\"${words[j]}\"",
-      "    if (( skip )); then skip=0; continue; fi",
-      "    case \"$w\" in",
-      "      -*) case \"$w\" in " + valueGuard + ") skip=1 ;; esac ;;",
-      "      *) (( posn++ )) ;;",
-      "    esac",
-      "  done",
-      "  [[ " + groupBaseGuard + " ]] && base=2",
-      "  local posIndex=$(( posn - base ))",
-      "",
-      "  case \"$pos\" in",
-      "    slug)   (( posIndex == 0 )) && compadd -- ${(f)\"$(_ccas_cache clubs.txt)\"} ;;",
-      "    jobid)  (( posIndex == 0 )) && compadd -- ${(f)\"$(_ccas_cache recent-jobs.txt)\"} ;;",
-      s"    shell)  (( posIndex == 0 )) && compadd -- $shellWords ;;",
-      "    envkey) (( posIndex == 0 )) && compadd -- ${=envkeys} ;;",
-      "    envset) (( posIndex == 0 )) && compadd -- ${=envkeys}",
-      "            (( posIndex == 1 )) && compadd -- ${=$(_ccas_env_values \"$prev\")} ;;",
-      "    setkey) (( posIndex == 0 )) && compadd -- ${=setkeys} ;;",
-      "    *) compadd -- ${=opts} --help ;;",
-      "  esac",
-      "}",
-      "",
-      "compdef _ccas ccas 2>/dev/null"
-    )
-    lines.mkString("\n") + "\n"
+    val header =
+      """# zsh completion for ccas — generated, pure-shell (JVM-free). See Sootopolis/ccas#49.
+        |# Enable:  eval "$(ccas completion zsh)"   (add to ~/.zshrc, after `autoload -Uz compinit && compinit`).""".stripMargin
+    val main =
+      """_ccas_offer() { compadd -- "$@" }
+        |
+        |_ccas_files() { _files }
+        |
+        |_ccas() {
+        |  local cur="${words[CURRENT]}"
+        |  local -a typed
+        |  typed=("${(@Q)words[2,CURRENT-1]}")
+        |  _ccas_complete
+        |}
+        |
+        |compdef _ccas ccas 2>/dev/null""".stripMargin
+    (List(header) ++ posixFunctions ++ List(main)).mkString("\n\n") + "\n"
   }
 
   // --- fish ---
 
-  private def fishLong(flag: String): String = flag.stripPrefix("--")
-
-  private def fishCond(leaf: Leaf): String = leaf.path match {
-    case g :: c :: Nil => "__fish_seen_subcommand_from " + g + "; and __fish_seen_subcommand_from " + c
-    case name :: Nil   => "__fish_seen_subcommand_from " + name
-    case _             => ""
-  }
+  private def fishCond(leaf: Leaf): String = leaf.path.map("__fish_seen_subcommand_from " + _).mkString("; and ")
 
   private def fishFlagLines(leaf: Leaf): List[String] = {
-    val cond = fishCond(leaf)
     // `--help` is on every command (zio-cli built-in); append it for parity with the bash/zsh scripts.
-    (leaf.flags :+ "--help").distinct.map { f =>
-      val rArg = if (leaf.valueFlags.contains(f)) " -r" else ""
-      // `--club` takes a club slug as its value: offer the cached slugs as its argument candidates. `-F` offers files
-      // to `--file`, overriding the script's `complete -c ccas -f`.
-      val valueArg =
-        if (f == CompletionSpec.clubFlag) { " -a '(__fish_ccas_cache clubs.txt)'" }
-        else if (f == CompletionSpec.fileFlag) { " -F" }
-        else { "" }
-      "complete -c ccas -n '" + cond + "' -l " + fishLong(f) + rArg + valueArg
+    val help = Flag(name = "--help", aliases = Nil, valueOption = None)
+    (leaf.flags :+ help).map { flag =>
+      val names = (flag.aliases :+ flag.name).map { name =>
+        if (name.startsWith("--")) { s" -l ${name.drop(2)}" }
+        else { s" -s ${name.drop(1)}" }
+      }
+      s"complete -c ccas -n '${fishCond(leaf)}'${names.mkString}${flag.valueOption.fold("")(" -r" + fishValue(_))}"
     }
   }
 
-  // NOTE: fish offers a command's positional candidates (club slugs for `use-club`, job ids for `logs`, shells for
-  // `completion`) without a positional-count guard — fish has no portable positional primitive. Harmless: they are
-  // prefix-filtered. `config set` offers key names until a key is typed, then its values, even after a value.
-  private def fishPosLines(leaf: Leaf): List[String] = {
+  /** What a `complete` line adds to offer a value; `-F` overrides the script's own `complete -c ccas -f`. */
+  private def fishValue(offer: Offer): String = offer match {
+    case Offer.Cached(file)                      => s" -a '(__fish_ccas_cache $file)'"
+    case Offer.Words(_, words)                   => s" -a '${words.mkString(" ")}'"
+    case Offer.Files                             => " -F"
+    case Offer.WordsAfter(_, _) | Offer.FreeForm => ""
+  }
+
+  // fish offers a command's arguments without counting those typed: it has no portable way to. Harmless, as they are
+  // prefix-filtered. A fixed list is offered until one of its words is typed, and what suits a word once that is.
+  private def fishArgumentLines(leaf: Leaf): List[String] = {
     val cond = fishCond(leaf)
-    leaf.positional match {
-      case PositionalKind.Slug   => List(fishArgLine(cond, "(__fish_ccas_cache clubs.txt)"))
-      case PositionalKind.JobId  => List(fishArgLine(cond, "(__fish_ccas_cache recent-jobs.txt)"))
-      case PositionalKind.Shell  => List(fishArgLine(cond, shellWords))
-      case PositionalKind.EnvKey => List(fishArgLine(cond, envKeys))
-      case PositionalKind.EnvSetting =>
-        fishArgLine(cond + "; and not __fish_seen_subcommand_from " + envKeys, envKeys) :: envValueGroups.map {
-          case (values, keys) => fishArgLine(cond + "; and __fish_seen_subcommand_from " + keys.mkString(" "), values)
+    leaf.arguments.distinct.flatMap {
+      case Offer.WordsAfter(_, choices) =>
+        choices.map { choice =>
+          fishArgumentLine(
+            s"$cond; and __fish_seen_subcommand_from ${choice.keys.mkString(" ")}",
+            s" -a '${choice.words.mkString(" ")}'"
+          )
         }
-      // Until a key is typed, so `settings set <key>` offers nothing for the value.
-      case PositionalKind.SettingKey =>
-        List(fishArgLine(cond + "; and not __fish_seen_subcommand_from " + settingKeys, settingKeys))
-      case _ => Nil
+      case offer @ Offer.Words(_, words) =>
+        List(fishArgumentLine(s"$cond; and not __fish_seen_subcommand_from ${words.mkString(" ")}", fishValue(offer)))
+      case Offer.FreeForm => Nil
+      case offer          => List(fishArgumentLine(cond, fishValue(offer)))
     }
   }
 
-  private def fishArgLine(when: String, offered: String): String =
-    "complete -c ccas -n '" + when + "' -f -a '" + offered + "'"
+  private def fishArgumentLine(when: String, offered: String): String = s"complete -c ccas -n '$when' -f$offered"
 
   // The help is free text from `CliCommand`, so what fish's double quotes would read as syntax is escaped.
-  private def fishDescription(path: List[String]): String =
-    "\"" + CompletionSpec.summary(path).replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$") + "\""
+  private def fishDescription(summary: String): String =
+    "\"" + summary.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$") + "\""
 
   val fish: String = {
     val header = List(
@@ -404,21 +383,18 @@ object CompletionEmitter {
       "complete -c ccas -f"
     )
     // Top-level subcommands (only before any subcommand is chosen).
-    val topSubs = CompletionSpec.topLevel.map { name =>
-      "complete -c ccas -n '__fish_use_subcommand' -a '" + name + "' -d " + fishDescription(List(name))
+    val topSubs = CompletionSpec.entries.map { entry =>
+      s"complete -c ccas -n '__fish_use_subcommand' -a '${entry.name}' -d ${fishDescription(entry.summary)}"
     }
     // Group children (e.g. blacklist add/list/remove), shown once the group is seen but no child is.
-    val groupChildren = CompletionSpec.groups.flatMap { g =>
-      val notAny = "; and not __fish_seen_subcommand_from " + g.children.mkString(" ")
-      CompletionSpec.leavesOf(g.name).map { l =>
-        "complete -c ccas -n '__fish_seen_subcommand_from " + g.name + notAny + "' -a '" + l.name +
-          "' -d " + fishDescription(l.path)
-      }
+    val groupChildren = groups.flatMap { group =>
+      val when = s"__fish_seen_subcommand_from ${group.name}; and not __fish_seen_subcommand_from " +
+        group.leaves.map(_.name).mkString(" ")
+      group.leaves.map(leaf => s"complete -c ccas -n '$when' -a '${leaf.name}' -d ${fishDescription(leaf.summary)}")
     }
-    val flagLines = CompletionSpec.leaves.flatMap(fishFlagLines) ++
-      List("complete -c ccas -n '__fish_use_subcommand' -l version")
-    val posLines = CompletionSpec.leaves.flatMap(fishPosLines)
-    (header ++ List("") ++ topSubs ++ List("") ++ groupChildren ++ List("") ++ flagLines ++ List("") ++ posLines)
-      .mkString("\n") + "\n"
+    val flagLines = CompletionSpec.leaves.flatMap(fishFlagLines) :+
+      "complete -c ccas -n '__fish_use_subcommand' -l version"
+    val argumentLines = CompletionSpec.leaves.flatMap(fishArgumentLines)
+    List(header, topSubs, groupChildren, flagLines, argumentLines).map(_.mkString("\n")).mkString("\n\n") + "\n"
   }
 }

@@ -1,29 +1,15 @@
 package ccas.cli
 
-import scala.annotation.tailrec
-
 import zio.UIO
 import zio.cli.{Args, BuiltInOption, Command, CommandDirective, HelpDoc, Options}
+
+import ccas.cli.CommandTree.Node
 
 /** The `--help` screens, drawn from the [[CliCommand]] tree. zio-cli still decides that a line asks for help; this
   * decides what the screen says, since zio-cli's own surrounds each line of ours with generic sentences about its
   * type and arity, and a banner (#592).
   */
 private[cli] object HelpScreen {
-
-  /** A command at `path` from `ccas`, with its subcommands. */
-  final case class Node(path: List[String], single: Command.Single[?, ?], children: List[Node]) {
-
-    val name: String = path.mkString(" ")
-
-    /** The runnable commands at or below this one, in tree order. */
-    def leaves: List[Node] =
-      if (children.isEmpty) { List(this) }
-      else { children.flatMap(_.leaves) }
-
-    /** This command and every one below it, in tree order. */
-    def all: List[Node] = this :: children.flatMap(_.all)
-  }
 
   private val Width = 80
 
@@ -33,17 +19,6 @@ private[cli] object HelpScreen {
 
   /** The widest name a two-column list makes room for; a wider one puts its description on the next line. */
   private val MaxNameWidth = 26
-
-  /** The `ccas` command and the tree below it. */
-  def tree(command: Command[?]): List[Node] = nodes(command, Nil)
-
-  private def nodes(command: Command[?], prefix: List[String]): List[Node] = command match {
-    case Command.Map(inner, _)       => nodes(inner, prefix)
-    case Command.OrElse(left, right) => nodes(left, prefix) ++ nodes(right, prefix)
-    case Command.Subcommands(parent, child) =>
-      nodes(parent, prefix).map(node => node.copy(children = nodes(child, node.path)))
-    case single: Command.Single[?, ?] => List(Node(prefix :+ single.name, single, Nil))
-  }
 
   /** The screen a line shows, if zio-cli reads it as asking for help: `--help` or `-h`, or a group named alone. */
   def requested(command: Command[?], words: List[String]): UIO[Option[String]] =
@@ -57,20 +32,9 @@ private[cli] object HelpScreen {
         }
       )
 
-  /** The screen of the command a line's leading words name. Like zio-cli, it passes over a `--` before a name. */
+  /** The screen of the command a line's leading words name. */
   private def forLine(command: Command[?], words: List[String]): Option[String] =
-    named(tree(command), "ccas" :: words, None).map(render)
-
-  @tailrec
-  private def named(candidates: List[Node], words: List[String], foundOption: Option[Node]): Option[Node] =
-    words.dropWhile(_ == "--") match {
-      case word :: rest =>
-        candidates.find(_.path.last == word) match {
-          case Some(node) => named(node.children, rest, Some(node))
-          case None       => foundOption
-        }
-      case Nil => foundOption
-    }
+    CommandTree.find(command, "ccas" :: words).map(named => render(named.node))
 
   def render(node: Node): String = {
     val sections = List(

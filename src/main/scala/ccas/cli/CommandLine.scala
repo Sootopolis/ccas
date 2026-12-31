@@ -11,14 +11,16 @@ import zio.cli.{Command, Options, ValidationError, ValidationErrorType}
   */
 private[cli] object CommandLine {
 
-  /** The runnable command a line names, by its path from `ccas`, and the words after that path. */
-  private final case class Leaf(path: List[String], single: Command.Single[?, ?], words: List[String]) {
+  /** The runnable command a line names, and the words after its name. */
+  private final case class Leaf(node: CommandTree.Node, words: List[String]) {
 
-    val name: String = path.mkString(" ")
+    val path: List[String] = node.path
 
-    val options: List[Options.Single[?]] = single.options.flatten.collect { case option: Options.Single[?] => option }
+    val name: String = node.name
 
-    val maxArgs: Int = single.args.maxSize
+    val options: List[Options.Single[?]] = node.options
+
+    val maxArgs: Int = node.single.args.maxSize
 
     /** Whether it takes its arguments as typed, having no options to mistake them for. `config set` is one, and its
       * value may be a secret, so a refusal of such a command repeats no argument.
@@ -37,27 +39,10 @@ private[cli] object CommandLine {
     * if they start with a dash, as some clubs' and players' names do. `--help` after other words still asks for help.
     */
   def check(command: Command[?], args: List[String]): IO[String, List[String]] =
-    find(command, Nil, "ccas" :: args) match {
-      case Some(leaf) => checkLeaf(leaf)
+    CommandTree.find(command, "ccas" :: args) match {
+      case Some(named) if named.node.children.isEmpty => checkLeaf(Leaf(named.node, named.words))
       // The line names no runnable command: zio-cli shows a group's help, or refuses the name.
-      case None => ZIO.succeed(args)
-    }
-
-  // zio-cli passes over a `--` before a command's name, so it is passed over here too.
-  private def find(command: Command[?], path: List[String], words: List[String]): Option[Leaf] =
-    command match {
-      case Command.Map(inner, _)       => find(inner, path, words)
-      case Command.OrElse(left, right) => find(left, path, words).orElse(find(right, path, words))
-      case Command.Subcommands(parent, child) =>
-        named(words, parent.names).flatMap((name, rest) => find(child, path :+ name, rest))
-      case single: Command.Single[?, ?] =>
-        named(words, single.names).map((name, rest) => Leaf(path :+ name, single, rest))
-    }
-
-  private def named(words: List[String], names: Set[String]): Option[(String, List[String])] =
-    words.dropWhile(_ == "--") match {
-      case name :: rest if names.contains(name) => Some((name, rest))
-      case _                                    => None
+      case _ => ZIO.succeed(args)
     }
 
   private def checkLeaf(leaf: Leaf): IO[String, List[String]] = {
