@@ -51,12 +51,12 @@ object TestBlacklistRoutes extends ZIOSpecDefault {
   private val seedAt        = Instant.parse("2026-04-01T00:00:00Z")
 
   private val ensureClub = Club.upsert(
-    Club(testClubId, seedAt, testClubSlug, "Blacklist Test Club", None, None, None)
+    Club(testClubId, seedAt, testClubSlug, "Blacklist Test Club", None, None, None, None)
   )
 
   // Leaves `testClubSlug` a former name of the club, which only `club_name` still knows.
   private val renameClub = Club.upsert(
-    Club(testClubId, seedAt, renamedSlug, "Blacklist Test Club", None, None, None)
+    Club(testClubId, seedAt, renamedSlug, "Blacklist Test Club", None, None, None, None)
   )
 
   private def ensurePlayer(playerId: PlayerId, username: String) =

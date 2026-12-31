@@ -28,7 +28,8 @@ object TestClubResolution extends ZIOSpecDefault {
 
   private val t0: Instant = LocalDateTime.of(2025, 6, 1, 0, 0).toInstant(ZoneOffset.UTC)
 
-  private def club(id: Long, slug: String): Club = Club(ClubId(id), t0, ClubSlug(slug), s"Club $id", None, None, None)
+  private def club(id: Long, slug: String): Club =
+    Club(ClubId(id), t0, ClubSlug(slug), s"Club $id", None, None, None, None)
 
   private val realClub    = club(200, "club-a")
   private val realNamed   = NamedClub(realClub.clubId, realClub.slug)

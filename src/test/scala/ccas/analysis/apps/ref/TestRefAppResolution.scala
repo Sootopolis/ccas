@@ -217,7 +217,7 @@ object TestRefAppResolution extends ZIOSpecDefault {
   private def testDoesNotResolveClubUnderATakenName = test("does not resolve a club under a name another club took") {
     for {
       _      <- seedDb
-      _      <- Club.upsert(Club(clubId1, t0, clubSlug0, "Club 1", None, None, None))
+      _      <- Club.upsert(Club(clubId1, t0, clubSlug0, "Club 1", None, None, None, None))
       client <- fakeChessComClient(takenNameResponses(clubId1))
       _      <- runPopulate(client, forceSkipped = false, upgradeRefs = false)
       loser  <- ClubMatchRef.selectId(clubId0)

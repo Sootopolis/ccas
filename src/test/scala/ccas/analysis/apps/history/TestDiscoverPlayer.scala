@@ -45,7 +45,7 @@ object TestDiscoverPlayer extends ZIOSpecDefault {
       knownPlayers: Map[String, PlayerId],
       crawled: Set[PlayerId]
     ): RIO[PostgresClient, ProcessingContext] =
-      Club.upsert(Club(clubId, t0, clubSlug, "Discover test", None, None, None)) *>
+      Club.upsert(Club(clubId, t0, clubSlug, "Discover test", None, None, None, None)) *>
         ProcessingContext.make(client, clubId, clubSlug, knownPlayers, crawled)
 
     def resolve(ctx: ProcessingContext, isOurTeam: Boolean): RIO[ProgressDisplay & PostgresClient, Option[PlayerId]] =

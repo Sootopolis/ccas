@@ -36,7 +36,7 @@ object TestHistoryRunClock extends ZIOSpecDefault {
       )
       for {
         client <- TestChessComClientSupport.fakeClient(routes)
-        _      <- Club.upsert(Club(clubId, pinned, slug, "History run clock", None, None, None))
+        _      <- Club.upsert(Club(clubId, pinned, slug, "History run clock", None, None, None, None))
         // A fixed java.time clock rather than TestClock: its sleeps stay real, so the client's pacing still runs.
         _ <- ZIO.withClock(Clock.ClockJava(JClock.fixed(pinned, ZoneOffset.UTC))) {
           HistoryTestSupport.plainRun(slug)

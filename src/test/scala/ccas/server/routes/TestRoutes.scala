@@ -500,7 +500,7 @@ object TestRoutes extends ZIOSpecDefault {
   // #254: a slug the club used to hold still submits the job, against the current slug, flagged Renamed.
   private def testMembershipByFormerSlug =
     test("POST /api/jobs/membership by a former slug runs the job and reports Renamed with the current slug") {
-      val club = Club(ClubId(210), t0, ClubSlug("route-current"), "Renamed Route Club", None, None, None)
+      val club = Club(ClubId(210), t0, ClubSlug("route-current"), "Renamed Route Club", None, None, None, None)
       for {
         _    <- Club.upsert(club.copy(slug = ClubSlug("route-former")))
         _    <- Club.upsert(club)
@@ -964,8 +964,8 @@ object TestRoutes extends ZIOSpecDefault {
   private val testClub = """{"kind":"by_slug","slug":"test-club"}"""
 
   private val ensureClubs = for {
-    _ <- Club.upsert(Club(ClubId(200), t0, ClubSlug("test-club"), "Test Club", None, None, None))
-    _ <- Club.upsert(Club(ClubId(201), t0, ClubSlug("other-club"), "Other Club", None, None, None))
+    _ <- Club.upsert(Club(ClubId(200), t0, ClubSlug("test-club"), "Test Club", None, None, None, None))
+    _ <- Club.upsert(Club(ClubId(201), t0, ClubSlug("other-club"), "Other Club", None, None, None, None))
   } yield ()
 
   // Job submission and schedules refuse a club that is not managed, so their tests mark both clubs.
@@ -984,8 +984,8 @@ object TestRoutes extends ZIOSpecDefault {
   // forth, which leaves it the one club that ever held either name.
   private val renamedClubId = ClubId(210)
   private val ensureRenamedClub = for {
-    _ <- Club.upsert(Club(renamedClubId, t0, ClubSlug("renamed-from"), "Renamed Club", None, None, None))
-    _ <- Club.upsert(Club(renamedClubId, t0, ClubSlug("renamed-to"), "Renamed Club", None, None, None))
+    _ <- Club.upsert(Club(renamedClubId, t0, ClubSlug("renamed-from"), "Renamed Club", None, None, None, None))
+    _ <- Club.upsert(Club(renamedClubId, t0, ClubSlug("renamed-to"), "Renamed Club", None, None, None, None))
   } yield ()
 
   // Seed a completed recruitment run linked to `jobId` with the given invited/deferred candidates (each a
@@ -1178,7 +1178,7 @@ object TestRoutes extends ZIOSpecDefault {
         invited = List((9201L, "erin")),
         deferred = Nil
       )
-      _ <- Club.upsert(Club(ClubId(202), t0, ClubSlug("empty-club"), "Empty Club", None, None, None))
+      _ <- Club.upsert(Club(ClubId(202), t0, ClubSlug("empty-club"), "Empty Club", None, None, None, None))
       byRun <- JobRoutes.routes.runZIO(
         jsonRequest(Method.GET, s"/api/recruitment/runs/${RecruitmentRunId.unwrap(runId)}/report")
       )
@@ -2080,8 +2080,8 @@ object TestRoutes extends ZIOSpecDefault {
 
   // 203 takes 202's name, so 202 holds none — what the `_stale_` tombstones used to stand in for.
   private val contestName =
-    Club.upsert(Club(ClubId(202), t0, ClubSlug("contested-club"), "Losing Club", None, None, None)) *>
-      Club.upsert(Club(ClubId(203), t0, ClubSlug("contested-club"), "Holding Club", None, None, None))
+    Club.upsert(Club(ClubId(202), t0, ClubSlug("contested-club"), "Losing Club", None, None, None, None)) *>
+      Club.upsert(Club(ClubId(203), t0, ClubSlug("contested-club"), "Holding Club", None, None, None, None))
 
   // Drops the contest's clubs, so they don't leak into the shared schema for any later test.
   private val dropContest = TestDbCleanup.deleteClub(ClubId(202)) *> TestDbCleanup.deleteClub(ClubId(203))
@@ -2245,7 +2245,7 @@ object TestRoutes extends ZIOSpecDefault {
       val stale = ClubId(231)
       (for {
         _      <- resetManaged
-        _      <- Club.upsert(Club(stale, t0, ClubSlug("real-name"), "Stale Club", None, None, None))
+        _      <- Club.upsert(Club(stale, t0, ClubSlug("real-name"), "Stale Club", None, None, None, None))
         client <- fakeChessComClient(Map("club/unseen-club" -> apiClubJson(230, "real-name")))
         resp   <- markUnseen(client)
         list   <- ManagedClub.selectAllWithClub
@@ -2276,7 +2276,7 @@ object TestRoutes extends ZIOSpecDefault {
   // 232 once held `taken-name`, so that is whom our own record gives for it.
   private val seedRenamed =
     resetManaged *> ZIO.foreachDiscard(List(takenName, ClubSlug("renamed-since"))) { slug =>
-      Club.upsert(Club(renamedId, t0, slug, "Renamed Club", None, None, None))
+      Club.upsert(Club(renamedId, t0, slug, "Renamed Club", None, None, None, None))
     }
 
   private val dropRenamed = (resetManaged *> TestDbCleanup.deleteClub(renamedId)).orDie
@@ -2460,7 +2460,7 @@ object TestRoutes extends ZIOSpecDefault {
   private def testFormerNamesWhileRefused =
     test("clubs submitted by former names keep their local answers, all after 20 s of Chess.com refusing us") {
       val renamed = List(231L -> "refused-one", 232L -> "refused-two")
-        .map((id, slug) => Club(ClubId(id), t0, ClubSlug(slug), "Renamed Club", None, None, None))
+        .map((id, slug) => Club(ClubId(id), t0, ClubSlug(slug), "Renamed Club", None, None, None, None))
       def formerName(club: Club) = ClubSlug(s"${club.slug}-former")
       val queries                = renamed.map(club => ClubQuery.BySlug(formerName(club)): ClubQuery)
       (for {
@@ -2648,9 +2648,9 @@ object TestRoutes extends ZIOSpecDefault {
         previous = List(ClubRef(formerHolder, Some(ClubSlug("moved-to"))))
       )
       for {
-        _                 <- Club.upsert(Club(formerHolder, t0, ClubSlug("moved-from"), "Moved Club", None, None, None))
-        _                 <- Club.upsert(Club(formerHolder, t0, ClubSlug("moved-to"), "Moved Club", None, None, None))
-        client            <- fakeChessComClient(Map("club/moved-from" -> apiClubJson(229, "moved-from")))
+        _      <- Club.upsert(Club(formerHolder, t0, ClubSlug("moved-from"), "Moved Club", None, None, None, None))
+        _      <- Club.upsert(Club(formerHolder, t0, ClubSlug("moved-to"), "Moved Club", None, None, None, None))
+        client <- fakeChessComClient(Map("club/moved-from" -> apiClubJson(229, "moved-from")))
         (status, decoded) <- resolveClub(movedFrom).updateService[ChessComClient](_ => client)
         _                 <- TestDbCleanup.deleteClub(ClubId(229))
         _                 <- TestDbCleanup.deleteClub(formerHolder)

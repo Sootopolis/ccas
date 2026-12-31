@@ -126,6 +126,12 @@ A cancelled match that still answers has `status: finished`, so `finished` does 
 
 *Observed 2026-10-17: devon-chess's 500 reached 2009, the-great-british-empire's only January 2025, against 11,021 of its matches found through players' lists back to its founding in 2013.*
 
+### An empty match list means the club has never played
+
+`/pub/club/{slug}/matches` gives a club that has never had a match, started or in registration, an empty list: `{"finished":[],"in_progress":[],"registered":[]}`. Take that as an answer, unlike a [404](#a-club-can-be-reported-missing-for-months) or a [500](#a-clubs-match-list-can-fail-while-its-profile-answers), which say nothing about the club's matches.
+
+*Observed 2026-12-30 ([#728](https://github.com/Sootopolis/ccas/issues/728)): 5,689 clubs had this list, and we held no match, match date or match ref for any of them.*
+
 ### A match can stay in registration for years
 
 A match that never starts can stay under `registered` in its clubs' match lists, with `status: registration` on its own page, long after a club it is listed for stopped playing. The list and the page may give it no start time, or a planned one long past. So never take a registration as a sign that a club is active, nor its planned start as a start.

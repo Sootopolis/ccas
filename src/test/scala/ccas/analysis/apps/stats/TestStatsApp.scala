@@ -54,8 +54,8 @@ object TestStatsApp extends ZIOSpecDefault {
 
   private def testMemberStatsReturnsResult = test("all-time contributions count each player's boards and results") {
     for {
-      _ <- Club.upsert(Club(clubId, Times.t0, clubSlug, "Test Club", None, None, None))
-      _ <- Club.upsert(Club(oppId, Times.t0, ClubSlug("opp"), "Opponent", None, None, None))
+      _ <- Club.upsert(Club(clubId, Times.t0, clubSlug, "Test Club", None, None, None, None))
+      _ <- Club.upsert(Club(oppId, Times.t0, ClubSlug("opp"), "Opponent", None, None, None, None))
       _ <- Player.insertIfNew(
         Player(pid1, Times.t0, Username.wrap("alice"), PlayerStatusCategory.Active, None, Times.t0)
       )
@@ -98,7 +98,7 @@ object TestStatsApp extends ZIOSpecDefault {
   private def testMemberStatsEmptyClub = test("a club with no matches has no contributions") {
     val emptySlug = ClubSlug("empty-club")
     for {
-      _      <- Club.upsert(Club(ClubId(300), Times.t0, emptySlug, "Empty Club", None, None, None))
+      _      <- Club.upsert(Club(ClubId(300), Times.t0, emptySlug, "Empty Club", None, None, None, None))
       result <- contributions(ClubId(300), None)
     } yield assertTrue(result.isEmpty)
   }
@@ -108,7 +108,7 @@ object TestStatsApp extends ZIOSpecDefault {
       val team2Slug = ClubSlug("team2-club")
       val team2Id   = ClubId(400)
       for {
-        _ <- Club.upsert(Club(team2Id, Times.t0, team2Slug, "Team2 Club", None, None, None))
+        _ <- Club.upsert(Club(team2Id, Times.t0, team2Slug, "Team2 Club", None, None, None, None))
         _ <- Player.insertIfNew(
           Player(pid2, Times.t0, Username.wrap("dave"), PlayerStatusCategory.Active, None, Times.t0)
         )
@@ -156,7 +156,7 @@ object TestStatsApp extends ZIOSpecDefault {
       val noBoardSlug = ClubSlug("noboard-club")
       val noBoardId   = ClubId(500)
       for {
-        _ <- Club.upsert(Club(noBoardId, Times.t0, noBoardSlug, "No Board Club", None, None, None))
+        _ <- Club.upsert(Club(noBoardId, Times.t0, noBoardSlug, "No Board Club", None, None, None, None))
         _ <- ClubMatch.upsert(
           ClubMatch(
             matchId = ClubMatchId(2001L),
@@ -246,7 +246,7 @@ object TestStatsApp extends ZIOSpecDefault {
           team2Rating = None
         )
       for {
-        _ <- Club.upsert(Club(unknownClub, Times.t0, ClubSlug("unknown-players"), "Unknown", None, None, None))
+        _ <- Club.upsert(Club(unknownClub, Times.t0, ClubSlug("unknown-players"), "Unknown", None, None, None, None))
         _ <- ClubMatch.upsert(
           ClubMatch(
             matchId = ClubMatchId(3001L),

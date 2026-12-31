@@ -41,7 +41,7 @@ object TestHistoryInterrupted extends ZIOSpecDefault {
           }
         )
         client <- TestChessComClientSupport.fakeClient(routes)
-        _      <- Club.upsert(Club(clubId, TestTimes.t0, slug, "Interrupted", None, None, None))
+        _      <- Club.upsert(Club(clubId, TestTimes.t0, slug, "Interrupted", None, None, None, None))
         fiber <- HistoryTestSupport.plainRun(slug)
           .provideSomeLayer[ProgressDisplay & PostgresClient](ZLayer.succeed(client))
           .fork

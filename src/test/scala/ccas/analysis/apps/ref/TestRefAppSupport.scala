@@ -252,8 +252,8 @@ object TestRefAppSupport {
       _ <- Player.insertIfNew(Player(pid0, t0, Username("alice"), Active, None, t0))
       _ <- Player.insertIfNew(Player(pid1, t0, Username("bob"), Active, None, t0))
       _ <- Player.insertIfNew(Player(pid2, t0, Username("charlie"), Active, None, t0))
-      _ <- Club.upsert(Club(clubId0, t0, clubSlug0, "Club 0", None, None, None))
-      _ <- Club.upsert(Club(clubId1, t0, clubSlug1, "Club 1", None, None, None))
+      _ <- Club.upsert(Club(clubId0, t0, clubSlug0, "Club 0", None, None, None, None))
+      _ <- Club.upsert(Club(clubId1, t0, clubSlug1, "Club 1", None, None, None, None))
       // Names held since long before a test backdates a skip, so that the skip was made under them.
       _ <- connectZIO(sql"UPDATE player_name SET since = $t0 WHERE player_id = ANY($testPlayerIds)".update.run())
       _ <- connectZIO(sql"UPDATE club_name SET since = $t0 WHERE club_id = ANY($testClubIds)".update.run())

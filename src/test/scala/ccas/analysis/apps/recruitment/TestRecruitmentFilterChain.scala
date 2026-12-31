@@ -114,6 +114,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     testClubFailingTheGateIsFetchedOnce,
     testCandidateGivingARenamedClubsNewNameIsChecked,
     testClubFetchedUnderAFormerNameIsGatedOnItsOwnActivity,
+    testStoredAdminOfAClubThatNeverPlayedPasses,
+    testListedAdminOfAClubThatNeverPlayedPasses,
     testFormerAdminLeavesWhenAFormerNameIsFetched,
     testCandidateFindingAClubUnderANameItLeftIsChecked,
     testCandidateCheckedDuringAStoreWaitsForIt,
@@ -570,8 +572,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     )
     val criteria = makeCriteria(excludeClubs = List(bannedClubId))
     for {
-      _          <- seedDb
-      _          <- Club.upsert(Club(bannedClubId, Times.t0, ClubSlug("banned-club"), "Banned Club", None, None, None))
+      _ <- seedDb
+      _ <- Club.upsert(Club(bannedClubId, Times.t0, ClubSlug("banned-club"), "Banned Club", None, None, None, None))
       criteriaId <- seedCriteria(criteria)
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       client     <- fakeChessComClient(responses)
@@ -894,9 +896,11 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       for {
         _ <- seedDb
         // Seed a sizable club and make alice an admin of it
-        _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club", Some(500), None, None))
-        _ <- seedPlayer(pid0)
-        _ <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
+        _ <- Club.upsert(
+          Club(sizableClubId, Times.t0, ClubSlug("sizable-club"), "Sizable Club", Some(500), None, None, None)
+        )
+        _          <- seedPlayer(pid0)
+        _          <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
         criteriaId <- seedCriteria(criteria)
         runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
         client     <- fakeChessComClient(responses)
@@ -911,7 +915,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     for {
       _ <- seedDb
       // Seed a small club and make alice an admin of it
-      _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("small-club"), "Small Club", Some(50), None, None))
+      _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("small-club"), "Small Club", Some(50), None, None, None))
       _ <- seedPlayer(pid0)
       _ <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
       criteriaId <- seedCriteria(criteria)
@@ -1266,7 +1270,7 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     )
     for {
       _ <- ZIO.foreachDiscard(names) { name =>
-        Club.upsert(Club(sizableClubId, Times.t0, ClubSlug(name), "Renamed", Some(400), None, None))
+        Club.upsert(Club(sizableClubId, Times.t0, ClubSlug(name), "Renamed", Some(400), None, None, None))
       }
       _ <- Club.updateLatestMatchAt(sizableClubId, latestMatchAt)
       _ <- ClubMatch.upsert(clubMatch)
@@ -1449,6 +1453,61 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     )
   }
 
+  /** `sizableClubId` under `slug`, founded over a year ago, its match list read and holding no started match (#728). */
+  private def seedClubThatNeverPlayed(slug: String): RIO[PostgresClient, Unit] =
+    Clock.instant.flatMap { now =>
+      val founded = now.minus(Club.MaxInactivity).minusSeconds(60)
+      val club = Club(
+        sizableClubId,
+        founded,
+        ClubSlug(slug),
+        "Never Played",
+        membersCount = Some(500),
+        latestMatchAt = None,
+        matchesReadAt = Some(now),
+        fetchedAt = None
+      )
+      Club.upsert(club).unit
+    }
+
+  private def testStoredAdminOfAClubThatNeverPlayedPasses = test(
+    "an admin stored for a club that has never played, founded over a year ago, passes both admin checks"
+  ) {
+    val responses = discoveredClubResponses("never-played", List(200L -> "alice"), 500)
+    val criteria  = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _          <- seedDb
+      _          <- seedClubThatNeverPlayed("never-played")
+      _          <- seedPlayer(pid0)
+      _          <- ClubAdmin.addForClub(sizableClubId, Set(pid0))
+      criteriaId <- seedCriteria(criteria)
+      runId      <- insertRun(criteriaId)
+      client     <- fakeChessComClient(responses)
+      _          <- evalCandidates(client, runId, List(Username("alice")), criteria)
+      cands      <- RecruitmentCandidate.selectByRun(runId)
+    } yield assertTrue(cands.map(recordedOf) == List(passed))
+  }
+
+  /** With no admins stored for it, the club is fetched, and its list names alice. */
+  private def testListedAdminOfAClubThatNeverPlayedPasses = test(
+    "an admin on the fetched list of a club that has never played, founded over a year ago, passes the late check"
+  ) {
+    val slug      = "never-played"
+    val responses = discoveredClubResponses(slug, List(200L -> "alice"), 500)
+    val criteria  = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
+    for {
+      _           <- seedDb
+      _           <- seedClubThatNeverPlayed(slug)
+      criteriaId  <- seedCriteria(criteria)
+      runId       <- insertRun(criteriaId)
+      clubFetches <- Ref.make(0)
+      client      <- fakeChessComClientFailing(responses, countingFetches(s"club/$slug", clubFetches))
+      _           <- evalCandidates(client, runId, List(Username("alice")), criteria)
+      cands       <- RecruitmentCandidate.selectByRun(runId)
+      fetches     <- clubFetches.get
+    } yield assertTrue(fetches == 1, cands.map(recordedOf) == List(passed))
+  }
+
   /** We hold the club under its new name with player_203 as its admin, who has since stepped down. Alice's club list
     * gives its former name, and carol's look-up fails, so only part of the list is stored: player_203, who answers
     * under their name, comes off it rather than staying on record (#607).
@@ -1494,8 +1553,8 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
     )
     val criteria = makeCriteria().copy(avoidAdminMinClubSize = Some(100))
     for {
-      _          <- seedDb
-      _          <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("mid-club"), "Moved", Some(400), None, None))
+      _ <- seedDb
+      _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("mid-club"), "Moved", Some(400), None, None, None))
       criteriaId <- seedCriteria(criteria)
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
       carolDown  <- Ref.make(false)
@@ -1588,7 +1647,9 @@ object TestRecruitmentFilterChain extends ZIOSpecDefault {
       _          <- seedDb
       criteriaId <- seedCriteria(criteria)
       runId      <- RecruitmentRun.insert(clubId, criteriaId, RunTrigger.Cli, Times.t0, None, None, None)
-      _ <- Club.upsert(Club(sizableClubId, Times.t0, ClubSlug("partly-resolved-club"), "Partly", Some(500), None, None))
+      _ <- Club.upsert(
+        Club(sizableClubId, Times.t0, ClubSlug("partly-resolved-club"), "Partly", Some(500), None, None, None)
+      )
       carolDown <- Ref.make(false)
       client    <- fakeChessComClientFailing(responses, key => carolDown.get.map(_ && key == "player/carol"))
       runCtx    <- runContextFor(client, criteria)
