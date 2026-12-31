@@ -30,7 +30,7 @@ Work begun without `/pick-issue` still opens with what follows the pick: the eff
 
 1. **Plan**, in plan mode, before writing code for an issue, or for any request that involves a design choice. Investigate before entering plan mode, database queries included: plan mode ignores the hook that approves Neon `SELECT`s, so each one there prompts. Show the plan in the chat, since the developer does not always read GitHub, and in plain terms:
    - the problem as the operator meets it, its cause, and what leaving it costs, measured, allowing for bias in our data: a club-specific job has only seen the clubs it was run on. For a bug, the cause includes the wrong assumption behind it and every other place relying on it, found by search: fixed here or filed (#614 to #634 met one at a time), by a type that makes each place decide where one can (#638)
-   - the change, and what else it touches
+   - the change, and what else it touches. Where that means the same small edit in many places, consider giving them one shared definition instead, and say which you chose
    - the tests by name: a test's name is the guarantee it documents
    - where the schema or stored data change, the way back
    - for a bug that reached stored data, which step of this workflow should have caught it, and the change to that step

@@ -19,7 +19,7 @@ For every symbol, setting, column, JSON field, CLI option and behaviour the chan
 
 - **Callers and readers**, tests included. When a row can take a new state, or a column a new value, that means every query filtering on those columns, which may now leave the new rows on the wrong side.
 - **What the change leaves without a caller or reader**: a method, setting or column whose last use it removes is deleted with it. `sbt lint` reports a Scala member that no production code calls (ADR 0035); a setting, column or JSON field still takes a search.
-- **Prose describing the old behaviour**: scaladoc, CLI help text (`CliCommand`, read whole in `src/test/resources/snapshot/cli-help/`), `README.md`, `docs/architecture.md`, `docs/chess-com-api.md`, `CLAUDE.md`, the skills, the ADRs. An ADR the change contradicts is superseded or amended in place, as `docs/adr/README.md` says.
+- **Prose describing the old behaviour**: scaladoc, CLI help text (`CliCommand`, read whole in `src/test/resources/snapshot/cli-help/`), `README.md`, `docs/architecture.md`, `docs/chess-com-api.md`, `CLAUDE.md`, the skills, the ADRs. An ADR the change contradicts is superseded or amended in place, as `docs/adr/README.md` says. A comment the change makes false on code it doesn't touch was probably restating something: cut that part rather than update it (documentation standard, §3).
 - **Tests whose names state the old guarantee.**
 - **Build and CI**: `.github/workflows/`, `.githooks/`, `scripts/`, `build.sbt`, `project/`.
 - **Schema**: an edited `createTable` needs a hand-written `ALTER` for every existing database, with `SchemaVersion.Current` raised where its scaladoc asks (`/migrate`). Name each one in the report.
