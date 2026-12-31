@@ -1,274 +1,154 @@
 package ccas.cli
 
-/** Single source of truth for shell-completion generation. Mirrors the `zio-cli` [[CliCommand]] tree so one structure
-  * drives the bash/zsh/fish emitters ([[CompletionEmitter]]) and the drift guard (`TestCcasCompletion`). Keep it in
-  * sync with [[CliCommand]]: the drift test fails if the tree gains a command or flag that is missing here.
-  *
-  * The emitters need three things the rendered `--help` text can't reliably give them: which flags take a value (so
-  * completion offers nothing right after one), the *kind* of a command's first free positional (so it offers the right
-  * cache), and whether that positional is variadic. All three are captured explicitly below.
+import zio.cli.Options
+
+import ccas.analysis.tables.AppSetting
+import ccas.server.config.ServerEnvKeys
+
+/** What the shell completions offer, for [[CompletionEmitter]] to write as scripts. The commands, their options and
+  * their arguments are read from the [[CliCommand]] tree. What completes a value is not in the tree, so
+  * [[optionValues]] and [[argumentValues]] give it, and `TestCcasCompletion` fails on a value they leave out.
   */
 object CompletionSpec {
 
-  /** What a command's positional arguments accept, so completion can offer the right cache (or nothing). Note: club
-    * slugs are now targeted by the `--club` option (see [[clubFlag]]), not a positional — the only commands left with a
-    * positional club slug are `use-club` and `club add` / `remove` / `show`.
-    */
-  enum PositionalKind {
-    case Slug       // a single club slug: use-club, club add/remove/show
-    case JobId      // a single job-run id: logs
-    case Shell      // bash | zsh | fish: completion
-    case EnvKey     // a server-env var name: config get/unset (candidates from ServerEnvKeys.all)
-    case EnvSetting // a server-env var name, then the values that key takes: config set
-    case SettingKey // a database-owned setting's key: settings set/unset (candidates from AppSetting.Key.names)
-    case Other      // an opaque value we don't complete: schedule add/remove, blacklist usernames
-    case NoArgs     // no positional (club, if any, comes via --club): serve, membership, jobs, …
+  /** What completes a value, an option's or an argument's. */
+  enum Offer {
+
+    /** The lines of a file [[CompletionCache]] keeps. */
+    case Cached(file: String)
+
+    /** A fixed list, which the bash and zsh scripts each hold once, under `tag`. */
+    case Words(tag: String, words: List[String])
+
+    /** Paths on this machine. */
+    case Files
+
+    /** The words that suit the argument before it, held as [[Words]] are. */
+    case WordsAfter(tag: String, choices: List[Choice])
+
+    /** Nothing, as for a number or a date, or a value not completed yet (#645). */
+    case FreeForm
   }
 
-  import PositionalKind.*
+  /** The words offered after any of `keys`. */
+  final case class Choice(keys: List[String], words: List[String])
 
-  /** A runnable leaf command at `path` (e.g. `List("blacklist", "add")`). `flags` are its long options including the
-    * inherited `--server`; `valueFlags` is the subset that takes an argument; `positional` is its first positional kind.
-    */
-  final case class Leaf(path: List[String], flags: List[String], valueFlags: List[String], positional: PositionalKind) {
+  /** An option by its long name, and what completes its value; `None` for a switch, which takes none. */
+  final case class Flag(name: String, aliases: List[String], valueOption: Option[Offer])
+
+  /** A word that can follow `ccas`: a command, or a group of them. */
+  sealed trait Entry {
+    def name: String
+    def summary: String
+  }
+
+  /** A runnable command at `path` below `ccas`, with what completes each of its arguments, a repeated one once. */
+  final case class Leaf(path: List[String], summary: String, flags: List[Flag], arguments: List[Offer]) extends Entry {
     def name: String = path.last
   }
 
-  /** A grouping command (`blacklist`, `schedule`) whose own completion is just its child subcommand names. */
-  final case class Group(name: String, children: List[String])
+  final case class Group(name: String, summary: String, leaves: List[Leaf]) extends Entry
 
-  private val server = "--server"
+  private val Clubs       = Offer.Cached(CompletionCache.ClubsFile)
+  private val RecentJobs  = Offer.Cached(CompletionCache.RecentJobsFile)
+  private val Shells      = Offer.Words("shells", CompletionShell.values.map(_.name).toList)
+  private val EnvKeys     = Offer.Words("envkeys", ServerEnvKeys.all.map(_.name))
+  private val SettingKeys = Offer.Words("settingkeys", AppSetting.Key.names)
 
-  /** The club-targeting option. Completion offers cached club slugs as its value wherever it appears, so it is a
-    * value flag on every club command (and on `schedule add`).
-    */
-  val clubFlag = "--club"
+  /** The values `config set` offers for each key that takes a fixed set of them. */
+  private val EnvValues = {
+    val keysAndValues = ServerEnvKeys.all.map(key => key.name -> key.values.candidates).filter(_._2.nonEmpty)
+    val choices = keysAndValues.map(_._2).distinct.map { values =>
+      Choice(keysAndValues.collect { case (key, `values`) => key }, values)
+    }
+    Offer.WordsAfter("envvalues", choices)
+  }
 
-  /** Names a club outright, in place of [[clubFlag]], which is how a contested name gets settled. A value flag with
-    * nothing to offer — the ids come from the error that asked for one, not from any cache.
-    */
-  private val clubIdFlag = "--club-id"
-
-  /** Takes a file's path, so completion offers the filesystem as its value. */
-  val fileFlag = "--file"
-
-  /** Leaves in tree order. `valueFlags` always lists `--server` first to match its position in `flags`. */
-  val leaves: List[Leaf] = List(
-    Leaf(
-      path = List("server", "up"),
-      flags = List("--detach", "-d", "--ready-timeout-seconds"),
-      valueFlags = List("--ready-timeout-seconds"),
-      positional = NoArgs
-    ),
-    Leaf(List("server", "down"), List("--port"), List("--port"), NoArgs),
-    Leaf(List("server", "status"), List("--port"), List("--port"), NoArgs),
-    Leaf(List("server", "list"), Nil, Nil, NoArgs),
-    Leaf(List("use-club"), List("--clear"), Nil, Slug),
-    Leaf(
-      path = List("membership"),
-      flags = List(
-        server,
-        "--since",
-        "--until",
-        clubFlag,
-        clubIdFlag,
-        "--all",
-        "--no-progress",
-        "--detach"
-      ),
-      valueFlags = List(server, "--since", "--until", clubFlag, clubIdFlag),
-      positional = NoArgs
-    ),
-    Leaf(
-      path = List("history"),
-      flags = List(
-        server,
-        "--full",
-        "--include-finished",
-        "--refresh",
-        "--refresh-min-hours",
-        clubFlag,
-        clubIdFlag,
-        "--all",
-        "--no-progress",
-        "--detach"
-      ),
-      valueFlags = List(server, "--refresh-min-hours", clubFlag, clubIdFlag),
-      positional = NoArgs
-    ),
-    Leaf(
-      path = List("recruit"),
-      flags = List(
-        server,
-        "--criteria",
-        "--target",
-        "--cumulative",
-        "--lookback-hours",
-        "--source-clubs",
-        "--time-limit-minutes",
-        "--explore",
-        "--no-explore",
-        clubFlag,
-        clubIdFlag,
-        "--stdout",
-        "--report",
-        "--no-progress"
-      ),
-      valueFlags = List(
-        server,
-        "--criteria",
-        "--target",
-        "--lookback-hours",
-        "--source-clubs",
-        "--time-limit-minutes",
-        clubFlag,
-        clubIdFlag
-      ),
-      // `--report`'s optional `[run-id]` is a bare numeric positional with nothing to complete, so NoArgs (suggest
-      // nothing) is the right shell behaviour.
-      positional = NoArgs
-    ),
-    Leaf(
-      path = List("recruitment-criteria", "show"),
-      flags = List(server, clubFlag, clubIdFlag, "--json"),
-      valueFlags = List(server, clubFlag, clubIdFlag),
-      positional = Other
-    ),
-    Leaf(
-      path = List("recruitment-criteria", "set"),
-      flags = List(server, clubFlag, clubIdFlag, fileFlag),
-      valueFlags = List(server, clubFlag, clubIdFlag, fileFlag),
-      positional = Other
-    ),
-    Leaf(
-      path = List("recruitment-criteria", "list"),
-      flags = List(server, clubFlag, clubIdFlag),
-      valueFlags = List(server, clubFlag, clubIdFlag),
-      positional = NoArgs
-    ),
-    Leaf(
-      path = List("stats"),
-      flags = List(
-        server,
-        "--since",
-        "--until",
-        "--min-games",
-        "--limit",
-        "--csv",
-        "--update",
-        "--no-progress",
-        clubFlag,
-        clubIdFlag
-      ),
-      valueFlags = List(server, "--since", "--until", "--min-games", "--limit", clubFlag, clubIdFlag),
-      positional = NoArgs
-    ),
-    Leaf(List("jobs"), List(server, "--limit"), List(server, "--limit"), NoArgs),
-    Leaf(List("logs"), List(server, "--no-progress"), List(server), JobId),
-    Leaf(List("cancel"), List(server), List(server), JobId),
-    Leaf(
-      path = List("blacklist", "add"),
-      flags = List(server, "--reason", "--months", clubFlag, clubIdFlag),
-      valueFlags = List(server, "--reason", "--months", clubFlag, clubIdFlag),
-      positional = Other
-    ),
-    Leaf(List("blacklist", "list"), List(server, clubFlag, clubIdFlag), List(server, clubFlag, clubIdFlag), NoArgs),
-    Leaf(List("blacklist", "remove"), List(server, clubFlag, clubIdFlag), List(server, clubFlag, clubIdFlag), Other),
-    Leaf(List("schedule", "list"), List(server), List(server), NoArgs),
-    Leaf(
-      path = List("schedule", "add"),
-      flags =
-        List(server, "--kind", "--interval-hours", "--cron", "--tz", "--misfire", clubFlag, clubIdFlag, "--params"),
-      valueFlags =
-        List(server, "--kind", "--interval-hours", "--cron", "--tz", "--misfire", clubFlag, clubIdFlag, "--params"),
-      positional = Other
-    ),
-    Leaf(List("schedule", "remove"), List(server), List(server), Other),
-    Leaf(List("club", "add"), List(server, clubIdFlag), List(server, clubIdFlag), Slug),
-    Leaf(List("club", "remove"), List(server, clubIdFlag), List(server, clubIdFlag), Slug),
-    Leaf(List("club", "list"), List(server), List(server), NoArgs),
-    Leaf(List("club", "show"), List(server, clubIdFlag), List(server, clubIdFlag), Slug),
-    Leaf(
-      path = List("admin", "club-data"),
-      flags = List(server, clubFlag, clubIdFlag, "--min-age-hours", "--no-progress", "--detach"),
-      valueFlags = List(server, clubFlag, clubIdFlag, "--min-age-hours"),
-      positional = NoArgs
-    ),
-    Leaf(
-      path = List("admin", "match-ref"),
-      flags = List(server, "--force-skipped", "--upgrade-refs", "--no-progress", "--detach"),
-      valueFlags = List(server),
-      positional = NoArgs
-    ),
-    Leaf(List("settings", "list"), List(server), List(server), NoArgs),
-    Leaf(List("settings", "set"), List(server), List(server), SettingKey),
-    Leaf(List("settings", "unset"), List(server), List(server), SettingKey),
-    // `config` is local (no --server): it edits the local ccas.env file. get/set/unset take an env-var-name positional
-    // we complete from ServerEnvKeys.all, and set a value after it; --show-secrets is a boolean (not a value flag), so
-    // list keeps empty valueFlags.
-    Leaf(List("config", "get"), Nil, Nil, EnvKey),
-    Leaf(List("config", "set"), Nil, Nil, EnvSetting),
-    Leaf(List("config", "unset"), Nil, Nil, EnvKey),
-    Leaf(List("config", "list"), List("--show-secrets"), Nil, NoArgs),
-    Leaf(List("config", "path"), Nil, Nil, NoArgs),
-    Leaf(List("config", "init"), Nil, Nil, NoArgs),
-    Leaf(List("completion"), List("--help"), Nil, Shell)
+  /** What completes the value of each option that takes one, the same on every command that has the option. */
+  private[cli] val optionValues: Map[String, Offer] = Map(
+    "--club"                  -> Clubs,
+    "--club-id"               -> Offer.FreeForm,
+    "--criteria"              -> Offer.FreeForm,
+    "--cron"                  -> Offer.FreeForm,
+    "--file"                  -> Offer.Files,
+    "--interval-hours"        -> Offer.FreeForm,
+    "--kind"                  -> Offer.FreeForm,
+    "--limit"                 -> Offer.FreeForm,
+    "--lookback-hours"        -> Offer.FreeForm,
+    "--min-age-hours"         -> Offer.FreeForm,
+    "--min-games"             -> Offer.FreeForm,
+    "--misfire"               -> Offer.FreeForm,
+    "--months"                -> Offer.FreeForm,
+    "--params"                -> Offer.FreeForm,
+    "--port"                  -> Offer.FreeForm,
+    "--ready-timeout-seconds" -> Offer.FreeForm,
+    "--reason"                -> Offer.FreeForm,
+    "--refresh-min-hours"     -> Offer.FreeForm,
+    "--server"                -> Offer.FreeForm,
+    "--since"                 -> Offer.FreeForm,
+    // Clubs to scout, so not the managed ones the cache holds.
+    "--source-clubs"       -> Offer.FreeForm,
+    "--target"             -> Offer.FreeForm,
+    "--time-limit-minutes" -> Offer.FreeForm,
+    "--tz"                 -> Offer.FreeForm,
+    "--until"              -> Offer.FreeForm
   )
 
-  val groups: List[Group] = List(
-    Group("server", List("up", "down", "status", "list")),
-    Group("recruitment-criteria", List("show", "set", "list")),
-    Group("blacklist", List("add", "list", "remove")),
-    Group("schedule", List("list", "add", "remove")),
-    Group("club", List("add", "remove", "list", "show")),
-    Group("admin", List("club-data", "match-ref")),
-    Group("settings", List("list", "set", "unset")),
-    Group("config", List("get", "set", "unset", "list", "path", "init"))
+  /** What completes the arguments of each command that takes any, in order. */
+  private[cli] val argumentValues: Map[String, List[Offer]] = Map(
+    "blacklist add"             -> List(Offer.FreeForm),
+    "blacklist remove"          -> List(Offer.FreeForm),
+    "cancel"                    -> List(RecentJobs),
+    "club add"                  -> List(Clubs),
+    "club remove"               -> List(Clubs),
+    "club show"                 -> List(Clubs),
+    "completion"                -> List(Shells),
+    "config get"                -> List(EnvKeys),
+    "config set"                -> List(EnvKeys, EnvValues),
+    "config unset"              -> List(EnvKeys),
+    "logs"                      -> List(RecentJobs),
+    "recruit"                   -> List(Offer.FreeForm),
+    "recruitment-criteria set"  -> List(Offer.FreeForm),
+    "recruitment-criteria show" -> List(Offer.FreeForm),
+    "schedule remove"           -> List(Offer.FreeForm),
+    "settings set"              -> List(SettingKeys, Offer.FreeForm),
+    "settings unset"            -> List(SettingKeys),
+    "use-club"                  -> List(Clubs)
   )
 
-  /** Top-level subcommand names, in tree order (matches `CliCommand.command(...).subcommands`). */
-  val topLevel: List[String] =
-    List(
-      "server",
-      "use-club",
-      "membership",
-      "history",
-      "recruit",
-      "recruitment-criteria",
-      "stats",
-      "jobs",
-      "logs",
-      "cancel",
-      "blacklist",
-      "schedule",
-      "club",
-      "admin",
-      "settings",
-      "config",
-      "completion"
-    )
+  /** The words that can follow `ccas`, in tree order. */
+  val entries: List[Entry] =
+    CommandTree.of(CliCommand.command(CliCommand.DefaultServer)).flatMap(_.children).map { node =>
+      if (node.children.isEmpty) { leaf(node) }
+      else { Group(node.path.last, node.single.shortDesc, node.leaves.map(leaf)) }
+    }
 
-  /** Flags available on every command. */
+  /** Every runnable command, in tree order. */
+  val leaves: List[Leaf] = entries.flatMap {
+    case leaf: Leaf   => List(leaf)
+    case group: Group => group.leaves
+  }
+
+  /** The options `ccas` itself takes. */
   val globalFlags: List[String] = List("--help", "--version")
 
-  /** Every value-taking flag used anywhere, de-duplicated in first-seen (tree) order. */
-  val valueFlags: List[String] = leaves.flatMap(_.valueFlags).distinct
+  private def leaf(node: CommandTree.Node): Leaf = {
+    val path = node.path.tail
+    Leaf(
+      path = path,
+      summary = node.single.shortDesc,
+      flags = node.options.map(flag),
+      arguments = argumentValues.getOrElse(path.mkString(" "), Nil).padTo(node.arguments.size, Offer.FreeForm)
+    )
+  }
 
-  /** Top-level leaves (single-word path), in tree order. */
-  val topLevelLeaves: List[Leaf] = leaves.filter(_.path.sizeIs == 1)
-
-  /** Leaves under the given group name, in tree order. */
-  def leavesOf(group: String): List[Leaf] = leaves.filter(l => l.path.sizeIs == 2 && l.path.head == group)
-
-  /** A command's one-line help, by its path below `ccas`, as [[CliCommand]] gives it; empty for a path it lacks. */
-  def summary(path: List[String]): String = helpByPath.getOrElse(path, "")
-
-  /** Every command's help, read from the [[CliCommand]] tree rather than copied, so the two can't drift (#492). */
-  private[cli] val helpByPath: Map[List[String], String] =
-    // The root is `ccas` itself, whose own help no completion shows.
-    HelpScreen
-      .tree(CliCommand.command(CliCommand.DefaultServer))
-      .flatMap(_.all)
-      .collect { case HelpScreen.Node(_ :: path, single, _) if path.nonEmpty => path -> single.shortDesc }
-      .toMap
+  private def flag(option: Options.Single[?]): Flag = {
+    // The name it is declared by, which every option of ours has long.
+    val name = option.uid.getOrElse(option.names.last)
+    Flag(
+      name = name,
+      aliases = option.names.filterNot(_ == name),
+      valueOption = Option.when(!option.primType.isBool)(optionValues.getOrElse(name, Offer.FreeForm))
+    )
+  }
 }

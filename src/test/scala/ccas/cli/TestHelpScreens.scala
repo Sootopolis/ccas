@@ -1,7 +1,6 @@
 package ccas.cli
 
 import snapshot4s.generated.snapshotConfig
-import zio.cli.{Args, Options}
 import zio.test.{assertTrue, Spec, ZIOSpecDefault}
 
 import ccas.server.config.ServerEnvKeys
@@ -17,7 +16,7 @@ object TestHelpScreens extends ZIOSpecDefault with ZioSnapshots {
   private val command = CliCommand.command(CliCommand.DefaultServer)
 
   /** A command and the screen its `--help` shows. */
-  private final case class Screen(node: HelpScreen.Node, text: String) {
+  private final case class Screen(node: CommandTree.Node, text: String) {
 
     // `ccas` alone is `ccas.txt`; `blacklist add` is `blacklist-add.txt`.
     def fileName: String =
@@ -27,7 +26,7 @@ object TestHelpScreens extends ZIOSpecDefault with ZioSnapshots {
 
   /** Every command's screen, in tree order, `ccas` first. */
   private val screens: List[Screen] =
-    HelpScreen.tree(command).flatMap(_.all).map(node => Screen(node, HelpScreen.render(node)))
+    CommandTree.of(command).flatMap(_.all).map(node => Screen(node, HelpScreen.render(node)))
 
   private def screenOf(path: String): String =
     screens.find(_.node.name == s"ccas $path").fold(s"no command 'ccas $path'")(_.text)
@@ -40,17 +39,6 @@ object TestHelpScreens extends ZIOSpecDefault with ZioSnapshots {
     "An integer.",
     "must be repeated"
   )
-
-  private def optionNames(node: HelpScreen.Node): List[String] =
-    node.single.options.flatten.collect { case single: Options.Single[?] => single.names }.flatten
-
-  private def argumentNames(args: Args[?]): List[String] = args match {
-    case single: Args.Single[?]     => single.pseudoName.toList
-    case Args.Both(head, tail)      => argumentNames(head) ++ argumentNames(tail)
-    case Args.Variadic(value, _, _) => argumentNames(value)
-    case Args.Map(value, _)         => argumentNames(value)
-    case Args.Empty                 => Nil
-  }
 
   override def spec: Spec[Any, Throwable] = suite("TestHelpScreens")(
     suite("every screen reads as checked in")(
@@ -71,7 +59,7 @@ object TestHelpScreens extends ZIOSpecDefault with ZioSnapshots {
     test("every option and argument in the tree appears on its command's screen") {
       val missing = for {
         screen <- screens
-        name   <- optionNames(screen.node) ++ argumentNames(screen.node.single.args).map(name => s"<$name>")
+        name   <- screen.node.options.flatMap(_.names) ++ screen.node.arguments.flatMap(_.pseudoName).map(n => s"<$n>")
         if !screen.text.contains(name)
       } yield s"${screen.node.name}: $name"
       assertTrue(missing.isEmpty)

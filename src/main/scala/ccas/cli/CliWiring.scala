@@ -27,9 +27,9 @@ private[cli] final case class CliWiring(
 private[cli] object CliWiring {
 
   /** The developer's own files. Only this resolves them as paths, so code handed a wiring has no shortcut to them; the
-    * cache's names match those [[CompletionEmitter]]'s scripts read, and the env file is the one the standalone server
-    * reads too ([[ServerEnvPaths]]). A directory that can't resolve stops every command, rather than only those that
-    * touch a file, which would make each path here an `Either` for a machine with no home directory (#348).
+    * env file is the one the standalone server reads too ([[ServerEnvPaths]]). A directory that can't resolve stops
+    * every command, rather than only those that touch a file, which would make each path here an `Either` for a machine
+    * with no home directory (#348).
     */
   def live: Either[String, CliWiring] = resolved(_.ccasDirHere)
 
@@ -42,8 +42,8 @@ private[cli] object CliWiring {
       state  <- dir(XdgBase.State, "state")
     } yield CliWiring(
       configFile = config.resolve("config.conf"),
-      clubsFile = cache.resolve("clubs.txt"),
-      recentJobsFile = cache.resolve("recent-jobs.txt"),
+      clubsFile = cache.resolve(CompletionCache.ClubsFile),
+      recentJobsFile = cache.resolve(CompletionCache.RecentJobsFile),
       serverEnvFile = ServerEnvPaths.in(config),
       stateDir = state,
       clientLayer = liveClient

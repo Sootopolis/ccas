@@ -21,8 +21,8 @@ object TempWiring {
   def in(dir: Path, routes: Routes[Any, Response]): CliWiring =
     CliWiring(
       configFile = dir.resolve(ConfigFile),
-      clubsFile = dir.resolve(ClubsFile),
-      recentJobsFile = dir.resolve(RecentJobsFile),
+      clubsFile = dir.resolve(CompletionCache.ClubsFile),
+      recentJobsFile = dir.resolve(CompletionCache.RecentJobsFile),
       serverEnvFile = dir.resolve(ServerEnvFile),
       stateDir = dir,
       clientLayer = FakeCcasServer.layer(routes)
@@ -33,7 +33,7 @@ object TempWiring {
     ZIO.attemptBlocking {
       val dir = Files.createTempDirectory("ccas-cli")
       dir.toFile.deleteOnExit()
-      List(ConfigFile, ClubsFile, RecentJobsFile, ServerEnvFile).foreach { leaf =>
+      List(ConfigFile, CompletionCache.ClubsFile, CompletionCache.RecentJobsFile, ServerEnvFile).foreach { leaf =>
         dir.resolve(leaf).toFile.deleteOnExit()
       }
       dir
@@ -65,8 +65,6 @@ object TempWiring {
       file
     }.orDie
 
-  private val ConfigFile     = "config.conf"
-  private val ClubsFile      = "clubs.txt"
-  private val RecentJobsFile = "recent-jobs.txt"
-  private val ServerEnvFile  = "ccas.env"
+  private val ConfigFile    = "config.conf"
+  private val ServerEnvFile = "ccas.env"
 }

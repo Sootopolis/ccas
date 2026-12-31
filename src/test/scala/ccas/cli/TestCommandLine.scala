@@ -20,11 +20,9 @@ object TestCommandLine extends ZIOSpecDefault {
 
   private def helpText(line: String) = ParsedLine.help(CliCommand.DefaultServer, words(line))
 
-  /** Every runnable command, read from the tree: a path that no longer path continues. */
-  private val commands: List[String] = {
-    val paths = CompletionSpec.helpByPath.keys.toList
-    paths.filter(path => !paths.exists(other => other != path && other.startsWith(path))).map(_.mkString(" ")).sorted
-  }
+  /** Every runnable command, read from the tree. */
+  private val commands: List[String] =
+    CommandTree.of(command).flatMap(_.leaves).map(_.path.tail.mkString(" ")).sorted
 
   /** The commands without options of their own, whose arguments are taken as typed. */
   private val verbatim = List("completion", "config get", "config set", "config unset")
