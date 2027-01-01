@@ -4,8 +4,8 @@ import ccas.cli.CompletionSpec.{Flag, Group, Leaf, Offer}
 
 /** Emits self-contained, pure-shell completion scripts (bash/zsh/fish) generated from [[CompletionSpec]]. The scripts
   * run entirely in the shell at `<TAB>` time — no JVM boot, no network — so completion is instant (the issue's <50ms
-  * bar). The only JVM cost is running `ccas completion <shell>` once at install. Dynamic club-slug and job-id
-  * candidates come from cache files written by normal `ccas` commands (see [[CompletionCache]]).
+  * bar). The only JVM cost is running `ccas completion <shell>` once at install. Club slugs,
+  * criteria names and job ids come from cache files written by normal `ccas` commands (see [[CompletionCache]]).
   *
   * bash and zsh offer an option only where [[CommandLine]] accepts it, which `TestCcasCompletion` checks after each
   * command, each of its options and an argument. fish still offers options after an argument, and again once given.
@@ -95,9 +95,12 @@ object CompletionEmitter {
         group.leaves.map(leafArm)
   }
 
-  /** `option) command ;;` for each option whose value something completes. */
-  private val valueArms: List[String] =
-    flags.flatMap(flag => flag.valueOption.flatMap(kindOf).map(kind => s"      ${flag.name}) _ccas_value $kind ;;"))
+  private val posixOptionValueFunction: String = {
+    val arms =
+      flags.flatMap(flag => flag.valueOption.flatMap(kindOf).map(kind => s"    ${flag.name}) _ccas_value $kind ;;"))
+    (List("# _ccas_option_value OPTION: complete its value.", "_ccas_option_value() {", "  case \"$1\" in") ++ arms ++
+      List("  esac", "}")).mkString("\n")
+  }
 
   private val aliasArms: String =
     flags.filter(_.aliases.nonEmpty).map(flag => s"${flag.aliases.mkString("|")}) w=\"${flag.name}\" ;;").mkString(" ")
@@ -123,7 +126,7 @@ object CompletionEmitter {
        |    if [[ -n $$awaiting ]]; then
        |      # An option is no value, nor is a --: the one before is refused without its own.
        |      case "$${w%%=*}" in --|$flagNames) return ;; esac
-       |      awaiting=""; continue
+       |      given+="$$awaiting "; awaiting=""; continue
        |    fi
        |    # A true or false after a switch is its value.
        |    if [[ -n $$switch ]]; then switch=""; [[ $$w == true || $$w == false ]] && continue; fi
@@ -132,7 +135,7 @@ object CompletionEmitter {
        |    case "$$w" in $aliasArms esac
        |    case "$$w" in
        |      --) names="$$named" ;;
-       |      $valueFlags) awaiting="$$w"; given+="$$w " ;;
+       |      $valueFlags) awaiting="$$w" ;;
        |      -*=*) given+="$${w%%=*} " ;;
        |      -?*) switch=1; given+="$$w " ;;
        |      *)
@@ -148,13 +151,6 @@ object CompletionEmitter {
        |    esac
        |  done
        |
-       |  if [[ -n $$awaiting ]]; then
-       |    case "$$awaiting" in
-       |${valueArms.mkString("\n")}
-       |    esac
-       |    return
-       |  fi
-       |
        |  local kind=""
        |  local -a opts left
        |  case "$$cmd" in
@@ -167,27 +163,37 @@ object CompletionEmitter {
        |  if (( args == 0 )); then
        |    for w in "$${opts[@]}"; do [[ $$given == *" $$w "* ]] || left+=("$$w"); done
        |  fi
-       |  if [[ -n $$names ]]; then _ccas_value "$$kind" "$$last"
-       |  elif [[ $$cur == -* || ( -z $$kind && $$args == 0 ) ]]; then _ccas_offer "$${left[@]}" --help
+       |  # An option's value, after it or joined to it, is completed only where the option itself may be given.
+       |  if [[ -z $$awaiting && -z $$names && $$cur == --*=* ]]; then
+       |    awaiting="$${cur%%=*}"; _ccas_joined
+       |    # The shell leaves a ~ there as it is, and ccas would look for a file of that name.
+       |    [[ $${cur#[\\"\\']} != '~'* ]] || return
+       |  fi
+       |  if [[ -n $$awaiting ]]; then
+       |    for w in "$${left[@]}"; do if [[ $$w == "$$awaiting" ]]; then _ccas_option_value "$$w"; fi; done
+       |  elif [[ -n $$names ]]; then _ccas_value "$$kind" "$$last"
+       |  elif [[ $${cur#[\\"\\']} == -* || ( -z $$kind && $$args == 0 ) ]]; then _ccas_offer "$${left[@]}" --help
        |  else _ccas_value "$$kind" "$$last" undashed; fi
        |}""".stripMargin
   }
 
   private val posixFunctions: List[String] =
-    List(posixCacheFunction, posixListFunction, posixValueFunction, posixCompleteFunction)
+    List(posixCacheFunction, posixListFunction, posixValueFunction, posixOptionValueFunction, posixCompleteFunction)
 
   // --- bash ---
 
   // Readline replaces only `$2` of the word typed: in bash, what follows its last : or =, or starts at its last @. So a
-  // name is offered less `$kept`, what comes before that. Readline quotes no name but a path's, in bash 4+.
+  // name is offered less `$kept`, what comes before that, and after `$lead`, an option it replaces with the value joined to
+  // it. Readline quotes no name but a path's, in bash 4+.
   private val bashAddFunction: String =
     """# _ccas_add NAME QUOTE: offer a name, less what readline keeps of the word typed; QUOTE if readline won't quote it.
       |_ccas_add() {
-      |  local name="${1#"$kept"}" added="${1#"${word%\$}"}"
+      |  local name="$lead${1#"$kept"}" added="${1#"${word%\$}"}"
       |  # After an opening quote a name needs no other, but none is offered that adds what the shell would read there.
+      |  # Readline quotes a path's ' there, but leaves a $ or a ` live inside "", so those go for paths too.
       |  case "$cur" in
       |    \"*) [[ $added != *[\$\`\"\\!]* ]] || return ;;
-      |    \'*) [[ $added != *\'* ]] || return ;;
+      |    \'*) [[ -z $2 || $added != *\'* ]] || return ;;
       |    *) [[ -z $2 ]] || printf -v name '%q' "$name" ;;
       |  esac
       |  COMPREPLY+=("$name")
@@ -200,17 +206,22 @@ object CompletionEmitter {
       |}""".stripMargin
 
   // `_ccas_files` uses bash-completion's `_filedir` where loaded, and else reads paths line by line. compopt (bash 4+)
-  // has readline quote them and end a directory with its `/`, which bash 3.2 gets from here (#499).
+  // has readline quote them and end a directory with its `/`, which bash 3.2 gets from here (#499). Readline can't tell a
+  // directory by a path that `$kept` is missing from, or that `$lead` is before, and it quotes the latter wrongly.
   private val bashFilesFunction: String =
     """_ccas_files() {
-      |  if declare -F _filedir >/dev/null 2>&1; then _filedir; COMPREPLY=("${COMPREPLY[@]#"$kept"}"); return; fi
-      |  local f quote=1
-      |  compopt -o filenames 2>/dev/null && quote=""
-      |  while IFS= read -r f; do
-      |    # Readline can't tell a directory by a path that `$kept` is missing from.
+      |  local f quote="" found=()
+      |  if declare -F _filedir >/dev/null 2>&1; then
+      |    _filedir; found=("${COMPREPLY[@]}"); COMPREPLY=()
+      |  else
+      |    compopt -o filenames 2>/dev/null || quote=1
+      |    while IFS= read -r f; do found+=("$f"); done < <(compgen -f -- "$word")
+      |  fi
+      |  if [[ -n $lead ]]; then compopt +o filenames 2>/dev/null; quote=1; fi
+      |  for f in "${found[@]}"; do
       |    if [[ -n $quote$kept && -d ${f/#\~\//$HOME/} ]]; then f+=/; compopt -o nospace 2>/dev/null; fi
       |    _ccas_add "$f" "$quote"
-      |  done < <(compgen -f -- "$word")
+      |  done
       |}""".stripMargin
 
   private val bashUnquoteFunction: String =
@@ -220,6 +231,17 @@ object CompletionEmitter {
       |  REPLY="${REPLY//\\\\/$'\001'}"
       |  REPLY="${REPLY//\\/}"
       |  REPLY="${REPLY//$'\001'/\\}"
+      |}""".stripMargin
+
+  private val bashJoinedFunction: String =
+    """# Leaves $cur the value of an option joined to it. Where = doesn't split a word, readline keeps nothing of it, and so
+      |# replaces the option too.
+      |_ccas_joined() {
+      |  local REPLY
+      |  [[ -n $kept ]] || lead="${cur%%=*}="
+      |  kept="${kept#*=}"; cur="${cur#*=}"
+      |  [[ $cur != [\"\']* ]] || kept="${kept#[\"\']}"
+      |  _ccas_unquote "$cur"; word="$REPLY"
       |}""".stripMargin
 
   private val bashMainFunction: String =
@@ -246,7 +268,7 @@ object CompletionEmitter {
       |    cur="${words[cword]%"${line%%[[:space:]]*}"}"
       |  fi
       |  # The words before it as ccas will read them, less any redirection and the file it names. <(this) is no redirection.
-      |  local REPLY word kept="" typed=() redirected="" redirection='^([0-9]*|\{[A-Za-z0-9_]+\})[<>]+'
+      |  local REPLY word kept="" lead="" typed=() redirected="" redirection='^([0-9]*|\{[A-Za-z0-9_]+\})[<>]+'
       |  for w in "${words[@]:1:cword-1}"; do
       |    if [[ -n $redirected ]]; then redirected=""
       |    elif [[ $w =~ $redirection && $w != [\<\>]\(* ]]; then [[ $w == "${BASH_REMATCH[0]}" ]] && redirected=1
@@ -266,7 +288,7 @@ object CompletionEmitter {
       |else
       |  _ccas_spaced() {
       |    _ccas "$@"
-      |    [[ ${COMP_WORDS[COMP_CWORD]} == [\"\']* ]] && return
+      |    [[ ${COMP_WORDS[COMP_CWORD]} == [\"\']* || ${COMP_WORDS[COMP_CWORD]} == --*=[\"\']* ]] && return
       |    local i
       |    for i in "${!COMPREPLY[@]}"; do [[ ${COMPREPLY[i]} == */ ]] || COMPREPLY[i]+=" "; done
       |  }
@@ -284,14 +306,15 @@ object CompletionEmitter {
         |# Install:  ln -sf "$PWD/completions/ccas.bash" ~/.local/share/bash-completion/completions/ccas
         |# (bash-completion auto-loads it; or `source` it from ~/.bashrc).
         |#
-        |# Club names and job ids come from files in ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/, one to a line, which normal
-        |# ccas commands refresh.""".stripMargin
+        |# Club names, criteria names and job ids come from files in ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/, one to a line,
+        |# which normal ccas commands refresh.""".stripMargin
     // The registration ends the function it registers.
     val bashFunctions = List(
       bashAddFunction,
       bashOfferFunction,
       bashFilesFunction,
       bashUnquoteFunction,
+      bashJoinedFunction,
       bashMainFunction + "\n" + bashRegistration
     )
     (List(header) ++ posixFunctions ++ bashFunctions).mkString("\n\n") + "\n"
@@ -307,6 +330,9 @@ object CompletionEmitter {
       """_ccas_offer() { compadd -- "$@" }
         |
         |_ccas_files() { _files }
+        |
+        |# Leaves $cur the value of an option joined to it. zsh undoes a compset when its function ends, unless told not to.
+        |_ccas_joined() { compset -P 1 '*='; compstate[restore]=""; cur="${cur#*=}" }
         |
         |_ccas() {
         |  local cur="${words[CURRENT]}"

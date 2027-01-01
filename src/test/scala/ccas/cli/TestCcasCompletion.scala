@@ -8,8 +8,9 @@ import zio.cli.Options
 import zio.test.{assertCompletes, assertTrue, Spec, TestAspect, TestResult, ZIOSpecDefault}
 
 import ccas.analysis.tables.AppSetting
-import ccas.cli.CompletionSpec.{Entry, Group, Leaf}
+import ccas.cli.CompletionSpec.{Entry, Group, Leaf, Offer}
 import ccas.server.config.ServerEnvKeys
+import ccas.server.jobs.JobKind
 import ccas.utils.ShellWord
 
 /** Guards the generated shell completions ([[CompletionEmitter]]):
@@ -92,22 +93,26 @@ object TestCcasCompletion extends ZIOSpecDefault {
     name = "bash",
     argv = List("bash", "--noprofile", "--norc"),
     script = CompletionEmitter.bash,
-    driver = """offer() {
-               |  # A | marks the cursor, if it isn't at the end.
-               |  local before="${1%%|*}"; COMP_LINE="${1/|/}"; COMP_POINT=${#before}
-               |  shift; COMP_WORDS=("${@/|/}"); COMP_CWORD=$(( $# - 1 )); COMPREPLY=()
-               |  # The part of the last word that readline replaces, as bash 3.2 and 5.3 both pass it.
-               |  local fn options="$-" replaced="${@: -1}"; replaced="${replaced%%|*}"
-               |  case "$replaced" in
-               |    [\"\']*) replaced="${replaced:1}" ;;
-               |    *) replaced="${replaced##*[:=]}"; [[ $replaced != *@* ]] || replaced="@${replaced##*@}" ;;
-               |  esac
-               |  fn=$(complete -p ccas); fn=${fn##*-F }; ${fn%% *} ccas "$replaced"
-               |  [[ $- == "$options" ]] || echo "shell options changed from $options to $-"
-               |  (( ${#COMPREPLY[@]} )) && printf '%s\n' "${COMPREPLY[@]}"
-               |}""".stripMargin,
+    driver =
+      """offer() {
+        |  # A | marks the cursor, if it isn't at the end.
+        |  local before="${1%%|*}"; COMP_LINE="${1/|/}"; COMP_POINT=${#before}
+        |  shift; COMP_WORDS=("${@/|/}"); COMP_CWORD=$(( $# - 1 )); COMPREPLY=()
+        |  # The part of the last word that readline replaces, as bash 3.2 and 5.3 both pass it. `breaks` stands for
+        |  # what the operator has left of : and = in COMP_WORDBREAKS.
+        |  local fn options="$-" replaced="${@: -1}"; replaced="${replaced%%|*}"
+        |  case "$replaced" in
+        |    [\"\']*) replaced="${replaced:1}" ;;
+        |    *=[\"\']*) replaced="${replaced#*=?}" ;;
+        |    *) replaced="${replaced##*[${breaks-:=}]}"; [[ $replaced != *@* ]] || replaced="@${replaced##*@}" ;;
+        |  esac
+        |  # Without a completion, the call would run the operator's own ccas.
+        |  fn=$(complete -p ccas) || exit; fn=${fn##*-F }; ${fn%% *} ccas "$replaced"
+        |  [[ $- == "$options" ]] || echo "shell options changed from $options to $-"
+        |  (( ${#COMPREPLY[@]} )) && printf '%s\n' "${COMPREPLY[@]}"
+        |}""".stripMargin,
     wordsOf = List(_),
-    quoted = _.replaceAll("[^\\w-]", "\\\\$0")
+    quoted = _.replaceAll("[^\\w=:-]", "\\\\$0")
   )
 
   // Without bash-completion, bash 4+ hands a completion `--club=x` as three words. bash 3.2 does not split it.
@@ -118,15 +123,19 @@ object TestCcasCompletion extends ZIOSpecDefault {
       else { "[:=@]+|[^:=@]+".r.findAllIn(word).toList }
   )
 
-  // Stands in for the two builtins that work only inside a real completion. The real `compadd` matches the prefix too.
+  // Stands in for what works only inside a real completion. The real `compadd` matches the prefix too, which is the whole
+  // word again once zsh undoes a `compset`, as it does when the function calling it ends, unless `restore` is emptied.
   private val Zsh = Completer(
     name = "zsh",
     argv = List("zsh", "-f"),
     script = CompletionEmitter.zsh,
-    driver = """compadd() { shift; offered+=(${(M)@:#${cur}*}) }
-               |_files() { offered+=("<files>") }
+    driver = """typeset -A compstate
+               |compset() { split=1 }
+               |undone() { [[ -n $split && -n $compstate[restore] ]] }
+               |compadd() { shift; undone || offered+=(${(M)@:#${cur}*}) }
+               |_files() { undone || offered+=("<files>") }
                |offer() {
-               |  shift; words=("$@"); CURRENT=$#; offered=(); _ccas
+               |  shift; words=("$@"); CURRENT=$#; offered=(); split=""; compstate[restore]=auto; _ccas
                |  (( $#offered )) && print -rl -- $offered
                |}""".stripMargin,
     wordsOf = List(_),
@@ -134,10 +143,12 @@ object TestCcasCompletion extends ZIOSpecDefault {
     quoted = identity
   )
 
-  // No club has such a name, but a criteria name, the next thing to be cached (#645), may.
+  // No club has such a name, but criteria may.
   private val OddName = "$(echo two) words"
 
   private val CachedClubs = List("team-alpha", "-dash-club", "two words", OddName)
+
+  private val CachedCriteria = List("1500-1900", "-dashed", "weekend long", "a=b", "c\\d:e", OddName)
 
   private val CachedJobs = List("job-2", "job-1")
 
@@ -158,7 +169,8 @@ object TestCcasCompletion extends ZIOSpecDefault {
       val driver = (List(prelude, "source \"$1\"", completer.driver) ++ asked).mkString("\n")
       val cache  = root.resolve("cache/ccas")
       for {
-        _ <- CompletionCache.writeClubs(cache.resolve(CompletionCache.ClubsFile), CachedClubs)
+        _ <- CompletionCache.writeNames(cache.resolve(CompletionCache.ClubsFile), CachedClubs)
+        _ <- CompletionCache.writeNames(cache.resolve(CompletionCache.CriteriaFile), CachedCriteria)
         // The last one added is listed first.
         _ <- ZIO.foreachDiscard(CachedJobs.reverse)(
           CompletionCache.appendJob(cache.resolve(CompletionCache.RecentJobsFile), _)
@@ -324,6 +336,13 @@ object TestCcasCompletion extends ZIOSpecDefault {
   private def typedOn(node: CommandTree.Node, line: List[String], word: String): List[String] =
     line ++ node.options.find(_.names.contains(word)).fold(List(word))(withValue(_, word))
 
+  /** Each option that something completes, after the command that takes it, as `ccas membership --club`. */
+  private val completedOptions: List[String] = for {
+    leaf <- CompletionSpec.leaves
+    flag <- leaf.flags
+    if flag.valueOption.exists(_ != Offer.FreeForm)
+  } yield s"ccas ${leaf.path.mkString(" ")} ${flag.name}"
+
   private def offerTests(completer: Completer): List[Spec[Any, Throwable]] = List(
     test(s"${completer.name} offers no word that ccas refuses, after any command, any of its options or an argument") {
       val lines = for {
@@ -412,6 +431,78 @@ object TestCcasCompletion extends ZIOSpecDefault {
         "ccas config get -- DATABASE_U"          -> List("DATABASE_URL")
       )
     },
+    test(
+      s"${completer.name} offers the criteria names after --criteria, and for the name recruitment-criteria show and set take"
+    ) {
+      val every = CachedCriteria.map(completer.quoted)
+      offersExactly(completer)(
+        "ccas recruit --criteria "                -> every,
+        "ccas recruit --criteria we"              -> List(completer.quoted("weekend long")),
+        "ccas recruitment-criteria show "         -> every.filterNot(_.startsWith("-")),
+        "ccas recruitment-criteria set --club x " -> every.filterNot(_.startsWith("-")),
+        "ccas recruitment-criteria set -- -"      -> List("-dashed")
+      )
+    },
+    test(s"${completer.name} offers the job kinds after --kind and the misfire policies after --misfire") {
+      offersExactly(completer)(
+        "ccas schedule add --kind "    -> JobKind.values.map(_.toString).toList,
+        "ccas schedule add --misfire " -> List("skip", "catch_up")
+      )
+    },
+    test(s"${completer.name} offers a value joined to its option by = as it does after a space") {
+      unlessNoShell {
+        for {
+          spaced <- wordsOffered(completer, prelude = "")(completedOptions.map(option => words(s"$option ")))
+          joined <- wordsOffered(completer, prelude = "")(completedOptions.map(option => words(s"$option=")))
+        } yield assertTrue(
+          completedOptions.contains("ccas recruitment-criteria set --file"),
+          spaced.forall(_.nonEmpty),
+          joined == spaced
+        )
+      }
+    },
+    test(s"${completer.name} offers the same whatever characters IFS holds") {
+      offersExactlyAfter(completer, prelude = "IFS=$'\\n'")(
+        "ccas membership --club te"   -> List("team-alpha"),
+        "ccas membership --club=te"   -> List("team-alpha"),
+        "ccas schedule add --kind=Me" -> List("Membership"),
+        "ccas membership --cl"        -> List("--club", "--club-id")
+      )
+    },
+    test(s"${completer.name} offers only the joined values that start as typed") {
+      offersExactly(completer)(
+        "ccas membership --club=te"           -> List("team-alpha"),
+        "ccas membership --club=tw"           -> List(completer.quoted("two words")),
+        "ccas membership --club=-"            -> List("-dash-club"),
+        "ccas membership --club=zz"           -> Nil,
+        "ccas schedule add --club x --kind=M" -> List("Membership", "MatchRef")
+      )
+    },
+    test(
+      s"${completer.name} offers no value for an option already given, after an argument, or not the command's own"
+    ) {
+      offersExactly(completer)(
+        "ccas membership --club x --club te"  -> Nil,
+        "ccas membership --club=x --club te"  -> Nil,
+        "ccas blacklist remove bob --club te" -> Nil,
+        "ccas jobs --club te"                 -> Nil,
+        "ccas membership --club x --club=te"  -> Nil,
+        "ccas membership --club=x --club=te"  -> Nil,
+        "ccas membership --since --club=te"   -> Nil,
+        "ccas blacklist remove bob --club=te" -> Nil,
+        "ccas use-club -- --club=te"          -> Nil,
+        "ccas jobs --club=te"                 -> Nil,
+        "ccas --club=te"                      -> Nil,
+        // The shell expands no ~ there.
+        "ccas recruitment-criteria set --file=~/"   -> Nil,
+        "ccas recruitment-criteria set --file=\"~/" -> Nil,
+        "ccas recruitment-criteria set --file='~/"  -> Nil,
+        // Nothing completes it.
+        "ccas membership --since=" -> Nil,
+        // Typed as an argument, of a command that has no options.
+        "ccas config set --club=te" -> Nil
+      )
+    },
     test(s"${completer.name} offers the recent job ids after 'logs' and 'cancel'") {
       offersExactly(completer)(
         "ccas logs "                 -> CachedJobs,
@@ -496,14 +587,36 @@ object TestCcasCompletion extends ZIOSpecDefault {
         "ccas blacklist remove alice@x "   -> Nil
       )
     },
+    test("bash offers a joined value whether or not readline splits the word at =") {
+      def offered(breaks: String, option: String) =
+        offersExactlyAfter(Bash, prelude = s"breaks='$breaks'")(
+          "ccas membership --club=te" -> List(s"${option}team-alpha"),
+          "ccas membership --club=tw" -> List(s"${option}two\\ words"),
+          "ccas membership --club="   -> CachedClubs.map(name => option + Bash.quoted(name))
+        )
+      for {
+        split <- offered(breaks = ":=", option = "")
+        whole <- offered(breaks = ":", option = "--club=")
+        escaped <- unlessNoShell {
+          offersAfter(Bash, prelude = WithoutCompopt)(List(List("ccas", "membership", "--club=two\\ w")))
+            .map(offered => assertTrue(offered == List(List("two\\ words "))))
+        }
+      } yield split && whole && escaped
+    },
     // zsh sees to the next five itself.
     test("bash completes a name typed after a quote, or with a backslash in it") {
       offersExactly(Bash)(
-        "ccas use-club \"te"     -> List("team-alpha"),
-        "ccas use-club 'te"      -> List("team-alpha"),
-        "ccas use-club te\\am"   -> List("team-alpha"),
-        "ccas use-club \"tw"     -> List("two words"),
-        "ccas membership \"--cl" -> List("--club", "--club-id")
+        "ccas use-club \"te"                    -> List("team-alpha"),
+        "ccas use-club 'te"                     -> List("team-alpha"),
+        "ccas use-club te\\am"                  -> List("team-alpha"),
+        "ccas use-club \"tw"                    -> List("two words"),
+        "ccas recruit --criteria=\"we"          -> List("weekend long"),
+        "ccas recruit --criteria=\"a="          -> List("a=b"),
+        "ccas recruit --criteria=a="            -> List("b"),
+        "ccas recruit --criteria c\\\\d:"       -> List("e"),
+        "ccas recruit --criteria=c\\\\d:"       -> List("e"),
+        "ccas membership \"--cl"                -> List("--club", "--club-id"),
+        "ccas recruitment-criteria show \"--js" -> List("--json")
       )
     },
     test("after an opening quote, bash offers no name that adds what the shell would read there") {
@@ -511,8 +624,9 @@ object TestCcasCompletion extends ZIOSpecDefault {
         "ccas use-club \""  -> List("team-alpha", "two words"),
         "ccas use-club \"$" -> Nil,
         // Typed already, as in a path that starts with "$HOME.
-        "ccas use-club \"$(ec" -> List(OddName),
-        "ccas use-club '$"     -> List(OddName)
+        "ccas use-club \"$(ec"      -> List(OddName),
+        "ccas use-club '$"          -> List(OddName),
+        "ccas membership --club=\"" -> List("team-alpha", "-dash-club", "two words")
       )
     },
     test("bash completes the word under the cursor by what is before the cursor") {
@@ -575,8 +689,9 @@ object TestCcasCompletion extends ZIOSpecDefault {
     },
     test("where readline can't end a word with a space (bash 3.2), none is put inside an open quote") {
       unlessNoShell {
-        offersAfter(Bash, prelude = WithoutCompopt)(List(words("ccas logs \"job-1"), words("ccas logs job-1")))
-          .map(offered => assertTrue(offered == List(List("job-1"), List("job-1 "))))
+        offersAfter(Bash, prelude = WithoutCompopt)(
+          List("ccas logs \"job-1", "ccas logs job-1", "ccas membership --club=\"te").map(words)
+        ).map(offered => assertTrue(offered == List(List("job-1"), List("job-1 "), List("team-alpha"))))
       }
     },
     test("bash offers file paths after 'recruitment-criteria set --file'") {
@@ -593,8 +708,53 @@ object TestCcasCompletion extends ZIOSpecDefault {
     test("where bash-completion is loaded, its _filedir offers the paths, from where readline replaces the word") {
       offersExactlyAfter(Bash, prelude = "_filedir() { COMPREPLY=(\"$cur from _filedir\"); }")(
         "ccas recruitment-criteria set --file my"  -> List("my from _filedir"),
-        "ccas recruitment-criteria set --file k=v" -> List("v from _filedir")
+        "ccas recruitment-criteria set --file k=v" -> List("v from _filedir"),
+        "ccas recruitment-criteria set --file=my"  -> List("my from _filedir"),
+        "ccas recruitment-criteria set --file=k=v" -> List("v from _filedir")
       )
+    },
+    test("bash offers no path that would run a command after an opening double quote, and escapes one joined by =") {
+      // Made in the script's own directory.
+      val prelude = "compopt() { :; }\nbreaks=:\ncd \"${1%/*}\"; : > 'zz$(x).json'"
+      val lines =
+        List("--file \"zz", "--file=\"zz", "--file=zz").map(typed => words(s"ccas recruitment-criteria set $typed"))
+      val escaped = List(Nil, Nil, List("--file=zz\\$\\(x\\).json"))
+      unlessNoShell {
+        for {
+          own     <- offersAfter(Bash, prelude)(lines)
+          filedir <- offersAfter(Bash, s"$prelude\n_filedir() { COMPREPLY=('zz$$(x).json'); }")(lines)
+        } yield assertTrue(own == escaped, filedir == own)
+      }
+    },
+    test("where readline replaces the option too, a path joined to it is offered after it, a directory with its /") {
+      // The script's own directory holds `cache`.
+      val prelude = "compopt() { [[ $2 == filenames ]] || echo \"compopt $2\"; }\nbreaks=:\ncd \"${1%/*}\""
+      val line    = words("ccas recruitment-criteria set --file=cac")
+      unlessNoShell {
+        for {
+          own     <- offersAfter(Bash, prelude)(List(line))
+          filedir <- offersAfter(Bash, s"$prelude\n_filedir() { COMPREPLY=(cache); }")(List(line))
+        } yield assertTrue(own == List(List("compopt nospace", "--file=cache/")), filedir == own)
+      }
+    },
+    test(
+      "after --file and an opening quote, readline can tell a directory (bash 4+), so the script leaves the / to it"
+    ) {
+      // The script's own directory holds `cache`.
+      val prelude = "compopt() { [[ $2 == filenames ]] || echo \"compopt $2\"; }\ncd \"${1%/*}\""
+      offersExactlyAfter(Bash, prelude)("ccas recruitment-criteria set --file=\"cac" -> List("cache"))
+    },
+    test("where readline quotes names (bash 4+), a path with an apostrophe is offered after an opening quote") {
+      val filedir = "compopt() { :; }\n_filedir() { COMPREPLY=(\"it's.json\"); }"
+      for {
+        own <- filesOffered(List("it's.json"), typed = "it", readlineQuotes = true) { (root, got) =>
+          assertTrue(got == List(s"$root/it's.json"))
+        }
+        loaded <- offersExactlyAfter(Bash, prelude = filedir)(
+          "ccas recruitment-criteria set --file 'it" -> List("it's.json"),
+          "ccas recruitment-criteria set --file='it" -> List("it's.json")
+        )
+      } yield own && loaded
     },
     test("where bash-completion is loaded, its words are used, unsplit at the characters a URL holds") {
       // As its own does: the characters after -n are kept in a word.

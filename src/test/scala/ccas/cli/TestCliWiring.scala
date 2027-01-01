@@ -36,13 +36,14 @@ object TestCliWiring extends ZIOSpecDefault {
 
   override def spec: Spec[Any, Throwable] = suite("CliWiring")(
     test(
-      "each path lands under its own base: config.conf and ccas.env under config, clubs.txt and recent-jobs.txt under cache, pid files under state"
+      "each path lands under its own base: config.conf and ccas.env under config, clubs.txt, criteria.txt and recent-jobs.txt under cache, pid files under state"
     ) {
       val wiring = CliWiring.resolved(base => Right(Paths.get("/", base.envVar)))
       assertTrue(
         wiring.exists(_.configFile == Paths.get("/XDG_CONFIG_HOME/config.conf")),
         wiring.exists(_.serverEnvFile == Paths.get("/XDG_CONFIG_HOME/ccas.env")),
         wiring.exists(_.clubsFile == Paths.get("/XDG_CACHE_HOME/clubs.txt")),
+        wiring.exists(_.criteriaFile == Paths.get("/XDG_CACHE_HOME/criteria.txt")),
         wiring.exists(_.recentJobsFile == Paths.get("/XDG_CACHE_HOME/recent-jobs.txt")),
         wiring.exists(_.stateDir == Paths.get("/XDG_STATE_HOME"))
       )

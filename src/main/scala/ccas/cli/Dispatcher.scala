@@ -78,7 +78,7 @@ object Dispatcher {
         recentJobsFile = wiring.recentJobsFile
       )
       code <- runCommand(wiring, api, jobFollower, cmd, currentClubOption, nonDefaultServerOption)
-      _    <- refreshClubsCache(wiring, api)
+      _    <- refreshCompletionCache(wiring, api)
     } yield code
     run
       .provide(wiring.clientLayer)
@@ -102,40 +102,50 @@ object Dispatcher {
     case _                              => false
   }
 
-  // Best-effort, staleness-gated refresh of the completion club-slug cache after a successful command. Fully ignored:
-  // it never blocks the result or alters the exit code (`dispatch`'s `<*` runs it only on the success channel).
-  private def refreshClubsCache(wiring: CliWiring, api: CcasApiClient): UIO[Unit] =
-    ZIO.whenZIODiscard(CompletionCache.clubsStale(wiring.clubsFile))(writeClubsCache(wiring, api))
+  // Best-effort refresh of each completion cache that is stale, after a successful command. Fully ignored: it never alters
+  // the exit code.
+  private def refreshCompletionCache(wiring: CliWiring, api: CcasApiClient): UIO[Unit] =
+    for {
+      _ <- ZIO.whenZIODiscard(CompletionCache.stale(wiring.clubsFile))(writeClubsCacheResult(wiring, api).ignore)
+      _ <- ZIO.whenZIODiscard(CompletionCache.stale(wiring.criteriaFile))(writeCriteriaCache(wiring, api).ignore)
+    } yield ()
 
-  // Prefer the managed set: those are the only clubs `--all` expands to and the only ones that keep scheduled jobs, so
-  // they're what `--club` completion should offer. `/api/clubs` is every club ever ingested — a few history crawls put
-  // it in the thousands, almost all opponents and scouted clubs — so it serves only as a fallback for a fresh install
-  // with nothing managed yet, leaving completion useful before the first `club add`.
-  private def writeClubsCache(wiring: CliWiring, api: CcasApiClient): UIO[Unit] =
-    writeClubsCacheResult(wiring, api).ignore
+  // The names of every managed club's criteria, in one list: the scripts can't tell which club a line is for.
+  private def writeCriteriaCache(wiring: CliWiring, api: CcasApiClient): Task[Unit] =
+    for {
+      clubs <- managedClubs(api)
+      names <- ZIO
+        .foreachPar(clubs)(club => CriteriaCommand.namesOf(api, ClubQuery.ById(club.ref.clubId)))
+        .withParallelism(CriteriaPrompts.LookupParallelism)
+      _ <- CompletionCache.writeNames(wiring.criteriaFile, names.flatten.sorted)
+    } yield ()
 
-  // Reporting variant for the `club add`/`remove` handlers: a *write* failure (cache dir unwritable) is named on stderr,
-  // while a *fetch* failure stays silent. The distinction matters — the server call that preceded this just succeeded,
-  // so a subsequent managed-set fetch failing is a transient blip, not a cache-dir problem, and blaming the cache would
-  // misdirect. Never fails and never changes the exit code: a broken completion cache is not a failed command (#181).
-  private def writeClubsCacheReporting(wiring: CliWiring, api: CcasApiClient): UIO[Unit] =
-    writeClubsCacheResult(wiring, api).foldZIO(
-      failure = _ => ZIO.unit,
-      success = wrote => ZIO.whenDiscard(!wrote)(CompletionCache.reportClubsWriteFailed(wiring.clubsFile))
-    )
+  // For `club add`/`remove`. The refresh that ends the command refills the criteria names. The clubs are rewritten here, to
+  // name a *write* failure on stderr (#181). A *fetch* failure stays silent: the server answered a moment ago, so it is a
+  // transient blip, and blaming the cache would misdirect.
+  private def managedSetChanged(wiring: CliWiring, api: CcasApiClient): UIO[Unit] =
+    CompletionCache.expire(wiring.criteriaFile) *>
+      writeClubsCacheResult(wiring, api).foldZIO(
+        failure = _ => ZIO.unit,
+        success = wrote => ZIO.whenDiscard(!wrote)(CompletionCache.reportClubsWriteFailed(wiring.clubsFile))
+      )
 
-  // Shared core: pick the managed set (falling back to all clubs only for a fresh install with nothing managed), write
-  // it, and return whether the write landed. Fails only if the *fetch* fails; `writeClubs` itself never fails.
+  // The managed clubs, which are all that `--all` reaches and schedules run for. `/api/clubs` is every club ever ingested,
+  // thousands of them mostly opponents, so it serves only while nothing is managed yet. Returns whether the write landed,
+  // and fails only if the *fetch* does.
   private def writeClubsCacheResult(wiring: CliWiring, api: CcasApiClient): Task[Boolean] =
     managedSlugs(api)
       .flatMap { slugs =>
         if (slugs.nonEmpty) { ZIO.succeed(slugs) }
         else { allClubSlugs(api) }
       }
-      .flatMap(CompletionCache.writeClubs(wiring.clubsFile, _))
+      .flatMap(CompletionCache.writeNames(wiring.clubsFile, _))
+
+  private def managedClubs(api: CcasApiClient): Task[List[ManagedClubResponse]] =
+    api.getJson[List[ManagedClubResponse]]("/api/managed-clubs")
 
   private def managedSlugs(api: CcasApiClient): Task[List[String]] =
-    api.getJson[List[ManagedClubResponse]]("/api/managed-clubs").map(_.flatMap(_.slugOption))
+    managedClubs(api).map(_.flatMap(_.slugOption))
 
   private def allClubSlugs(api: CcasApiClient): Task[List[String]] =
     api.getJson[ClubsResponse]("/api/clubs").map(_.clubs.map(club => ClubSlug.unwrap(club.slug)))
@@ -321,9 +331,7 @@ object Dispatcher {
     case CliCommand.SettingsUnset(_, key) =>
       refuseEmpty("setting key", key) *> SettingsCommand.unset(api, key)
 
-    // Both change the managed set, the cache's source, so they rewrite the cache here — the post-command refresh then
-    // no-ops on the fresh file — and report a failed write (#181): setting up club context is when a broken cache dir
-    // should be named, and the write, not a delete, is what fails on an unwritable dir.
+    // Both change the managed set, the caches' source, so they end in `managedSetChanged`.
     case add: CliCommand.ClubsAdd => addClub(wiring, api, currentClubOption, add, interactive = hasTty)
 
     case CliCommand.ClubsRemove(_, slugOption, clubIdOption) =>
@@ -340,13 +348,11 @@ object Dispatcher {
           s"stopped managing $name"
         } else { s"$name was not managed" }).orDie
         _ <- clearCurrentIfRemoved(wiring, club, target.query, currentClubOption)
-        _ <- writeClubsCacheReporting(wiring, api)
+        _ <- managedSetChanged(wiring, api)
       } yield 0
 
     case CliCommand.ClubsList(_) =>
-      api
-        .getJson[List[ManagedClubResponse]]("/api/managed-clubs")
-        .flatMap(clubs => printManagedClubs(clubs, currentClubOption).as(0))
+      managedClubs(api).flatMap(clubs => printManagedClubs(clubs, currentClubOption).as(0))
 
     case CliCommand.ClubsShow(_, slugOption, clubIdOption) => showClub(api, slugOption, clubIdOption)
   }
@@ -376,7 +382,7 @@ object Dispatcher {
         _ <- Console.printLine(if (added) {
           s"now managing $name"
         } else { s"already managing $name" }).orDie
-        _ <- writeClubsCacheReporting(wiring, api)
+        _ <- managedSetChanged(wiring, api)
       } yield 0
     ClubResolver.operand(add.slugOption, add.clubIdOption).flatMap { typed =>
       if (interactive) {
@@ -819,7 +825,7 @@ object Dispatcher {
     currentClubOption: Option[String]
   ): Task[NonEmptyChunk[ClubTarget]] =
     ClubResolver.multi(
-      fetchManaged = api.getJson[List[ManagedClubResponse]]("/api/managed-clubs").map(_.map(_.ref)),
+      fetchManaged = managedClubs(api).map(_.map(_.ref)),
       choice = clubs,
       currentClubOption = currentClubOption
     )

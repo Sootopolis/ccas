@@ -6,7 +6,7 @@ import java.time.Instant
 import zio.{Ref, Task, UIO, ZIO}
 import zio.http.{handler, string, Method, Request, Response, Routes, Status}
 import zio.json.{DecoderOps, EncoderOps, JsonCodec}
-import zio.test.{assertTrue, Spec, TestConsole, ZIOSpecDefault}
+import zio.test.{assertTrue, Spec, TestAspect, TestConsole, ZIOSpecDefault}
 
 import ccas.analysis.apps.{ClubQuery, ClubRef, ClubResolution, NamedClub}
 import ccas.analysis.apps.recruitment.CriteriaSpec
@@ -15,6 +15,7 @@ import ccas.analysis.tables.RecruitmentCriteria
 import ccas.api.misc.subtypes.{ClubId, ClubSlug, CountryCode, Elo}
 import ccas.server.routes.{ClubRequest, ClubResult}
 import ccas.server.routes.ClubRoutes.ClubInfo
+import ccas.server.routes.ManagedClubRoutes.ManagedClubResponse
 import ccas.server.routes.RecruitmentCriteriaRoutes.{
   AliasSummary,
   CriteriaView,
@@ -259,6 +260,22 @@ object TestRecruitmentCriteriaCommand extends ZIOSpecDefault {
         posts.map(p => (p.club, p.alias, p.criteria)) == List((ClubQuery.ById(alpha.clubId), "default", changed))
       )
     },
+    test("saving new criteria makes their name complete at once") {
+      val managed = Method.GET / "api" / "managed-clubs" -> handler {
+        FakeCcasServer.json(List(ManagedClubResponse(1, Some("team-alpha"), "Team Alpha", "2026-11-01T00:00:00Z")))
+      }
+      for {
+        f      <- fake(withDefault)
+        wiring <- TempWiring(f.routes ++ Routes(managed))
+        _      <- CompletionCache.writeNames(wiring.criteriaFile, List("default"))
+        code <- withCriteriaFile(stored.toJson) { file =>
+          val team = ClubChoice(Some("team-alpha"), None)
+          val set  = CliCommand.CriteriaSet(FakeCcasServer.Url, team, Some(file), Some("weekend long"))
+          Dispatcher.dispatch(wiring)(set, None, FakeCcasServer.Url)
+        }
+        cached <- ZIO.attemptBlocking(Files.readString(wiring.criteriaFile))
+      } yield assertTrue(code.code == 0, cached == "default\nweekend long\n")
+    } @@ TestAspect.withLiveClock, // `TestClock` starts at the epoch, and Linux can't date a file before it.
     test("list names each criteria with its version") {
       for {
         f   <- fake(withDefault + ("weekend-long" -> Version(2, stored, Instant.parse("2026-11-01T09:30:00Z"))))
