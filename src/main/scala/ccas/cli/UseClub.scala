@@ -79,12 +79,12 @@ object UseClub {
       // A live list means the cache is now authoritative for this club too — write it so the false-alarm case (a
       // managed club the cache hadn't yet learned) can't recur, and so completion picks the club up immediately.
       // Only worth caching when the managed set has something in it. Writing an empty list would truncate the cache to
-      // zero bytes AND stamp a fresh mtime, which reads as "fresh" to `clubsStale` — suppressing `Dispatcher`'s refresh
+      // zero bytes AND stamp a fresh mtime, which reads as "fresh" to `stale` — suppressing `Dispatcher`'s refresh
       // and its `/api/clubs` fallback for the whole TTL, while `seedClubs` no-ops because the file now exists. That
       // fallback policy is `Dispatcher`'s to apply; this opportunistic write deliberately owns none of it and just
       // steps aside.
       managedSlugs = managed.map(_.flatMap(_.slugOption)).filter(_.nonEmpty)
-      written <- ZIO.foreach(managedSlugs)(CompletionCache.writeClubs(wiring.clubsFile, _))
+      written <- ZIO.foreach(managedSlugs)(CompletionCache.writeNames(wiring.clubsFile, _))
       _       <- ZIO.whenDiscard(written.contains(false))(CompletionCache.reportClubsWriteFailed(wiring.clubsFile))
       settled = settlement(slug, resolutionOption, managed)
       // Best-effort: the slug-only pointer already landed, so a failed upgrade doesn't fail the command.

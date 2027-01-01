@@ -4,6 +4,8 @@ import zio.cli.Options
 
 import ccas.analysis.tables.AppSetting
 import ccas.server.config.ServerEnvKeys
+import ccas.server.jobs.JobKind
+import ccas.server.scheduler.MisfirePolicy
 
 /** What the shell completions offer, for [[CompletionEmitter]] to write as scripts. The commands, their options and
   * their arguments are read from the [[CliCommand]] tree. What completes a value is not in the tree, so
@@ -26,7 +28,7 @@ object CompletionSpec {
     /** The words that suit the argument before it, held as [[Words]] are. */
     case WordsAfter(tag: String, choices: List[Choice])
 
-    /** Nothing, as for a number or a date, or a value not completed yet (#645). */
+    /** Nothing, as for a number or a date. */
     case FreeForm
   }
 
@@ -50,10 +52,13 @@ object CompletionSpec {
   final case class Group(name: String, summary: String, leaves: List[Leaf]) extends Entry
 
   private val Clubs       = Offer.Cached(CompletionCache.ClubsFile)
+  private val Criteria    = Offer.Cached(CompletionCache.CriteriaFile)
   private val RecentJobs  = Offer.Cached(CompletionCache.RecentJobsFile)
   private val Shells      = Offer.Words("shells", CompletionShell.values.map(_.name).toList)
   private val EnvKeys     = Offer.Words("envkeys", ServerEnvKeys.all.map(_.name))
   private val SettingKeys = Offer.Words("settingkeys", AppSetting.Key.names)
+  private val JobKinds    = Offer.Words("jobkinds", JobKind.values.map(_.toString).toList)
+  private val Misfires    = Offer.Words("misfires", MisfirePolicy.values.map(_.wireName).toList)
 
   /** The values `config set` offers for each key that takes a fixed set of them. */
   private val EnvValues = {
@@ -68,16 +73,16 @@ object CompletionSpec {
   private[cli] val optionValues: Map[String, Offer] = Map(
     "--club"                  -> Clubs,
     "--club-id"               -> Offer.FreeForm,
-    "--criteria"              -> Offer.FreeForm,
+    "--criteria"              -> Criteria,
     "--cron"                  -> Offer.FreeForm,
     "--file"                  -> Offer.Files,
     "--interval-hours"        -> Offer.FreeForm,
-    "--kind"                  -> Offer.FreeForm,
+    "--kind"                  -> JobKinds,
     "--limit"                 -> Offer.FreeForm,
     "--lookback-hours"        -> Offer.FreeForm,
     "--min-age-hours"         -> Offer.FreeForm,
     "--min-games"             -> Offer.FreeForm,
-    "--misfire"               -> Offer.FreeForm,
+    "--misfire"               -> Misfires,
     "--months"                -> Offer.FreeForm,
     "--params"                -> Offer.FreeForm,
     "--port"                  -> Offer.FreeForm,
@@ -90,8 +95,9 @@ object CompletionSpec {
     "--source-clubs"       -> Offer.FreeForm,
     "--target"             -> Offer.FreeForm,
     "--time-limit-minutes" -> Offer.FreeForm,
-    "--tz"                 -> Offer.FreeForm,
-    "--until"              -> Offer.FreeForm
+    // The JDK's zones change with its version, and the committed script would with them.
+    "--tz"    -> Offer.FreeForm,
+    "--until" -> Offer.FreeForm
   )
 
   /** What completes the arguments of each command that takes any, in order. */
@@ -108,8 +114,8 @@ object CompletionSpec {
     "config unset"              -> List(EnvKeys),
     "logs"                      -> List(RecentJobs),
     "recruit"                   -> List(Offer.FreeForm),
-    "recruitment-criteria set"  -> List(Offer.FreeForm),
-    "recruitment-criteria show" -> List(Offer.FreeForm),
+    "recruitment-criteria set"  -> List(Criteria),
+    "recruitment-criteria show" -> List(Criteria),
     "schedule remove"           -> List(Offer.FreeForm),
     "settings set"              -> List(SettingKeys, Offer.FreeForm),
     "settings unset"            -> List(SettingKeys),

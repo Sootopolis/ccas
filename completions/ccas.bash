@@ -7,8 +7,8 @@
 # Install:  ln -sf "$PWD/completions/ccas.bash" ~/.local/share/bash-completion/completions/ccas
 # (bash-completion auto-loads it; or `source` it from ~/.bashrc).
 #
-# Club names and job ids come from files in ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/, one to a line, which normal
-# ccas commands refresh.
+# Club names, criteria names and job ids come from files in ${XDG_CACHE_HOME:-$HOME/.cache}/ccas/, one to a line,
+# which normal ccas commands refresh.
 
 _ccas_cache() {
   local base="${XDG_CACHE_HOME:-}"
@@ -20,6 +20,9 @@ _ccas_cache() {
 _ccas_list() {
   case "$1" in
     clubs.txt) _ccas_cache clubs.txt ;;
+    criteria.txt) _ccas_cache criteria.txt ;;
+    jobkinds) printf '%s\n' Recruitment Membership MatchRef History ClubData ;;
+    misfires) printf '%s\n' skip catch_up ;;
     recent-jobs.txt) _ccas_cache recent-jobs.txt ;;
     settingkeys) printf '%s\n' cache_retention_days fetch_failure_retention_days job_log_retention_days progress_refresh_interval_ms ;;
     envkeys) printf '%s\n' CCAS_CONTACT_EMAIL DATABASE_URL DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD DB_SCHEMA SERVER_PORT SERVER_HOST JOB_LOGS_DIR SCHEDULER_POLL_MINUTES SCHEDULER_MATCHREF_INTERVAL_HOURS SCHEDULER_MATCHREF_ENABLED SCHEDULER_CLUBDATA_INTERVAL_HOURS SCHEDULER_CLUBDATA_ENABLED SCHEDULER_HISTORY_INTERVAL_HOURS SCHEDULER_HISTORY_ENABLED SCHEDULER_MEMBERSHIP_INTERVAL_HOURS SCHEDULER_MEMBERSHIP_ENABLED DB_POOL_MAX DB_POOL_MIN_IDLE DB_POOL_CONNECTION_TIMEOUT DB_POOL_IDLE_TIMEOUT DB_POOL_MAX_LIFETIME DB_POOL_KEEPALIVE_TIME DB_POOL_CONNECTION_TEST_QUERY DB_POOL_INIT_FAIL_TIMEOUT DB_SOCKET_TIMEOUT_SECONDS DB_CONNECT_TIMEOUT_SECONDS DB_TCP_KEEP_ALIVE DB_RETRY_BASE_DELAY_MS DB_RETRY_MAX_RETRIES CHESS_COM_API_MAX_IN_FLIGHT CHESS_COM_API_MIN_REQUEST_DELAY_MS CHESS_COM_API_PACE_HOLD_MINUTES CHESS_COM_API_MAX_BLOCK_MINUTES CHESS_COM_API_SERIAL_AFTER_REFUSALS CHESS_COM_API_MAX_429_RETRIES CHESS_COM_API_CONNECTION_RETRY_BASE_SECONDS CHESS_COM_API_MAX_CONNECTION_RETRIES CHESS_COM_API_SERVER_ERROR_RETRY_BASE_SECONDS CHESS_COM_API_MAX_SERVER_ERROR_RETRIES CHESS_COM_API_STATS_FLUSH_INTERVAL_SECONDS CCAS_BODY_STORE_BACKEND CCAS_BODY_STORE_FS_ROOT CCAS_R2_ENDPOINT CCAS_R2_BUCKET CCAS_R2_REGION CCAS_R2_ACCESS_KEY CCAS_R2_SECRET_KEY CCAS_BODY_STORE_READ_TIMEOUT_MS CCAS_BODY_STORE_WRITE_TIMEOUT_MS CCAS_R2_CONNECT_TIMEOUT_MS CCAS_R2_SOCKET_TIMEOUT_MS ;;
@@ -43,6 +46,17 @@ _ccas_value() {
   _ccas_offer "${found[@]}"
 }
 
+# _ccas_option_value OPTION: complete its value.
+_ccas_option_value() {
+  case "$1" in
+    --club) _ccas_value clubs.txt ;;
+    --criteria) _ccas_value criteria.txt ;;
+    --file) _ccas_value files ;;
+    --kind) _ccas_value jobkinds ;;
+    --misfire) _ccas_value misfires ;;
+  esac
+}
+
 # Completes $cur after the words in $typed, those between "ccas" and it.
 _ccas_complete() {
   # The command; "named" once it is a runnable one, "verbatim" if it has no options, and "names" after a --.
@@ -54,7 +68,7 @@ _ccas_complete() {
     if [[ -n $awaiting ]]; then
       # An option is no value, nor is a --: the one before is refused without its own.
       case "${w%%=*}" in --|--detach|-d|--ready-timeout-seconds|--port|--clear|--server|--since|--until|--club|--club-id|--all|--no-progress|--full|--include-finished|--refresh|--refresh-min-hours|--criteria|--target|--cumulative|--lookback-hours|--source-clubs|--time-limit-minutes|--explore|--no-explore|--stdout|--report|--json|--file|--min-games|--limit|--csv|--update|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours|--force-skipped|--upgrade-refs|--show-secrets) return ;; esac
-      awaiting=""; continue
+      given+="$awaiting "; awaiting=""; continue
     fi
     # A true or false after a switch is its value.
     if [[ -n $switch ]]; then switch=""; [[ $w == true || $w == false ]] && continue; fi
@@ -63,7 +77,7 @@ _ccas_complete() {
     case "$w" in -d) w="--detach" ;; esac
     case "$w" in
       --) names="$named" ;;
-      --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--lookback-hours|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) awaiting="$w"; given+="$w " ;;
+      --ready-timeout-seconds|--port|--server|--since|--until|--club|--club-id|--refresh-min-hours|--criteria|--target|--lookback-hours|--source-clubs|--time-limit-minutes|--file|--min-games|--limit|--reason|--months|--kind|--interval-hours|--cron|--tz|--misfire|--params|--min-age-hours) awaiting="$w" ;;
       -*=*) given+="${w%%=*} " ;;
       -?*) switch=1; given+="$w " ;;
       *)
@@ -79,14 +93,6 @@ _ccas_complete() {
     esac
   done
 
-  if [[ -n $awaiting ]]; then
-    case "$awaiting" in
-      --club) _ccas_value clubs.txt ;;
-      --file) _ccas_value files ;;
-    esac
-    return
-  fi
-
   local kind=""
   local -a opts left
   case "$cmd" in
@@ -101,8 +107,8 @@ _ccas_complete() {
     "history") opts=(--server --full --include-finished --refresh --refresh-min-hours --club --club-id --all --no-progress --detach) ;;
     "recruit") opts=(--server --criteria --target --cumulative --lookback-hours --source-clubs --time-limit-minutes --explore --no-explore --club --club-id --stdout --report --no-progress) ;;
     "recruitment-criteria") _ccas_offer show set list --help; return ;;
-    "recruitment-criteria show") opts=(--server --club --club-id --json) ;;
-    "recruitment-criteria set") opts=(--server --club --club-id --file) ;;
+    "recruitment-criteria show") opts=(--server --club --club-id --json); case $args in 0) kind="criteria.txt" ;; esac ;;
+    "recruitment-criteria set") opts=(--server --club --club-id --file); case $args in 0) kind="criteria.txt" ;; esac ;;
     "recruitment-criteria list") opts=(--server --club --club-id) ;;
     "stats") opts=(--server --since --until --min-games --limit --csv --update --no-progress --club --club-id) ;;
     "jobs") opts=(--server --limit) ;;
@@ -143,18 +149,27 @@ _ccas_complete() {
   if (( args == 0 )); then
     for w in "${opts[@]}"; do [[ $given == *" $w "* ]] || left+=("$w"); done
   fi
-  if [[ -n $names ]]; then _ccas_value "$kind" "$last"
-  elif [[ $cur == -* || ( -z $kind && $args == 0 ) ]]; then _ccas_offer "${left[@]}" --help
+  # An option's value, after it or joined to it, is completed only where the option itself may be given.
+  if [[ -z $awaiting && -z $names && $cur == --*=* ]]; then
+    awaiting="${cur%%=*}"; _ccas_joined
+    # The shell leaves a ~ there as it is, and ccas would look for a file of that name.
+    [[ ${cur#[\"\']} != '~'* ]] || return
+  fi
+  if [[ -n $awaiting ]]; then
+    for w in "${left[@]}"; do if [[ $w == "$awaiting" ]]; then _ccas_option_value "$w"; fi; done
+  elif [[ -n $names ]]; then _ccas_value "$kind" "$last"
+  elif [[ ${cur#[\"\']} == -* || ( -z $kind && $args == 0 ) ]]; then _ccas_offer "${left[@]}" --help
   else _ccas_value "$kind" "$last" undashed; fi
 }
 
 # _ccas_add NAME QUOTE: offer a name, less what readline keeps of the word typed; QUOTE if readline won't quote it.
 _ccas_add() {
-  local name="${1#"$kept"}" added="${1#"${word%\$}"}"
+  local name="$lead${1#"$kept"}" added="${1#"${word%\$}"}"
   # After an opening quote a name needs no other, but none is offered that adds what the shell would read there.
+  # Readline quotes a path's ' there, but leaves a $ or a ` live inside "", so those go for paths too.
   case "$cur" in
     \"*) [[ $added != *[\$\`\"\\!]* ]] || return ;;
-    \'*) [[ $added != *\'* ]] || return ;;
+    \'*) [[ -z $2 || $added != *\'* ]] || return ;;
     *) [[ -z $2 ]] || printf -v name '%q' "$name" ;;
   esac
   COMPREPLY+=("$name")
@@ -166,14 +181,18 @@ _ccas_offer() {
 }
 
 _ccas_files() {
-  if declare -F _filedir >/dev/null 2>&1; then _filedir; COMPREPLY=("${COMPREPLY[@]#"$kept"}"); return; fi
-  local f quote=1
-  compopt -o filenames 2>/dev/null && quote=""
-  while IFS= read -r f; do
-    # Readline can't tell a directory by a path that `$kept` is missing from.
+  local f quote="" found=()
+  if declare -F _filedir >/dev/null 2>&1; then
+    _filedir; found=("${COMPREPLY[@]}"); COMPREPLY=()
+  else
+    compopt -o filenames 2>/dev/null || quote=1
+    while IFS= read -r f; do found+=("$f"); done < <(compgen -f -- "$word")
+  fi
+  if [[ -n $lead ]]; then compopt +o filenames 2>/dev/null; quote=1; fi
+  for f in "${found[@]}"; do
     if [[ -n $quote$kept && -d ${f/#\~\//$HOME/} ]]; then f+=/; compopt -o nospace 2>/dev/null; fi
     _ccas_add "$f" "$quote"
-  done < <(compgen -f -- "$word")
+  done
 }
 
 # Sets $REPLY to a typed word less its opening quote and its backslashes, but for one that was itself escaped.
@@ -182,6 +201,16 @@ _ccas_unquote() {
   REPLY="${REPLY//\\\\/$'\001'}"
   REPLY="${REPLY//\\/}"
   REPLY="${REPLY//$'\001'/\\}"
+}
+
+# Leaves $cur the value of an option joined to it. Where = doesn't split a word, readline keeps nothing of it, and so
+# replaces the option too.
+_ccas_joined() {
+  local REPLY
+  [[ -n $kept ]] || lead="${cur%%=*}="
+  kept="${kept#*=}"; cur="${cur#*=}"
+  [[ $cur != [\"\']* ]] || kept="${kept#[\"\']}"
+  _ccas_unquote "$cur"; word="$REPLY"
 }
 
 _ccas() {
@@ -207,7 +236,7 @@ _ccas() {
     cur="${words[cword]%"${line%%[[:space:]]*}"}"
   fi
   # The words before it as ccas will read them, less any redirection and the file it names. <(this) is no redirection.
-  local REPLY word kept="" typed=() redirected="" redirection='^([0-9]*|\{[A-Za-z0-9_]+\})[<>]+'
+  local REPLY word kept="" lead="" typed=() redirected="" redirection='^([0-9]*|\{[A-Za-z0-9_]+\})[<>]+'
   for w in "${words[@]:1:cword-1}"; do
     if [[ -n $redirected ]]; then redirected=""
     elif [[ $w =~ $redirection && $w != [\<\>]\(* ]]; then [[ $w == "${BASH_REMATCH[0]}" ]] && redirected=1
@@ -223,7 +252,7 @@ if type compopt >/dev/null 2>&1; then
 else
   _ccas_spaced() {
     _ccas "$@"
-    [[ ${COMP_WORDS[COMP_CWORD]} == [\"\']* ]] && return
+    [[ ${COMP_WORDS[COMP_CWORD]} == [\"\']* || ${COMP_WORDS[COMP_CWORD]} == --*=[\"\']* ]] && return
     local i
     for i in "${!COMPREPLY[@]}"; do [[ ${COMPREPLY[i]} == */ ]] || COMPREPLY[i]+=" "; done
   }

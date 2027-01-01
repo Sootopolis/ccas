@@ -1,6 +1,7 @@
 package ccas.cli
 
 import java.nio.file.{Files, Path}
+import java.nio.file.attribute.FileTime
 import java.time.Instant
 
 import scala.jdk.CollectionConverters.*
@@ -20,12 +21,13 @@ import ccas.server.routes.BlacklistRoutes.{BlacklistEntryResponse, CreateBlackli
 import ccas.server.routes.ClubRoutes.{ClubInfo, ClubsResponse}
 import ccas.server.routes.JobRoutes.{ClubDataRequest, ClubJobResult, JobResult, MatchRefRequest, MembershipRequest}
 import ccas.server.routes.ManagedClubRoutes.{ManagedClubResponse, MarkManagedRequest}
+import ccas.server.routes.RecruitmentCriteriaRoutes.AliasSummary
 import ccas.server.routes.SettingRoutes.{SetSettingRequest, SettingState, SettingView}
 import ccas.server.scheduler.MisfirePolicy
 import ccas.utils.errors.ErrorResponse
 
 /** Runs whole commands through [[Dispatcher.dispatch]] against a [[FakeCcasServer]] and a [[TempWiring]], and pins what
-  * each leaves behind: the `current_club` stored, the club list cached for completion, and the job ids recorded.
+  * each leaves behind: the `current_club` stored, the names cached for completion, and the job ids recorded.
   * `blacklist list` stands in for the synchronous commands that name a club and `membership --detach` for a submit,
   * beside `club add` and `remove`, so no case reaches a prompt, a progress bar or the clipboard.
   */
@@ -145,6 +147,19 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
   private def managedClubs(clubs: List[NamedClub]): Route[Any, Nothing] =
     Method.GET / "api" / "managed-clubs" -> handler(FakeCcasServer.json(clubs.map(managed)))
 
+  // Fails for a club it isn't given, and answers for one that holds no name as the server does, with no result.
+  private def criteria(byClub: (ClubResolution, List[String])*): Route[Any, Nothing] =
+    Method.GET / "api" / "recruitment-criteria" -> handler { (req: Request) =>
+      paramsNaming(req).map { queryOption =>
+        byClub
+          .find((club, _) => club.reachedOption.exists(ref => queryOption.contains(ClubQuery.ById(ref.clubId))))
+          .fold(Response.status(Status.InternalServerError)) { (club, names) =>
+            val listed = names.map(AliasSummary(_, "2026-11-01T00:00:00Z", 1L))
+            FakeCcasServer.json(ClubResult("asked", club, club.runnable.toOption.map(_ => listed)))
+          }
+      }
+    }
+
   private def allClubs(clubs: List[NamedClub]): Route[Any, Nothing] =
     Method.GET / "api" / "clubs" -> handler {
       FakeCcasServer.json(ClubsResponse(clubs.map(club => ClubInfo(club.slug, "Some Club"))))
@@ -184,13 +199,16 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
     following = CliCommand.Following(noProgress = false, detach = true)
   )
 
-  /** What a command left behind. `cachedOption` is `None` when there is no clubs cache at all. */
+  /** What a command left behind. `cachedOption` is `None` when there is no clubs cache at all, and `criteriaOption` when
+    * there is none of criteria names.
+    */
   private final case class Ran(
     code: ExitCode,
     out: Vector[String],
     err: Vector[String],
     pointerOption: Option[String],
     cachedOption: Option[List[String]],
+    criteriaOption: Option[List[String]],
     recentJobs: List[String]
   )
 
@@ -203,6 +221,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       err     <- TestConsole.outputErr
       pointer <- TempWiring.storedPointer(wiring)
       cached  <- linesIfPresent(wiring.clubsFile)
+      names   <- linesIfPresent(wiring.criteriaFile)
       jobs    <- linesIfPresent(wiring.recentJobsFile)
     } yield Ran(
       code = code,
@@ -210,6 +229,7 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       err = err,
       pointerOption = pointer,
       cachedOption = cached,
+      criteriaOption = names,
       recentJobs = jobs.getOrElse(Nil)
     )
 
@@ -243,9 +263,15 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
       MemberContribution(PlayerId(n.toLong), s"player-$n", raw = won, fairPlay = won)
     }
 
+  /** A server that manages `clubs` and has the criteria names given, for a command that changes none of them. */
+  private def criteriaWiring(clubs: List[NamedClub])(byClub: (ClubResolution, List[String])*): UIO[CliWiring] =
+    TempWiring(
+      Routes(blacklistList(byAlphaName, ClubResolution.Known(alpha)), managedClubs(clubs), criteria(byClub*))
+    )
+
   /** Stores `slugs` as a clubs cache written just now, so the TTL alone would keep it. */
   private def freshCache(wiring: CliWiring, slugs: List[String]): UIO[Unit] =
-    CompletionCache.writeClubs(wiring.clubsFile, slugs).unit
+    CompletionCache.writeNames(wiring.clubsFile, slugs).unit
 
   override def spec: Spec[Any, Throwable] = suite("TestDispatcherEndToEnd")(
     test("--misfire reads each policy as the server spells it, or without its underscore, and refuses another") {
@@ -311,6 +337,91 @@ object TestDispatcherEndToEnd extends ZIOSpecDefault {
           wiring <- TempWiring(Routes(clubRemove(byAlphaName, ClubResolution.Known(alpha)), managedClubs(Nil)))
           ran    <- run(wiring, Some("2:team-beta"), removeClub("team-alpha"))
         } yield assertTrue(ran.code == ExitCode.success, ran.pointerOption.contains("2:team-beta"))
+      }
+    ),
+    suite("criteria cache")(
+      test("a successful command fills a missing criteria cache with every managed club's names, each once") {
+        for {
+          wiring <- criteriaWiring(List(alpha, beta))(
+            ClubResolution.Known(alpha) -> List("default", "weekend long"),
+            ClubResolution.Known(beta)  -> List("1500-1900", "default")
+          )
+          ran <- run(wiring, None, listBlacklist(Some("team-alpha")))
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          ran.criteriaOption.contains(List("1500-1900", "default", "weekend long"))
+        )
+      },
+      test("a managed club that holds no name keeps no other club's criteria names from the cache") {
+        for {
+          wiring <- criteriaWiring(List(alpha, beta))(
+            ClubResolution.Known(alpha)          -> List("default"),
+            ClubResolution.Nameless(beta.clubId) -> Nil
+          )
+          ran <- run(wiring, None, listBlacklist(Some("team-alpha")))
+        } yield assertTrue(ran.code == ExitCode.success, ran.criteriaOption.contains(List("default")))
+      },
+      test("a fresh clubs cache does not stop a missing criteria cache from being filled") {
+        for {
+          wiring <- criteriaWiring(List(alpha))(ClubResolution.Known(alpha) -> List("default"))
+          _      <- freshCache(wiring, List("team-beta"))
+          ran    <- run(wiring, None, listBlacklist(Some("team-alpha")))
+        } yield assertTrue(
+          ran.cachedOption.contains(List("team-beta")),
+          ran.criteriaOption.contains(List("default"))
+        )
+      },
+      test("an ordinary command leaves a fresh criteria cache alone") {
+        for {
+          wiring <- criteriaWiring(List(alpha))(ClubResolution.Known(alpha) -> List("default"))
+          _      <- CompletionCache.writeNames(wiring.criteriaFile, List("weekend long"))
+          ran    <- run(wiring, None, listBlacklist(Some("team-alpha")))
+        } yield assertTrue(ran.code == ExitCode.success, ran.criteriaOption.contains(List("weekend long")))
+      },
+      test("a criteria refresh that fails for one club leaves the cache as it was, and the command succeeds") {
+        for {
+          wiring <- criteriaWiring(List(alpha, beta))(ClubResolution.Known(alpha) -> List("default"))
+          _      <- CompletionCache.writeNames(wiring.criteriaFile, List("weekend long"))
+          // `TestClock` starts at the epoch, and the cache is stale after six hours.
+          old = FileTime.from(Instant.EPOCH.minusSeconds(7 * 3600))
+          _   <- ZIO.attemptBlocking(Files.setLastModifiedTime(wiring.criteriaFile, old))
+          ran <- run(wiring, None, listBlacklist(Some("team-alpha")))
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          ran.err.isEmpty,
+          ran.criteriaOption.contains(List("weekend long"))
+        )
+      },
+      test("club add keeps the criteria names it had when it can't fetch the new ones") {
+        for {
+          wiring <- TempWiring(Routes(clubAdd(byAlphaName, ClubResolution.Known(alpha)), managedClubs(List(alpha))))
+          _      <- CompletionCache.writeNames(wiring.criteriaFile, List("weekend long"))
+          ran    <- run(wiring, None, addClub("team-alpha"))
+          stale  <- CompletionCache.stale(wiring.criteriaFile)
+        } yield assertTrue(
+          ran.code == ExitCode.success,
+          ran.criteriaOption.contains(List("weekend long")),
+          stale
+        )
+      },
+      test("club add and club remove refill a fresh criteria cache") {
+        for {
+          wiring <- TempWiring(
+            Routes(
+              clubAdd(byAlphaName, ClubResolution.Known(alpha)),
+              clubRemove(byAlphaName, ClubResolution.Known(alpha)),
+              managedClubs(List(alpha)),
+              criteria(ClubResolution.Known(alpha) -> List("default"))
+            )
+          )
+          _       <- CompletionCache.writeNames(wiring.criteriaFile, List("weekend long"))
+          added   <- run(wiring, None, addClub("team-alpha"))
+          _       <- CompletionCache.writeNames(wiring.criteriaFile, List("weekend long"))
+          removed <- run(wiring, None, removeClub("team-alpha"))
+        } yield assertTrue(
+          added.criteriaOption.contains(List("default")),
+          removed.criteriaOption.contains(List("default"))
+        )
       }
     ),
     suite("clubs cache")(

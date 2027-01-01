@@ -10,7 +10,7 @@ import ccas.utils.AppDir.XdgBase
 import ccas.utils.client.HttpClientLayer
 
 /** What the commands reach outside the process with: the config file holding `current_club`, the completion cache's
-  * club list and recent job ids, the server-bootstrap env file that `ccas config` manages and the `server` commands
+  * club list, criteria names and recent job ids, the server-bootstrap env file that `ccas config` manages and the `server` commands
   * read, the directory holding the pid files of `ccas server up --detach` / `ccas server down`, and the client the
   * server-backed commands ask the server with. [[Main]] builds it once and hands it down, because those paths come from
   * environment variables a running JVM cannot rebind — so a test hands it a temp directory and a fake server instead.
@@ -18,6 +18,7 @@ import ccas.utils.client.HttpClientLayer
 private[cli] final case class CliWiring(
   configFile: Path,
   clubsFile: Path,
+  criteriaFile: Path,
   recentJobsFile: Path,
   serverEnvFile: Path,
   stateDir: Path,
@@ -43,6 +44,7 @@ private[cli] object CliWiring {
     } yield CliWiring(
       configFile = config.resolve("config.conf"),
       clubsFile = cache.resolve(CompletionCache.ClubsFile),
+      criteriaFile = cache.resolve(CompletionCache.CriteriaFile),
       recentJobsFile = cache.resolve(CompletionCache.RecentJobsFile),
       serverEnvFile = ServerEnvPaths.in(config),
       stateDir = state,

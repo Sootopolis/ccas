@@ -107,7 +107,9 @@ private[cli] object CriteriaCommand {
         case Some(criteria) => ZIO.succeed(criteria)
         case None => CriteriaPrompts.criteria(heading(club.slug, name, existing.isDefined), existingOr(existing), clubs)
       }
+      // So that a managed club's new name completes at once: the refresh that ends the command refills the cache.
       code <- saveChanges(api, club, name, existing, candidate, clubs, confirm = interactive)
+        .ensuring(ZIO.whenDiscard(existing.isEmpty)(CompletionCache.expire(wiring.criteriaFile)))
     } yield code
 
   // Through the route `ccas club show` asks, so a slug reaches here the club it reaches there. A club that can't be
@@ -281,8 +283,15 @@ private[cli] object CriteriaCommand {
     target: ClubTarget
   ): Task[(NamedClub, List[AliasSummary])] =
     Dispatcher.actOnClub(wiring, currentClubOption, target) { chosen =>
-      api.getJson[ClubResult[List[AliasSummary]]](s"/api/recruitment-criteria?${ClubRequest.queryString(chosen.query)}")
+      listed(api, chosen.query)
     }
+
+  /** The names of a club's criteria, none for a club the server can't name. */
+  private[cli] def namesOf(api: CcasApiClient, query: ClubQuery): Task[List[String]] =
+    listed(api, query).map(_.resultOption.getOrElse(Nil).map(_.alias))
+
+  private def listed(api: CcasApiClient, query: ClubQuery): Task[ClubResult[List[AliasSummary]]] =
+    api.getJson[ClubResult[List[AliasSummary]]](s"/api/recruitment-criteria?${ClubRequest.queryString(query)}")
 
   /** The criteria name a command names, `"default"` when it names none. */
   private[cli] def criteriaName(nameOption: Option[String]): IO[CliError, String] = {

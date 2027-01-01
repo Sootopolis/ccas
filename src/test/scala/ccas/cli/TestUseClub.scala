@@ -256,7 +256,7 @@ object TestUseClub extends ZIOSpecDefault {
       test("with no answer at all, the cached club list is the only check") {
         for {
           dir <- TempWiring.tempDir
-          _   <- CompletionCache.writeClubs(TempWiring.in(dir, Routes.empty).clubsFile, List("team-beta"))
+          _   <- CompletionCache.writeNames(TempWiring.in(dir, Routes.empty).clubsFile, List("team-beta"))
           set <- setIn(dir, server("team-alpha", None, None), "team-alpha")
         } yield assertTrue(
           set.code == ExitCode.success,

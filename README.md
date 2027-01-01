@@ -163,7 +163,7 @@ loginctl enable-linger "$USER"   # optional: start at boot, before you log in
 
 ### Shell completion
 
-`ccas completion <bash|zsh|fish>` prints a self-contained, **pure-shell** completion script. It boots the JVM once when you install it; afterwards every `<TAB>` runs entirely in the shell (no JVM, no network), so completion is instant. The scripts complete subcommands and flags, plus **club slugs** (after `--club`, and for the `ccas use-club` argument) and **recent job ids** (for `ccas logs` and `ccas cancel`) read from cache files, the **settings `ccas config` knows**, with the values of those that take a fixed set (`ccas config set CCAS_BODY_STORE_BACKEND <TAB>` offers `fs s3`), the **settings `ccas settings set` and `unset` take**, and **file paths** after `ccas recruitment-criteria set --file`.
+`ccas completion <bash|zsh|fish>` prints a self-contained, **pure-shell** completion script. It boots the JVM once when you install it; afterwards every `<TAB>` runs entirely in the shell (no JVM, no network), so completion is instant. The scripts complete subcommands and flags, plus **club slugs** (after `--club`, and for the `ccas use-club` argument), **criteria names** (after `ccas recruit --criteria`, and for `ccas recruitment-criteria show` and `set`) and **recent job ids** (for `ccas logs` and `ccas cancel`) read from cache files, the **job kinds and misfire policies** of `ccas schedule add`, the **settings `ccas config` knows**, with the values of those that take a fixed set (`ccas config set CCAS_BODY_STORE_BACKEND <TAB>` offers `fs s3`), the **settings `ccas settings set` and `unset` take**, and **file paths** after `ccas recruitment-criteria set --file`.
 
 [`scripts/install-cli.sh`](#install-the-ccas-cli) installs it for you; the manual equivalents are:
 
@@ -180,7 +180,7 @@ ccas completion fish > ~/.config/fish/completions/ccas.fish
 
 For zsh, prefer generating the script once to a file and sourcing that (`ccas completion zsh > ~/.config/ccas/completion.zsh`, then `source ~/.config/ccas/completion.zsh` at the end of `~/.zshrc`) — the `eval` form boots the JVM on every new shell, while a pre-generated file keeps shell startup JVM-free. That is what the install script does.
 
-Dynamic candidates come from `${XDG_CACHE_HOME:-~/.cache}/ccas/clubs.txt` and `recent-jobs.txt`, refreshed automatically as you run normal commands (the club list is fetched from `GET /api/managed-clubs` at most every few hours — falling back to `GET /api/clubs` only while you manage no clubs yet; each submitted job id is recorded). On a fresh install these are empty, so only subcommands and flags complete until the first command populates them — unless `default_clubs` is set in the [config file](#cli-config-file), which seeds the club list so completion works immediately.
+Dynamic candidates come from `${XDG_CACHE_HOME:-~/.cache}/ccas/clubs.txt`, `criteria.txt` and `recent-jobs.txt`, refreshed automatically as you run normal commands (the club list is fetched from `GET /api/managed-clubs` at most every few hours — falling back to `GET /api/clubs` only while you manage no clubs yet — and so are the names of every managed club's criteria, in one list; each submitted job id is recorded). On a fresh install these are empty, so only subcommands and flags complete until the first command populates them — unless `default_clubs` is set in the [config file](#cli-config-file), which seeds the club list so completion works immediately.
 
 ## Jobs and the API
 

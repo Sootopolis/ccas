@@ -7,8 +7,8 @@ import scala.jdk.CollectionConverters.*
 
 import zio.{Clock, Console, UIO, ZIO}
 
-/** Maintains the cache files the generated shell completions read — club slugs and recent job ids. Every operation is
-  * best-effort: IO errors are swallowed and never change a command's exit code (completion is a convenience, not
+/** Maintains the cache files the generated shell completions read — club slugs, criteria names and recent job ids. Every
+  * operation is best-effort: IO errors are swallowed and never change a command's exit code (completion is a convenience, not
   * correctness). Each takes the file it works on: outside tests, a [[CliWiring]]'s, under the XDG cache directory,
   * matching the paths the emitted scripts read.
   */
@@ -16,24 +16,25 @@ private[cli] object CompletionCache {
 
   /** The files' names, for a [[CliWiring]] to place and [[CompletionEmitter]]'s scripts to read. */
   val ClubsFile      = "clubs.txt"
+  val CriteriaFile   = "criteria.txt"
   val RecentJobsFile = "recent-jobs.txt"
 
-  // Refresh the clubs cache only when missing or older than this, so a /api/managed-clubs round-trip isn't added to
-  // every command — just an occasional one.
-  private val ClubsTtlMillis: Long = 6L * 60 * 60 * 1000
+  // Refresh a cache of names only when missing or older than this, so its requests aren't added to every command — just
+  // an occasional one.
+  private val NamesTtlMillis: Long = 6L * 60 * 60 * 1000
 
   // Cap on retained recent job ids (newest first).
   private val MaxRecentJobs = 50
 
-  /** True when the clubs cache is absent or older than the TTL (any IO error is treated as "stale" → refresh). Reads
+  /** True when a cache of names is absent or older than the TTL (any IO error is treated as "stale" → refresh). Reads
     * the time via `Clock.instant` rather than the wall clock so the TTL boundary is testable under `TestClock`.
     */
-  def clubsStale(file: Path): UIO[Boolean] =
+  def stale(file: Path): UIO[Boolean] =
     Clock.instant.flatMap { now =>
       ZIO.attemptBlocking {
         !Files.exists(file) || {
           val ageMillis = now.toEpochMilli - Files.getLastModifiedTime(file).toInstant.toEpochMilli
-          ageMillis > ClubsTtlMillis
+          ageMillis > NamesTtlMillis
         }
       }.orElseSucceed(true)
     }
@@ -59,16 +60,16 @@ private[cli] object CompletionCache {
       .catchSome { case _: NoSuchFileException => ZIO.some(Nil) }
       .orElseSucceed(None)
 
-  /** Overwrite the clubs cache with one slug per line (the endpoint already sorts them). Duplicates are dropped:
-    * `club.slug` carries no unique index, so two clubs can answer to one name (#254). `false` means the write failed
+  /** Overwrite a cache with one name per line, in the order given, each once: two clubs can answer to one slug (#254), or
+    * share a criteria name. A name holding a line break or a tab is left out: a line can't hold the one, and fish cuts a name at the other. `false` means the write failed
     * and the cache is unchanged, so completion won't reflect this list — an unwritable cache directory otherwise leaves
     * completion permanently dead with nothing said. Callers for whom the refresh is incidental should discard the
     * result; a caller acting on an explicit request about club setup should report it. Never fails.
     */
-  def writeClubs(file: Path, slugs: List[String]): UIO[Boolean] =
+  def writeNames(file: Path, names: List[String]): UIO[Boolean] =
     ZIO.attemptBlocking {
       createParent(file)
-      val unique = slugs.distinct
+      val unique = names.distinct.filterNot(_.exists(c => c == '\n' || c == '\r' || c == '\t'))
       val trailing = if (unique.isEmpty) { "" }
       else { "\n" }
       Files.writeString(file, unique.mkString("", "\n", trailing))
@@ -88,7 +89,7 @@ private[cli] object CompletionCache {
 
   /** Seed the clubs cache from the config's `default_clubs` so completion has suggestions before any server round-trip.
     * No-op when the list is empty or the cache already exists (an authoritative refresh must win). The seed file's
-    * mtime is stamped to the epoch so [[clubsStale]] still treats it as stale — the next server-touching command
+    * mtime is stamped to the epoch so [[stale]] still treats it as stale — the next server-touching command
     * replaces it with real slugs rather than trusting the seed for the full TTL.
     */
   def seedClubs(file: Path, clubs: List[String]): UIO[Unit] =
@@ -101,11 +102,21 @@ private[cli] object CompletionCache {
       }
     }.ignore
 
-  /** Delete the clubs cache so the next [[clubsStale]] check refreshes it, bypassing the TTL: for a caller that has
+  /** Delete a cache of names so the next [[stale]] check refreshes it, bypassing the TTL: for a caller that has
     * learnt a cached name may be wrong, which waiting out the 6h TTL would re-suggest on retry.
     */
   def invalidate(file: Path): UIO[Unit] =
     ZIO.attemptBlocking(Files.deleteIfExists(file)).unit.ignore
+
+  /** Make a cache of names [[stale]] but keep it, for a caller that has changed what belongs in it: the names it holds are
+    * offered until a refresh replaces them, which may fail.
+    */
+  def expire(file: Path): UIO[Unit] =
+    Clock.instant.flatMap { now =>
+      ZIO.attemptBlocking {
+        Files.setLastModifiedTime(file, FileTime.from(now.minusMillis(NamesTtlMillis + 1)))
+      }.unit.ignore
+    }
 
   /** Prepend a job id (newest first), dropping any earlier duplicate and capping the list at [[MaxRecentJobs]]. */
   def appendJob(file: Path, jobId: String): UIO[Unit] =
